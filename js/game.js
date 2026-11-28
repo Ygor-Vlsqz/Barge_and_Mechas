@@ -1,34 +1,19 @@
 import { Net } from "./net.js";
 import { pollGamepad } from "./gamepad.js";
 import { loadBase, generateMap } from "./mapgen.js";
+import { MECHS, normalizeMechId } from "./mechs.js";
 
 // ===================== CONFIGURAÇÃO =====================
-ISO.WATER = metrics.waterOffsetY ?? ISO.WATER;
+const ISO = { W: 220, H: 110, Z: 114, OFF: 118, WATER: 12 };
 
 const DEV_CODE = "09041994";
 const SAVE_KEY = "mbarge_iso_v1";
 const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
 const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1"];
-
-const MECHS = {
-  Juggler: {
-    sprite: "sprites/actors/Juggler.png",
-    hp: 220, speed: 4.6, damage: 20, rate: 0.11
-  },
-  Roamer: {
-    sprite: "sprites/actors/Roamer.png",
-    hp: 200, speed: 6.2, damage: 18, rate: 0.22
-  },
-  Skipper: {
-    sprite: "sprites/actors/Skipper.png",
-    hp: 210, speed: 4.8, damage: 22, rate: 0.22
-  },
-  Watcher: {
-    sprite: "sprites/actors/Watcher.png",
-    hp: 240, speed: 4.2, damage: 20, rate: 0.22
-  }
-};
+const JUGGLER_HOLD = 0.4;   // segundos segurando para virar repulsão
+const JUGGLER_PULL = 0.6;   // duração do pulso de atração
+const JUGGLER_FORCE = 6;    // unidades/seg
 
 const UPG = [
   { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
@@ -51,24 +36,9 @@ const $ = id => document.getElementById(id);
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
 
 const S = {
-  myId: "host",
-  online: false,
-  isHost: true,
-  code: null,
-  roster: [],
-  device: "pc",
-  inputMode: "keyboard",
-  selectedMech: "Watcher",
-  paused: false,
-  dev: {
-    on: false,
-    freeze: false,
-    god: false,
-    oneshot: false,
-    nums: false,
-    hitbox: false,
-    fps: false
-  }
+  myId: "host", online: false, isHost: true, code: null, roster: [],
+  device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
+  dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false }
 };
 
 const cam = { x: 30, y: 30 };
@@ -91,7 +61,6 @@ function img(file) {
     image.src = encodeURI(file);
     IMG.set(file, image);
   }
-
   const image = IMG.get(file);
   return image.complete && image.naturalWidth ? image : null;
 }
@@ -100,14 +69,12 @@ function img(file) {
 function w2s(x, y, z = 0) {
   return {
     x: ((x - y) - (cam.x - cam.y)) * ISO.W / 2 * zoom + cv.width / 2,
-    y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom
-      - z * ISO.Z * zoom + cv.height / 2
+    y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - z * ISO.Z * zoom + cv.height / 2
   };
 }
 
 const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
-const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1
-  + (MAP.gz(x, y) + 0.5) * 0.01;
+const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + (MAP.gz(x, y) + 0.5) * 0.01;
 
 function s2w(sx, sy) {
   const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
@@ -118,18 +85,19 @@ function s2w(sx, sy) {
 function screenDirToWorld(sx, sy) {
   const magnitude = Math.min(1, Math.hypot(sx, sy));
   if (magnitude < 0.05) return { x: 0, y: 0 };
-
   const a = sx / (ISO.W / 2);
   const b = sy / (ISO.H / 2);
   const x = (a + b) / 2;
   const y = (b - a) / 2;
   const length = Math.hypot(x, y) || 1;
-
   return { x: x / length * magnitude, y: y / length * magnitude };
 }
 
 // ===================== INTERFACE =====================
 function buildUI() {
+  const mechOptions = Object.values(MECHS)
+    .map(m => `<option value="${m.id}">${m.name}</option>`).join("");
+
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
   <h1>MECHA <b>BARGE</b></h1>
@@ -150,12 +118,7 @@ function buildUI() {
   </select>
 
   <label for="sel-mech">Mecha</label>
-  <select id="sel-mech">
-    <option value="Watcher">Watcher</option>
-    <option value="Juggler">Juggler</option>
-    <option value="Roamer">Roamer</option>
-    <option value="Skipper">Skipper</option>
-  </select>
+  <select id="sel-mech">${mechOptions}</select>
 
   <div class="row">
     <button id="b-solo">Jogar Solo</button>
@@ -228,8 +191,12 @@ function buildUI() {
 
   $("sel-input").onchange = e => S.inputMode = e.target.value;
   $("sel-mech").onchange = e => {
-    S.selectedMech = e.target.value;
+    S.selectedMech = normalizeMechId(e.target.value);
     if (S.online && !S.isHost) sendMechChoice();
+    if (S.online && S.isHost && S.roster[0]) {
+      S.roster[0].mechType = S.selectedMech;
+      syncRoster();
+    }
   };
 
   $("b-solo").onclick = () => {
@@ -256,9 +223,7 @@ function buildUI() {
     S.online = true;
     S.isHost = false;
     S.code = $("in-code").value.trim().toUpperCase();
-
     if (S.code.length !== 4) return alert("Código inválido");
-
     Net.join(S.code, myName());
     $("room").textContent = "Conectando...";
     setTimeout(sendMechChoice, 600);
@@ -272,12 +237,10 @@ function buildUI() {
       $("devp").classList.add("hide");
       return;
     }
-
     if (prompt("Código de acesso Dev:") !== DEV_CODE) {
       e.target.checked = false;
       return alert("Código inválido");
     }
-
     S.dev.on = true;
     buildDev();
   };
@@ -294,7 +257,6 @@ function buildUI() {
   $("b-resume").onclick = togglePause;
   $("b-quit").onclick = () => {
     $("pause").classList.add("hide");
-
     if (S.isHost) {
       hostEnd();
     } else {
@@ -306,14 +268,12 @@ function buildUI() {
 
 function readLobbySelection() {
   localStorage.setItem("mbarge_name", myName());
-
   const device = $("sel-dev")?.value || "auto";
   S.device = device === "auto"
     ? (matchMedia("(pointer:coarse)").matches ? "mobile" : "pc")
     : device;
-
   S.inputMode = $("sel-input")?.value || "keyboard";
-  S.selectedMech = $("sel-mech")?.value || "Watcher";
+  S.selectedMech = normalizeMechId($("sel-mech")?.value);
 }
 
 function sendMechChoice() {
@@ -371,7 +331,6 @@ function togglePause() {
     $("term").classList.add("hide");
     return;
   }
-
   if (!MAP || ended) return;
   S.paused = $("pause").classList.toggle("hide") === false;
 }
@@ -387,9 +346,7 @@ function act(message) {
 }
 
 function vote(choice) {
-  if (VIEW?.phase === "vote" && !VIEW.votes[S.myId]) {
-    act({ t: "vote", c: choice });
-  }
+  if (VIEW?.phase === "vote" && !VIEW.votes[S.myId]) act({ t: "vote", c: choice });
 }
 
 // ===================== REDE =====================
@@ -398,18 +355,12 @@ Net.onEvent = data => S.isHost ? hostEvent(data) : clientEvent(data);
 Net.onInput = (id, data) => {
   const player = G?.players.find(item => item.id === id);
   if (!player) return;
-
   const old = player.input || {};
   player.input = { ...data };
-
-  for (const key of EDGES) {
-    player.input[key] = !!(data[key] || old[key]);
-  }
+  for (const key of EDGES) player.input[key] = !!(data[key] || old[key]);
 };
 
-Net.onState = data => {
-  VIEW = data;
-};
+Net.onState = data => { VIEW = data; };
 
 function syncRoster() {
   Net.broadcast({ t: "roster", roster: S.roster });
@@ -425,26 +376,17 @@ function hostEvent(data) {
     case "hello": {
       if (G) return Net.sendTo(data.id, { t: "busy" });
       if (S.roster.length >= 8) return Net.sendTo(data.id, { t: "full" });
-
-      S.roster.push({
-        id: data.id,
-        name: (data.name || "Piloto").slice(0, 12),
-        mechType: "Watcher"
-      });
-
+      S.roster.push({ id: data.id, name: (data.name || "Piloto").slice(0, 12), mechType: "Watcher" });
       syncRoster();
       break;
     }
 
     case "mechSelect": {
+      const type = normalizeMechId(data.mechType);
       const player = S.roster.find(item => item.id === data.id);
-      const type = MECHS[data.mechType] ? data.mechType : "Watcher";
-
       if (player) player.mechType = type;
-
       const gamePlayer = G?.players.find(item => item.id === data.id);
       if (gamePlayer) gamePlayer.mechType = type;
-
       if (!G) syncRoster();
       break;
     }
@@ -452,13 +394,11 @@ function hostEvent(data) {
     case "leave": {
       S.roster = S.roster.filter(item => item.id !== data.id);
       const player = G?.players.find(item => item.id === data.id);
-
       if (player) {
         dropTow(player);
         G.players = G.players.filter(item => item !== player);
         say(`${player.name} saiu da partida`, "#fbbf24");
       }
-
       if (!G) syncRoster();
       break;
     }
@@ -473,12 +413,9 @@ function hostEvent(data) {
 
     case "repair": {
       if (!G || G.loot.mat < 20) break;
-
       const player = G.players.find(item => item.id === data.id);
       const barge = G.barges[player?.base || 0];
-
       if (!barge) break;
-
       G.loot.mat -= 20;
       barge.hp = Math.min(barge.maxHp, barge.hp + 80);
       break;
@@ -500,38 +437,30 @@ function clientEvent(data) {
       S.roster = data.roster;
       renderRoom();
       break;
-
     case "start":
       S.myId = Net.myId;
       beginGame(data.seed, data.roster);
       break;
-
     case "log":
       log(data.m, data.c);
       break;
-
     case "hostEnding":
       log("⚠️ O host vai encerrar a partida em 5s! Seu loot será salvo.", "#fbbf24");
       break;
-
     case "extracted":
       extracted(data);
       Net.peer?.destroy();
       break;
-
     case "end":
       showEnd(data.title, data.desc);
       break;
-
     case "hostLeft":
       if (!ended) showEnd("📡 Conexão perdida", "O host saiu da partida.");
       break;
-
     case "full":
     case "busy":
       alert("Sala cheia ou partida já em andamento.");
       break;
-
     case "error":
       alert("Erro de rede: " + data.msg);
       break;
@@ -540,6 +469,7 @@ function clientEvent(data) {
 
 // ===================== INÍCIO DA PARTIDA =====================
 function startAsHost() {
+  if (!BASE) return alert("Base do mapa ainda não carregou.");
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
   beginGame(seed, S.roster);
@@ -569,65 +499,33 @@ function beginGame(seed, roster) {
 
 function newGame(roster) {
   const game = {
-    wave: 0,
-    phase: "prep",
-    timer: 5,
-    toSpawn: 0,
-    spawnT: 0,
-    votes: {},
-    loot: { mat: 15, diag: 0 },
-    lvl: {},
-    parts: {},
-    enemies: [],
-    shots: [],
-    carcasses: [],
-    pickups: [],
-    blocks: [],
-    mines: [],
-    fx: [],
-    nid: 1,
-    _t: []
+    wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
+    loot: { mat: 15, diag: 0 }, lvl: {}, parts: {},
+    enemies: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
+    nid: 1, _t: []
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x,
-    y: base.barge.y,
-    hp: 500,
-    maxHp: 500,
-    size: 2,
-    cd: 0
+    x: base.barge.x, y: base.barge.y, hp: 500, maxHp: 500, size: 2, cd: 0
   }));
 
   game.players = roster.map((entry, index) => {
     const baseIndex = Math.floor(index / 4) % MAP.bases.length;
     const spawn = MAP.bases[baseIndex].spawns[index % 4] || MAP.bases[baseIndex].spawns[0];
-    const mechType = MECHS[entry.mechType] ? entry.mechType : "Watcher";
+    const mechType = normalizeMechId(entry.mechType);
     const baseStats = MECHS[mechType];
 
     return {
-      id: entry.id,
-      name: entry.name,
-      color: COLORS[index],
-      base: baseIndex,
-      mechType,
-      mode: "mecha",
-      x: spawn.x,
-      y: spawn.y,
-      z: 0,
-      vz: 0,
-      ang: -Math.PI / 2,
-      aim: 0,
-      hp: baseStats.hp,
-      maxHp: baseStats.hp,
-      wreck: 0,
-      respawn: 0,
+      id: entry.id, name: entry.name, color: COLORS[index], base: baseIndex,
+      mechType, mode: "mecha",
+      x: spawn.x, y: spawn.y, z: 0, vz: 0,
+      ang: -Math.PI / 2, aim: 0,
+      hp: baseStats.hp, maxHp: baseStats.hp,
+      wreck: 0, respawn: 0,
       pilot: { x: spawn.x, y: spawn.y, hp: PMAX, ang: 0 },
-      cd: 0,
-      specialCd: 0,
-      special2Cd: 0,
-      tow: [],
-      captured: null,
-      dash: 0,
+      cd: 0, specialCd: 0, special2Cd: 0,
+      s2Hold: 0, pullT: 0, pullTarget: null,
+      tow: [], captured: null, dash: 0,
       input: {}
     };
   });
@@ -701,7 +599,6 @@ function setupMobile() {
     joy.ox = event.clientX;
     joy.oy = event.clientY;
     joystick.setPointerCapture(event.pointerId);
-
     const rect = joystick.getBoundingClientRect();
     knob.style.display = "block";
     knob.style.left = `${event.clientX - rect.left}px`;
@@ -710,19 +607,15 @@ function setupMobile() {
 
   joystick.onpointermove = event => {
     if (event.pointerId !== joy.id) return;
-
     let dx = event.clientX - joy.ox;
     let dy = event.clientY - joy.oy;
     const magnitude = Math.hypot(dx, dy);
-
     if (magnitude > radius) {
       dx *= radius / magnitude;
       dy *= radius / magnitude;
     }
-
     joy.dx = dx / radius;
     joy.dy = dy / radius;
-
     const rect = joystick.getBoundingClientRect();
     knob.style.left = `${joy.ox - rect.left + dx}px`;
     knob.style.top = `${joy.oy - rect.top + dy}px`;
@@ -741,7 +634,6 @@ function setupMobile() {
 
     button.onpointerdown = event => {
       event.preventDefault();
-
       if (action === "fire") mobFire = true;
       else if (action === "special2") mobSpecial2 = true;
       else edges[action] = 1;
@@ -759,12 +651,12 @@ const actorV = player => player.mode === "mecha" ? player : player.pilot;
 
 function readInput() {
   const gamepad = S.inputMode === "gamepad" ? pollGamepad() : null;
+  let padSpecial2 = false;
 
   if (gamepad) {
     if (gamepad.toggleSuit) edges.toggle = 1;
     if (gamepad.special) edges.special1 = 1;
-    if (gamepad.special2) mobSpecial2 = true;
-    else mobSpecial2 = false;
+    padSpecial2 = !!gamepad.special2;
 
     if (gamepad.pickup) {
       if (VIEW?.phase === "vote") vote("stay");
@@ -780,14 +672,9 @@ function readInput() {
     if (gamepad.select) toggleTerminal();
   }
 
-  const sx =
-    (keys.d || keys.arrowright ? 1 : 0)
-    - (keys.a || keys.arrowleft ? 1 : 0)
+  const sx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0)
     + joy.dx + (gamepad?.moveX || 0);
-
-  const sy =
-    (keys.s || keys.arrowdown ? 1 : 0)
-    - (keys.w || keys.arrowup ? 1 : 0)
+  const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
     + joy.dy + (gamepad?.moveY || 0);
 
   const movement = screenDirToWorld(sx, sy);
@@ -805,14 +692,14 @@ function readInput() {
   if (edges.pickup && me && VIEW) {
     const actor = actorV(me);
     const barge = VIEW.barges[me.base];
-    const nearBarge = barge
+    const nearB = barge
       && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
     const nearCarcass = VIEW.carcasses.some(carcass =>
       Math.hypot(carcass.x - actor.x, carcass.y - actor.y) < 2
     );
 
-    if (nearBarge && !nearCarcass && !me.tow?.length) {
+    if (nearB && !nearCarcass && !me.tow?.length) {
       edges.pickup = 0;
       toggleTerminal();
     }
@@ -826,18 +713,13 @@ function readInput() {
   }
 
   return {
-    mx: movement.x,
-    my: movement.y,
-    ax,
-    ay,
-    targetX,
-    targetY,
+    mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
     fire: !!((mouse.down && S.device === "pc") || mobFire || gamepad?.fire),
     toggle: !!edges.toggle,
     pickup: !!edges.pickup,
     drop: !!edges.drop,
     special1: !!edges.special1,
-    special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
+    special2: !!(mobSpecial2 || keys.r || padSpecial2)
   };
 }
 
@@ -850,7 +732,6 @@ const L = id => G.lvl[id] || 0;
 
 function stats(player) {
   const mech = MECHS[player.mechType] || MECHS.Watcher;
-
   return {
     dmg: mech.damage * (1 + 0.15 * L("dmg")),
     rof: mech.rate / (1 + 0.12 * L("rof")),
@@ -863,37 +744,26 @@ function stats(player) {
 function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
   const half = width / 2;
 
-  if (x - half < 0.2 || y - half < 0.2 || x + half > MAP.w - 0.2 || y + half > MAP.h - 0.2) {
-    return true;
-  }
+  if (x - half < 0.2 || y - half < 0.2 || x + half > MAP.w - 0.2 || y + half > MAP.h - 0.2) return true;
 
   if (!air) {
     for (let gx = Math.floor(x - half); gx <= Math.floor(x + half); gx++) {
       for (let gy = Math.floor(y - half); gy <= Math.floor(y + half); gy++) {
         if (MAP.isSolid(gx, gy)) return true;
-
         if (!ignoreHeight && fromHeight != null
-          && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) {
-          return true;
-        }
+          && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) return true;
       }
     }
   }
 
   for (const block of G.blocks) {
-    if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5
-      && Math.abs(y - block.y) < half + 0.5) {
-      return true;
-    }
+    if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
 
   for (const barge of G.barges) {
     const size = barge.size / 2;
-
     if (x + half > barge.x - size && x - half < barge.x + size
-      && y + half > barge.y - size && y - half < barge.y + size) {
-      return true;
-    }
+      && y + half > barge.y - size && y - half < barge.y + size) return true;
   }
 
   return false;
@@ -901,24 +771,16 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
 
 function move(object, dx, dy, width, air, ignoreHeight = false) {
   const fromHeight = air || ignoreHeight ? null : MAP.gz(object.x, object.y);
-
-  if (!blocked(object.x + dx, object.y, width, air, fromHeight, ignoreHeight)) {
-    object.x += dx;
-  }
-
-  if (!blocked(object.x, object.y + dy, width, air, fromHeight, ignoreHeight)) {
-    object.y += dy;
-  }
+  if (!blocked(object.x + dx, object.y, width, air, fromHeight, ignoreHeight)) object.x += dx;
+  if (!blocked(object.x, object.y + dy, width, air, fromHeight, ignoreHeight)) object.y += dy;
 }
 
 function fixPos(object, width) {
   if (!blocked(object.x, object.y, width, false, null)) return;
-
   for (let radius = 0.5; radius < 8; radius += 0.5) {
     for (let angle = 0; angle < 6.28; angle += 0.5) {
       const x = object.x + Math.cos(angle) * radius;
       const y = object.y + Math.sin(angle) * radius;
-
       if (!blocked(x, y, width, false, null)) {
         object.x = x;
         object.y = y;
@@ -932,14 +794,9 @@ function pushOut(object, barge) {
   const half = barge.size / 2 + 0.8;
   const dx = object.x - barge.x;
   const dy = object.y - barge.y;
-
   if (Math.abs(dx) >= half || Math.abs(dy) >= half) return;
-
-  if (Math.abs(dx) > Math.abs(dy)) {
-    object.x = barge.x + Math.sign(dx || 1) * half;
-  } else {
-    object.y = barge.y + Math.sign(dy || 1) * half;
-  }
+  if (Math.abs(dx) > Math.abs(dy)) object.x = barge.x + Math.sign(dx || 1) * half;
+  else object.y = barge.y + Math.sign(dy || 1) * half;
 }
 
 const nearBarge = (actor, extra) =>
@@ -951,17 +808,14 @@ const nearBarge = (actor, extra) =>
 function nearestEnemy(actor, radius) {
   let best = null;
   let bestDistance = radius;
-
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-
     const distance = Math.hypot(enemy.x - actor.x, enemy.y - actor.y);
     if (distance < bestDistance) {
       bestDistance = distance;
       best = enemy;
     }
   }
-
   return best;
 }
 
@@ -985,7 +839,6 @@ function fx(x, y, text, color) {
 
 function damageEnemy(enemy, amount, color = "#fde047") {
   if (!enemy || enemy.hp <= 0) return;
-
   const damage = S.dev.oneshot ? enemy.hp : amount;
   enemy.hp -= damage;
   fx(enemy.x, enemy.y, Math.round(damage), color);
@@ -994,28 +847,20 @@ function damageEnemy(enemy, amount, color = "#fde047") {
 function damageEnemiesInRadius(x, y, radius, amount) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-
-    if (Math.hypot(enemy.x - x, enemy.y - y) <= radius) {
-      damageEnemy(enemy, amount);
-    }
+    if (Math.hypot(enemy.x - x, enemy.y - y) <= radius) damageEnemy(enemy, amount);
   }
 }
 
 function pushEnemiesFrom(x, y, radius, force, damage = 0) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-
     const dx = enemy.x - x;
     const dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
-
     if (distance > radius) continue;
-
     if (damage > 0) damageEnemy(enemy, damage);
-
     const amount = force * (1 - distance / radius);
-    enemy.x += dx / distance * amount;
-    enemy.y += dy / distance * amount;
+    move(enemy, dx / distance * amount, dy / distance * amount, enemy.w, false);
   }
 }
 
@@ -1024,12 +869,8 @@ function update(dt) {
 
   for (const player of G.players) {
     if (player.respawn > 0) continue;
-
-    if (player.mode === "mecha") {
-      G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
-    } else {
-      G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
-    }
+    if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
+    else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
   }
 
   for (const barge of G.barges) {
@@ -1037,15 +878,8 @@ function update(dt) {
   }
 
   updateBarges(dt);
-
-  for (const player of G.players) {
-    updatePlayer(player, dt);
-  }
-
-  if (!S.dev.freeze) {
-    for (const enemy of G.enemies) updateEnemy(enemy, dt);
-  }
-
+  for (const player of G.players) updatePlayer(player, dt);
+  if (!S.dev.freeze) for (const enemy of G.enemies) updateEnemy(enemy, dt);
   updateShots(dt);
   updateMines(dt);
   updateLoot(dt);
@@ -1059,11 +893,12 @@ function updatePlayer(player, dt) {
   const input = player.input || {};
   const st = stats(player);
   const mechType = MECHS[player.mechType] ? player.mechType : "Watcher";
-  const isMecha = player.mode === "mecha";
-  const actor = isMecha ? player : player.pilot;
-  const width = isMecha ? MW : PW;
 
   player.maxHp = st.hp;
+
+  // Cooldowns (antes não diminuíam, por isso as habilidades só funcionavam uma vez).
+  player.specialCd = Math.max(0, (player.specialCd || 0) - dt);
+  player.special2Cd = Math.max(0, (player.special2Cd || 0) - dt);
 
   if (player.wreck > 0 && (player.wreck -= dt) <= 0) {
     player.wreck = 0;
@@ -1094,20 +929,17 @@ function updatePlayer(player, dt) {
   const actorWidth = inMecha ? MW : PW;
   const ignoreHeight = inMecha && mechType === "Juggler";
 
-  // Habilidades especiais do mecha.
-  if (inMecha && input.special1 && player.specialCd <= 0) {
-    useSpecial1(player, input);
-  }
+  // ----- Especial 1 -----
+  if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(player, input);
 
-  if (inMecha && input.special2 && player.special2Cd <= 0) {
+  // ----- Especial 2 -----
+  if (inMecha && mechType === "Juggler") {
+    updateJugglerSpecial2(player, input, dt);
+  } else if (inMecha && input.special2 && player.special2Cd <= 0) {
     useSpecial2(player, input);
   }
 
-  if (inMecha && input.special2 && mechType === "Juggler") {
-    jugglerRepel(player, input, dt);
-  }
-
-  // Pulo da melhoria para mechas que não usam a habilidade 1 para outro ataque.
+  // Pulo da melhoria (mechas sem salto próprio).
   if (inMecha && input.special1 && L("jump") && player.z <= 0
     && !["Skipper", "Roamer", "Juggler", "Watcher"].includes(mechType)) {
     player.vz = 5 + L("jump") * 0.8;
@@ -1131,7 +963,6 @@ function updatePlayer(player, dt) {
       } else {
         player.z = 0;
         player.vz = 0;
-
         if (player.skipperLanding) {
           damageEnemiesInRadius(player.x, player.y, 2.8, st.dmg * 2.5);
           player.skipperLanding = false;
@@ -1151,16 +982,13 @@ function updatePlayer(player, dt) {
   }
 
   if (Math.hypot(input.mx || 0, input.my || 0) > 0.05 && player.dash <= 0) {
-    move(activeActor, input.mx * speed * dt, input.my * speed * dt,
-      actorWidth, isFlying, ignoreHeight);
+    move(activeActor, input.mx * speed * dt, input.my * speed * dt, actorWidth, isFlying, ignoreHeight);
     activeActor.ang = Math.atan2(input.my, input.mx);
-
     if (inMecha) player.ang = activeActor.ang;
   }
 
   if (mechType === "Roamer" && player.captured) {
     const captured = G.enemies.find(enemy => enemy.id === player.captured);
-
     if (captured) {
       captured.x = player.x + Math.cos(player.aim) * 1.5;
       captured.y = player.y + Math.sin(player.aim) * 1.5;
@@ -1181,15 +1009,15 @@ function updatePlayer(player, dt) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L("regen") * dt);
   }
 
-  // Juggler: cada carcaça rebocada reduz em 25% a velocidade de tiro.
+  // Juggler: cada carcaça reduz 25% da cadência.
   const carcassCount = towIds(player).length;
-  const jugglerRateFactor = mechType === "Juggler"
-    ? Math.max(0, 1 - carcassCount * 0.25)
+  const rateFactor = inMecha && MECHS[mechType].fireRateMultiplier
+    ? MECHS[mechType].fireRateMultiplier(carcassCount)
     : 1;
 
   player.cd -= dt;
 
-  if (input.fire && player.cd <= 0 && jugglerRateFactor > 0) {
+  if (input.fire && player.cd <= 0 && rateFactor > 0) {
     const count = inMecha ? st.shots : 1;
 
     for (let index = 0; index < count; index++) {
@@ -1202,21 +1030,22 @@ function updatePlayer(player, dt) {
         dmg: inMecha ? st.dmg : 6,
         f: "p",
         life: 0.9,
-        ignoreTerrain: mechType === "Skipper" && inMecha
+        ignoreTerrain: inMecha && !!MECHS[mechType].weapon?.ignoresCover
       });
     }
 
-    player.cd = inMecha ? st.rof / (jugglerRateFactor || 1) : 0.35;
+    player.cd = inMecha ? st.rof / rateFactor : 0.35;
   }
 
-  // Rebocar carcaças; o Juggler pode levar até quatro.
+  // Rebocar carcaças.
   if (input.pickup && inMecha) {
-    const limit = mechType === "Juggler" ? 4 : 1;
+    const limit = MECHS[mechType].maxCarriedCorpses || 1;
     const ids = towIds(player);
 
     if (ids.length < limit) {
+      const reach = 2 * (MECHS[mechType].corpseAttractionMultiplier || 1);
       const carcass = G.carcasses.find(item =>
-        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2
+        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < reach
       );
 
       if (carcass) {
@@ -1229,21 +1058,15 @@ function updatePlayer(player, dt) {
 
   if (input.drop) dropTow(player);
 
-  const ids = towIds(player);
+  const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
 
   ids.forEach((id, index) => {
     const carcass = G.carcasses.find(item => item.id === id);
-    if (!carcass) {
-      ids.splice(index, 1);
-      return;
-    }
-
     const angle = activeActor.ang || player.aim;
     const distance = 1.3 + index * 0.55;
     const targetX = activeActor.x - Math.cos(angle) * distance;
     const targetY = activeActor.y - Math.sin(angle) * distance;
     const blend = Math.min(1, 8 * dt);
-
     carcass.x += (targetX - carcass.x) * blend;
     carcass.y += (targetY - carcass.y) * blend;
   });
@@ -1261,17 +1084,12 @@ function updatePlayer(player, dt) {
 function useSpecial1(player, input) {
   const type = player.mechType;
   const st = stats(player);
+  const cd = MECHS[type]?.specials?.[1]?.cooldown ?? 5;
 
   if (type === "Juggler") {
     const target = getTargetPoint(player, input);
-    G.blocks.push({
-      id: G.nid++,
-      x: target.x,
-      y: target.y,
-      hp: 3,
-      life: 20
-    });
-    player.specialCd = 5;
+    G.blocks.push({ id: G.nid++, x: target.x, y: target.y, hp: 3, life: 20 });
+    player.specialCd = cd;
     fx(target.x, target.y, "BLOCO", "#a3e635");
     return;
   }
@@ -1279,7 +1097,7 @@ function useSpecial1(player, input) {
   if (type === "Roamer") {
     player.dash = 0.45;
     player.dashAngle = player.aim;
-    player.specialCd = 5;
+    player.specialCd = cd;
     pushEnemiesFrom(player.x + Math.cos(player.aim) * 2,
       player.y + Math.sin(player.aim) * 2, 3.5, 2.2, st.dmg * 1.5);
     fx(player.x, player.y, "RASANTE", "#38bdf8");
@@ -1290,56 +1108,44 @@ function useSpecial1(player, input) {
     if (player.z <= 0) {
       player.vz = 8;
       player.skipperLanding = true;
-      player.specialCd = 4;
+      player.specialCd = cd;
     }
     return;
   }
 
   if (type === "Watcher") {
-    const direction = player.aim;
     G.shots.push({
-      x: player.x,
-      y: player.y,
-      vx: Math.cos(direction) * 9,
-      vy: Math.sin(direction) * 9,
-      f: "bomb",
-      dmg: st.dmg * 1.2,
-      life: 1.2
+      x: player.x, y: player.y,
+      vx: Math.cos(player.aim) * 9,
+      vy: Math.sin(player.aim) * 9,
+      f: "bomb", dmg: st.dmg * 1.2, life: 1.2
     });
-    player.specialCd = 7;
+    player.specialCd = cd;
   }
 }
 
 function useSpecial2(player, input) {
   const type = player.mechType;
   const st = stats(player);
-
-  if (type === "Juggler") {
-    player.special2Cd = 0.25;
-    jugglerAttract(player, input);
-    return;
-  }
+  const cd = MECHS[type]?.specials?.[2]?.cooldown ?? 4;
 
   if (type === "Roamer") {
     if (player.captured) {
       const enemy = G.enemies.find(item => item.id === player.captured);
-
       if (enemy) {
         enemy.capturedBy = null;
         enemy.x = player.x + Math.cos(player.aim) * 1.2;
         enemy.y = player.y + Math.sin(player.aim) * 1.2;
         enemy.vx = Math.cos(player.aim) * 12;
         enemy.vy = Math.sin(player.aim) * 12;
-        enemy.hp -= st.dmg * 2;
+        damageEnemy(enemy, st.dmg * 2);
       }
-
       player.captured = null;
-      player.special2Cd = 4;
+      player.special2Cd = cd;
       return;
     }
 
     const enemy = nearestEnemy(player, 2.2);
-
     if (enemy) {
       player.captured = enemy.id;
       enemy.capturedBy = player.id;
@@ -1348,7 +1154,6 @@ function useSpecial2(player, input) {
       player.special2Cd = 1;
       fx(enemy.x, enemy.y, "CAPTURADO", "#7dd3fc");
     }
-
     return;
   }
 
@@ -1358,78 +1163,67 @@ function useSpecial2(player, input) {
       y: player.y + Math.sin(player.aim) * 0.8,
       vx: Math.cos(player.aim) * 24,
       vy: Math.sin(player.aim) * 24,
-      f: "p",
-      dmg: st.dmg * 5,
-      life: 1.2,
-      ignoreTerrain: true,
-      pierce: 3
+      f: "p", dmg: st.dmg * 5, life: 1.2, ignoreTerrain: true, pierce: 3
     });
-    player.special2Cd = 8;
+    player.special2Cd = cd;
     return;
   }
 
   if (type === "Watcher") {
     damageEnemiesInRadius(player.x, player.y, 3.2, st.dmg * 1.5);
     player.hp = Math.min(player.maxHp, player.hp + 55);
-    player.special2Cd = 10;
+    player.special2Cd = cd;
     fx(player.x, player.y, "CALOR + REPARO", "#fb923c");
   }
 }
 
 function getTargetPoint(player, input) {
-  if (input.targetX != null && input.targetY != null) {
-    return { x: input.targetX, y: input.targetY };
-  }
-
+  if (input.targetX != null && input.targetY != null) return { x: input.targetX, y: input.targetY };
   return {
     x: player.x + Math.cos(player.aim) * 5,
     y: player.y + Math.sin(player.aim) * 5
   };
 }
 
-function jugglerAttract(player, input) {
-  const target = getTargetPoint(player, input);
-
-  for (const enemy of G.enemies) {
-    if (enemy.capturedBy) continue;
-
-    const dx = target.x - enemy.x;
-    const dy = target.y - enemy.y;
-    const distance = Math.hypot(dx, dy) || 1;
-
-    if (distance < 9) {
-      enemy.x += dx / distance * 0.35;
-      enemy.y += dy / distance * 0.35;
+// Juggler: toque = pulso de atração; segurar >= 0,4 s = repulsão contínua.
+function updateJugglerSpecial2(player, input, dt) {
+  if (input.special2) {
+    player.s2Hold += dt;
+    if (player.s2Hold >= JUGGLER_HOLD) {
+      jugglerForce(getTargetPoint(player, input), -1, dt);
     }
+  } else {
+    if (player.s2Hold > 0 && player.s2Hold < JUGGLER_HOLD && player.special2Cd <= 0) {
+      player.pullT = JUGGLER_PULL;
+      player.pullTarget = getTargetPoint(player, input);
+      player.special2Cd = 0.5;
+      fx(player.pullTarget.x, player.pullTarget.y, "ATRAIR", "#a3e635");
+    }
+    player.s2Hold = 0;
+  }
+
+  if (player.pullT > 0 && player.pullTarget) {
+    player.pullT -= dt;
+    jugglerForce(player.pullTarget, 1, dt);
   }
 }
 
-function jugglerRepel(player, input, dt) {
-  const target = getTargetPoint(player, input);
-
+// dir = 1 atrai para o alvo, dir = -1 repele do alvo.
+function jugglerForce(target, dir, dt) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-
-    const dx = enemy.x - target.x;
-    const dy = enemy.y - target.y;
+    const dx = target.x - enemy.x;
+    const dy = target.y - enemy.y;
     const distance = Math.hypot(dx, dy) || 1;
-
-    if (distance < 9) {
-      enemy.x += dx / distance * 5 * dt;
-      enemy.y += dy / distance * 5 * dt;
-    }
+    if (distance > 9 || (dir > 0 && distance < 0.4)) continue;
+    const step = JUGGLER_FORCE * dt * dir;
+    move(enemy, dx / distance * step, dy / distance * step, enemy.w, false);
   }
 }
 
 function respawnPilot(player) {
   const barge = G.barges[player.base];
-
-  Object.assign(player.pilot, {
-    x: barge.x,
-    y: barge.y + barge.size / 2 + 0.6,
-    hp: PMAX
-  });
-
+  Object.assign(player.pilot, { x: barge.x, y: barge.y + barge.size / 2 + 0.6, hp: PMAX });
   fixPos(player.pilot, PW);
   player.mode = "pilot";
   player.respawn = 0;
@@ -1450,7 +1244,6 @@ function hurt(target, amount) {
 
   if (target.k === "mecha") {
     player.hp -= amount;
-
     if (player.hp <= 0) {
       player.hp = 0;
       player.wreck = 12;
@@ -1462,7 +1255,6 @@ function hurt(target, amount) {
     }
   } else {
     player.pilot.hp -= amount;
-
     if (player.pilot.hp <= 0) {
       player.respawn = 8;
       say(`☠️ ${player.name} caiu. Renasce na barcaça em 8s`, "#f87171");
@@ -1478,16 +1270,12 @@ function updateBarges(dt) {
 
     if (L("turret") && (barge.cd -= dt) <= 0) {
       const enemy = nearestEnemy(barge, 8);
-
       if (enemy) {
         const angle = Math.atan2(enemy.y - barge.y, enemy.x - barge.x);
         G.shots.push({
           x: barge.x, y: barge.y,
-          vx: Math.cos(angle) * 14,
-          vy: Math.sin(angle) * 14,
-          dmg: 8 * L("turret"),
-          f: "p",
-          life: 0.8
+          vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
+          dmg: 8 * L("turret"), f: "p", life: 0.8
         });
         barge.cd = 0.7;
       }
@@ -1500,7 +1288,7 @@ function updateBarges(dt) {
   });
 }
 
-// ===================== INIMIGOS EXISTENTES DO JOGO =====================
+// ===================== INIMIGOS =====================
 function spawnEnemy() {
   const barge = G.barges[Math.random() * G.barges.length | 0];
 
@@ -1518,20 +1306,11 @@ function spawnEnemy() {
     const id = G.nid++;
 
     G.enemies.push(gunner
-      ? {
-          id, type: "gunner", x, y, w: 1,
-          hp: 70 * scale, maxHp: 70 * scale,
-          spd: 1.8, range: 6.5, dmg: 8 * scale,
-          cd: 1, side, vx: 0, vy: 0
-        }
-      : {
-          id, type: "crawler", x, y, w: 0.8,
-          hp: 42 * scale, maxHp: 42 * scale,
-          spd: 2.8 + Math.min(1, G.wave * 0.08),
-          range: 0.4, dmg: 10 * scale,
-          cd: 0.5, side, vx: 0, vy: 0
-        });
-
+      ? { id, type: "gunner", x, y, w: 1, hp: 70 * scale, maxHp: 70 * scale,
+          spd: 1.8, range: 6.5, dmg: 8 * scale, cd: 1, side, vx: 0, vy: 0 }
+      : { id, type: "crawler", x, y, w: 0.8, hp: 42 * scale, maxHp: 42 * scale,
+          spd: 2.8 + Math.min(1, G.wave * 0.08), range: 0.4, dmg: 10 * scale,
+          cd: 0.5, side, vx: 0, vy: 0 });
     return;
   }
 }
@@ -1543,6 +1322,7 @@ function updateEnemy(enemy, dt) {
     move(enemy, enemy.vx * dt, enemy.vy * dt, enemy.w, false);
     enemy.vx *= Math.max(0, 1 - dt * 2);
     enemy.vy *= Math.max(0, 1 - dt * 2);
+    if (Math.abs(enemy.vx) + Math.abs(enemy.vy) < 0.05) enemy.vx = enemy.vy = 0;
   }
 
   let target = null;
@@ -1550,7 +1330,6 @@ function updateEnemy(enemy, dt) {
 
   for (const candidate of G._t) {
     const distance = Math.hypot(candidate.x - enemy.x, candidate.y - enemy.y) - candidate.r;
-
     if (distance < bestDistance) {
       bestDistance = distance;
       target = candidate;
@@ -1569,22 +1348,16 @@ function updateEnemy(enemy, dt) {
   if (bestDistance > enemy.range) {
     const oldX = enemy.x, oldY = enemy.y;
     const step = enemy.spd * dt;
-
     move(enemy, dx / distance * step, dy / distance * step, enemy.w, false);
-
     if (Math.abs(enemy.x - oldX) + Math.abs(enemy.y - oldY) < 1e-4) {
-      move(enemy, -dy / distance * step * enemy.side,
-        dx / distance * step * enemy.side, enemy.w, false);
+      move(enemy, -dy / distance * step * enemy.side, dx / distance * step * enemy.side, enemy.w, false);
     }
   } else if (enemy.cd <= 0) {
     if (enemy.type === "gunner") {
       G.shots.push({
         x: enemy.x, y: enemy.y,
-        vx: dx / distance * 9,
-        vy: dy / distance * 9,
-        dmg: enemy.dmg,
-        f: "e",
-        life: 1.2
+        vx: dx / distance * 9, vy: dy / distance * 9,
+        dmg: enemy.dmg, f: "e", life: 1.2
       });
       enemy.cd = 1.6;
     } else {
@@ -1599,7 +1372,10 @@ function updateShots(dt) {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
 
-    if ((shot.life -= dt) <= 0) return false;
+    if ((shot.life -= dt) <= 0) {
+      if (shot.f === "bomb") splitBomb(shot);
+      return false;
+    }
 
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(shot);
@@ -1610,12 +1386,10 @@ function updateShots(dt) {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3
       );
-
       if (enemy) {
         splitBomb(shot);
         return false;
       }
-
       return true;
     }
 
@@ -1623,29 +1397,28 @@ function updateShots(dt) {
       const block = G.blocks.find(item =>
         item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8
       );
-
-      if (block) {
+      if (block && !shot.ignoreTerrain) {
         block.hp -= 1;
         return false;
       }
 
       const enemy = G.enemies.find(item =>
-        !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25
+        !item.capturedBy && item.hp > 0
+        && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25
+        && !(shot.hit && shot.hit.includes(item.id))
       );
 
       if (enemy) {
         damageEnemy(enemy, shot.dmg);
-
         if (shot.pierce > 0) {
           shot.pierce--;
+          (shot.hit ||= []).push(enemy.id);
           return true;
         }
-
         return false;
       }
     } else if (shot.f === "e") {
       const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
-
       if (target) {
         hurt(target, shot.dmg);
         return false;
@@ -1659,33 +1432,20 @@ function updateShots(dt) {
     if (enemy.hp > 0) return true;
 
     G.carcasses.push({ id: G.nid++, x: enemy.x, y: enemy.y, by: null });
-
-    if (Math.random() < 0.07) {
-      G.pickups.push({ id: G.nid++, x: enemy.x + 0.4, y: enemy.y });
-    }
+    if (Math.random() < 0.07) G.pickups.push({ id: G.nid++, x: enemy.x + 0.4, y: enemy.y });
 
     for (const player of G.players) {
       if (player.captured === enemy.id) player.captured = null;
     }
-
     return false;
   });
 }
 
 function splitBomb(bomb) {
   const offsets = [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]];
-
   for (const [dx, dy] of offsets) {
-    G.mines.push({
-      x: bomb.x + dx,
-      y: bomb.y + dy,
-      dmg: bomb.dmg,
-      radius: 1.4,
-      life: 12,
-      armed: 0.4
-    });
+    G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4 });
   }
-
   fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
 
@@ -1704,7 +1464,6 @@ function updateMines(dt) {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius
       );
-
       if (enemy) {
         damageEnemiesInRadius(mine.x, mine.y, mine.radius, mine.dmg);
         G.mines.splice(index, 1);
@@ -1718,16 +1477,12 @@ function updateLoot(dt) {
   G.pickups = G.pickups.filter(pickup => {
     const collected = G.players.some(player => {
       const actor = player.mode === "mecha" ? player : player.pilot;
-
-      return player.respawn <= 0
-        && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
+      return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
-
     if (collected) {
       G.loot.diag++;
       onBlueprint();
     }
-
     return !collected;
   });
 
@@ -1740,12 +1495,9 @@ function updateLoot(dt) {
 
       if (distance < edge + (carcass.by ? 1.4 : 0.9)) {
         G.loot.mat += 10;
-
         for (const player of G.players) {
-          const ids = towIds(player);
-          player.tow = ids.filter(id => id !== carcass.id);
+          player.tow = towIds(player).filter(id => id !== carcass.id);
         }
-
         say("📦 Carcaça processada +10 Mat", "#6ee7b7");
         return false;
       }
@@ -1755,7 +1507,6 @@ function updateLoot(dt) {
         carcass.y += (barge.y - carcass.y) / distance * 3 * dt;
       }
     }
-
     return true;
   });
 }
@@ -1774,7 +1525,6 @@ function onBlueprint() {
 
   if (upgrade.parts) {
     G.parts[upgrade.id] = (G.parts[upgrade.id] || 0) + 1;
-
     if (G.parts[upgrade.id] >= upgrade.parts) {
       G.lvl[upgrade.id] = 1;
       say(`⭐ ${upgrade.name} desbloqueado!`, "#c084fc");
@@ -1848,10 +1598,7 @@ function handleVote(id, choice) {
     if (!player) return;
 
     const count = G.players.length;
-    const share = {
-      mat: Math.floor(G.loot.mat / count),
-      diag: Math.floor(G.loot.diag / count)
-    };
+    const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
 
     G.loot.mat -= share.mat;
     G.loot.diag -= share.diag;
@@ -1882,10 +1629,7 @@ function hostEnd() {
 
   setTimeout(() => {
     const count = G.players.length || 1;
-    const share = {
-      mat: Math.floor(G.loot.mat / count),
-      diag: Math.floor(G.loot.diag / count)
-    };
+    const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
 
     G.players.forEach(player => {
       if (player.id !== S.myId) Net.sendTo(player.id, { t: "extracted", ...share });
@@ -1898,14 +1642,8 @@ function hostEnd() {
 
 function gameOver() {
   if (G.over) return;
-
   G.over = true;
-  const message = {
-    t: "end",
-    title: "💀 Barcaça destruída",
-    desc: `Loot perdido. Ondas: ${G.wave}`
-  };
-
+  const message = { t: "end", title: "💀 Barcaça destruída", desc: `Loot perdido. Ondas: ${G.wave}` };
   Net.broadcast(message);
   showEnd(message.title, message.desc);
 }
@@ -1998,74 +1736,35 @@ const r2 = number => Math.round(number * 100) / 100;
 function pack() {
   return {
     t: "state",
-    wave: G.wave,
-    phase: G.phase,
-    timer: G.timer,
+    wave: G.wave, phase: G.phase, timer: G.timer,
     left: G.toSpawn + G.enemies.length,
-    loot: G.loot,
-    lvl: G.lvl,
-    parts: G.parts,
-    votes: G.votes,
+    loot: G.loot, lvl: G.lvl, parts: G.parts, votes: G.votes,
 
     players: G.players.map(player => ({
-      id: player.id,
-      name: player.name,
-      color: player.color,
-      base: player.base,
-      mechType: player.mechType,
-      mode: player.mode,
-      x: r2(player.x),
-      y: r2(player.y),
-      z: r2(player.z),
-      aim: r2(player.aim),
-      hp: Math.round(player.hp),
-      maxHp: player.maxHp,
-      wreck: player.wreck,
-      respawn: player.respawn,
-      specialCd: player.specialCd,
-      special2Cd: player.special2Cd,
+      id: player.id, name: player.name, color: player.color, base: player.base,
+      mechType: player.mechType, mode: player.mode,
+      x: r2(player.x), y: r2(player.y), z: r2(player.z), aim: r2(player.aim),
+      hp: Math.round(player.hp), maxHp: player.maxHp,
+      wreck: player.wreck, respawn: player.respawn,
+      specialCd: r2(player.specialCd), special2Cd: r2(player.special2Cd),
       captured: player.captured,
-      pilot: {
-        x: r2(player.pilot.x),
-        y: r2(player.pilot.y),
-        hp: Math.round(player.pilot.hp)
-      },
+      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
       tow: towIds(player)
     })),
 
     enemies: G.enemies.map(enemy => ({
-      id: enemy.id,
-      type: enemy.type,
-      x: r2(enemy.x),
-      y: r2(enemy.y),
-      w: enemy.w,
-      hp: enemy.hp,
-      maxHp: enemy.maxHp,
-      capturedBy: enemy.capturedBy
+      id: enemy.id, type: enemy.type, x: r2(enemy.x), y: r2(enemy.y), w: enemy.w,
+      hp: enemy.hp, maxHp: enemy.maxHp, capturedBy: enemy.capturedBy
     })),
 
-    shots: G.shots.map(shot => ({
-      x: r2(shot.x),
-      y: r2(shot.y),
-      f: shot.f
-    })),
-
-    carcasses: G.carcasses.map(carcass => ({
-      id: carcass.id,
-      x: r2(carcass.x),
-      y: r2(carcass.y)
-    })),
-
+    shots: G.shots.map(shot => ({ x: r2(shot.x), y: r2(shot.y), f: shot.f })),
+    carcasses: G.carcasses.map(carcass => ({ id: carcass.id, x: r2(carcass.x), y: r2(carcass.y) })),
     pickups: G.pickups.map(pickup => ({ x: pickup.x, y: pickup.y })),
     blocks: G.blocks.map(block => ({ x: block.x, y: block.y, hp: block.hp })),
     mines: G.mines.map(mine => ({ x: mine.x, y: mine.y, life: mine.life })),
 
     barges: G.barges.map(barge => ({
-      x: barge.x,
-      y: barge.y,
-      hp: Math.round(barge.hp),
-      maxHp: barge.maxHp,
-      size: barge.size
+      x: barge.x, y: barge.y, hp: Math.round(barge.hp), maxHp: barge.maxHp, size: barge.size
     })),
 
     fx: G.fx
@@ -2080,28 +1779,15 @@ function diamond(x, y, width, height, fill, stroke) {
   ctx.lineTo(x, y + height / 2);
   ctx.lineTo(x - width / 2, y);
   ctx.closePath();
-
-  if (fill) {
-    ctx.fillStyle = fill;
-    ctx.fill();
-  }
-
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-  }
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
 }
 
 function ell(x, y, radius, fill, z = 0) {
   const point = ws(x, y, z);
   ctx.beginPath();
-  ctx.ellipse(
-    point.x,
-    point.y,
-    radius * ISO.W / 2 * zoom * 1.41,
-    radius * ISO.H / 2 * zoom * 1.41,
-    0, 0, 6.29
-  );
+  ctx.ellipse(point.x, point.y,
+    radius * ISO.W / 2 * zoom * 1.41, radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
   ctx.fillStyle = fill;
   ctx.fill();
 }
@@ -2114,8 +1800,7 @@ function bar(x, y, fraction, color) {
 }
 
 const offscreen = point =>
-  point.x < -300 || point.x > cv.width + 300
-  || point.y < -400 || point.y > cv.height + 400;
+  point.x < -300 || point.x > cv.width + 300 || point.y < -400 || point.y > cv.height + 400;
 
 const TILE_VARIANTS = new Map();
 const SINGLE_ANGLE = new Set(["crate-medium", "crate-small", "crate-wide"]);
@@ -2126,7 +1811,7 @@ function tilePath(t) {
   return folder + (SINGLE_ANGLE.has(t.base) ? `${t.base}.png` : `${t.base}_${t.dir}.png`);
 }
 
-// Cache no tamanho original (sem zoom), criado uma única vez por sprite/camada
+// Cache no tamanho original, criado uma vez por sprite/camada.
 function getTileVariant(path, layer, image) {
   const key = path + "|" + layer;
   let c = TILE_VARIANTS.get(key);
@@ -2165,18 +1850,9 @@ function drawTile(tile, gx, gy, z, alpha) {
   ctx.globalAlpha = prev;
 }
 
-
 function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
-
-  diamond(
-    point.x, point.y,
-    ISO.W * zoom * barge.size,
-    ISO.H * zoom * barge.size,
-    "#f59e0b55",
-    "#f59e0b"
-  );
-
+  diamond(point.x, point.y, ISO.W * zoom * barge.size, ISO.H * zoom * barge.size, "#f59e0b55", "#f59e0b");
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
@@ -2194,11 +1870,8 @@ function drawMech(player) {
   ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
   const image = img(MECHS[type].sprite);
 
-  if (image) {
-    ctx.drawImage(image, point.x - size / 2, point.y - size * 0.75, size, size);
-  } else {
-    diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
-  }
+  if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.75, size, size);
+  else diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
 
   ctx.globalAlpha = 1;
 
@@ -2219,16 +1892,14 @@ function drawMech(player) {
   ctx.fillStyle = player.color;
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
+  ctx.fillText(`${player.name} • ${MECHS[type].name}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
 
 function drawPilot(player) {
   if (player.respawn > 0) return;
-
   ell(player.pilot.x, player.pilot.y, 0.25, "#fbbf24");
   const point = ws(player.pilot.x, player.pilot.y, 0.3);
-
   ctx.beginPath();
   ctx.arc(point.x, point.y, 7, 0, 6.29);
   ctx.fillStyle = player.color;
@@ -2268,7 +1939,6 @@ function render() {
   for (let sum = Math.max(0, sumMin); sum <= Math.min(MAP.w + MAP.h - 2, sumMax); sum++) {
     const xMin = Math.max(0, sum - MAP.h + 1, Math.ceil((sum + diffMin) / 2));
     const xMax = Math.min(MAP.w - 1, sum, Math.floor((sum + diffMax) / 2));
-
     for (let x = xMin; x <= xMax; x++) {
       const tile = MAP.layers[0][sum - x][x];
       if (tile) drawTile(tile, x, sum - x, 0, 1);
@@ -2281,38 +1951,21 @@ function render() {
 
   for (const tile of MAP.upper) {
     if (!visible(tile.x, tile.y)) continue;
-
-    const fade = actor
-      && tile.d > actorSum + 0.5
-      && tile.d - actorSum < 4
+    const fade = actor && tile.d > actorSum + 0.5 && tile.d - actorSum < 4
       && Math.abs((tile.x - tile.y) - actorDiff) < 2.5;
-
     list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.35 : 1)]);
   }
 
   VIEW.barges.forEach(barge => list.push([dk(barge.x, barge.y), () => drawBarge(barge)]));
-
-  VIEW.carcasses.forEach(carcass =>
-    list.push([dk(carcass.x, carcass.y), () => ell(carcass.x, carcass.y, 0.4, "#94a3b8")])
-  );
-
-  VIEW.pickups.forEach(pickup =>
-    list.push([dk(pickup.x, pickup.y), () => ell(pickup.x, pickup.y, 0.3, "#c084fc")])
-  );
-
-  VIEW.blocks?.forEach(block =>
-    list.push([dk(block.x, block.y), () => ell(block.x, block.y, 0.55, "#84cc16")])
-  );
-
-  VIEW.mines?.forEach(mine =>
-    list.push([dk(mine.x, mine.y), () => ell(mine.x, mine.y, 0.25, "#fb923c")])
-  );
+  VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => ell(c.x, c.y, 0.4, "#94a3b8")]));
+  VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
+  VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => ell(b.x, b.y, 0.55, "#84cc16")]));
+  VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
 
   VIEW.enemies.forEach(enemy => list.push([dk(enemy.x, enemy.y), () => {
     ell(enemy.x, enemy.y, enemy.w / 2, enemy.type === "gunner" ? "#a855f7" : "#ef4444");
     const point = ws(enemy.x, enemy.y, 0.5);
     bar(point.x, point.y - 14, enemy.hp / enemy.maxHp, "#f87171");
-
     if (enemy.capturedBy) {
       ctx.fillStyle = "#7dd3fc";
       ctx.font = "bold 12px sans-serif";
@@ -2323,9 +1976,7 @@ function render() {
 
   VIEW.players.forEach(player => {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
-    if (player.mode === "pilot") {
-      list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
-    }
+    if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
 
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
@@ -2345,7 +1996,6 @@ function render() {
       const point = ws(active.x, active.y);
       diamond(point.x, point.y, ISO.W * zoom * width, ISO.H * zoom * width, null, "#0f0");
     });
-
     VIEW.enemies.forEach(enemy => {
       const point = ws(enemy.x, enemy.y);
       diamond(point.x, point.y, ISO.W * zoom * enemy.w, ISO.H * zoom * enemy.w, null, "#f00");
@@ -2396,11 +2046,13 @@ function updateHUD(dt) {
 
   if (me) {
     const barge = view.barges[me.base];
-    const mechName = me.mechType || "Watcher";
+    const mechName = MECHS[me.mechType]?.name || "Watcher";
+    const cd1 = me.specialCd > 0 ? `${Math.ceil(me.specialCd)}s` : "OK";
+    const cd2 = me.special2Cd > 0 ? `${Math.ceil(me.special2Cd)}s` : "OK";
 
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
-      : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
+      : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp} • E1 ${cd1} • E2 ${cd2}`;
 
     const active = actorV(me);
     let promptText = "";
@@ -2410,13 +2062,10 @@ function updateHUD(dt) {
     } else if (towIds(me).length) {
       promptText = "[Q] Soltar carcaça(s)";
     } else if (me.mode === "mecha" && view.carcasses.some(item =>
-      Math.hypot(item.x - active.x, item.y - active.y) < 2
-    )) {
+      Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = "[E] Rebocar carcaça";
-    } else if (
-      Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
-      && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6
-    ) {
+    } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
+      && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
       promptText = "[E] Terminal da barcaça";
     }
 
@@ -2440,8 +2089,7 @@ function renderTerminal() {
   const view = VIEW;
   if (!view) return;
 
-  $("term-info").textContent =
-    `Materiais: ${view.loot.mat} • Diagramas coletados: ${view.loot.diag}`;
+  $("term-info").textContent = `Materiais: ${view.loot.mat} • Diagramas coletados: ${view.loot.diag}`;
 
   $("term-list").innerHTML = UPG.map(upgrade => {
     const level = view.lvl[upgrade.id] || 0;
@@ -2476,14 +2124,10 @@ function frame(now) {
 
     if (S.isHost && G) {
       const me = G.players.find(player => player.id === S.myId);
-
       if (me) {
         const old = me.input || {};
         me.input = { ...input };
-
-        for (const key of EDGES) {
-          me.input[key] = !!(input[key] || old[key]);
-        }
+        for (const key of EDGES) me.input[key] = !!(input[key] || old[key]);
       }
 
       clearEdges();
@@ -2531,6 +2175,7 @@ addEventListener("resize", resize);
     ISO.H = metrics.ISO_H ?? ISO.H;
     ISO.Z = metrics.LAYER_STEP_Y ?? ISO.Z;
     ISO.OFF = metrics.spriteOffsetY ?? ISO.OFF;
+    ISO.WATER = metrics.waterOffsetY ?? ISO.WATER;
   } catch (error) {
     alert(error.message);
   }
