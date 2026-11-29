@@ -2,7 +2,7 @@ const MAX_MULTIPLIER = 10;
 
 // spd e range em tiles; cd = intervalo entre ataques; w = hitbox
 export const TYPES = {
-  pink:   { hp: 30,  spd: 4.2, dmg: 6,  range: 0.9, cd: 0.6, drop: 1, w: 0.6, ai: swarm },
+  pink:   { hp: 30,  spd: 2.2, dmg: 6,  range: 0.9, cd: 0.6, drop: 1, w: 0.6, ai: swarm },
   red:    { hp: 260, spd: 1.4, dmg: 35, range: 6,   cd: 3.0, drop: 5, w: 1.4, ai: tank, aoe: 2 },
   blue:   { hp: 80,  spd: 4.8, dmg: 12, range: 1.0, cd: 0.5, drop: 3, w: 0.8, ai: hitRun },
   green:  { hp: 160, spd: 2.6, dmg: 18, range: 1.1, cd: 0.9, drop: 5, w: 1.1, ai: passive },
