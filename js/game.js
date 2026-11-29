@@ -1,19 +1,23 @@
 import { Net } from "./net.js";
 import { pollGamepad } from "./gamepad.js";
 import { loadBase, generateMap } from "./mapgen.js";
-import { MECHS, normalizeMechId } from "./mechs.js";
+import * as Fish from "./enemies.js";
 
 // ===================== CONFIGURAÇÃO =====================
-const ISO = { W: 220, H: 110, Z: 114, OFF: 118, WATER: 12 };
-
+const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
 const DEV_CODE = "09041994";
 const SAVE_KEY = "mbarge_iso_v1";
 const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
 const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1"];
-const JUGGLER_HOLD = 0.4;   // segundos segurando para virar repulsão
-const JUGGLER_PULL = 0.6;   // duração do pulso de atração
-const JUGGLER_FORCE = 6;    // unidades/seg
+const FISH = "sprites/actors/enemies/fish_";
+
+const MECHS = {
+  Juggler: { sprite: "sprites/actors/Juggler.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
+  Roamer:  { sprite: "sprites/actors/Roamer.png",  hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
+  Skipper: { sprite: "sprites/actors/Skipper.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
+  Watcher: { sprite: "sprites/actors/Watcher.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
+};
 
 const UPG = [
   { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
@@ -95,31 +99,29 @@ function screenDirToWorld(sx, sy) {
 
 // ===================== INTERFACE =====================
 function buildUI() {
-  const mechOptions = Object.values(MECHS)
-    .map(m => `<option value="${m.id}">${m.name}</option>`).join("");
-
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
   <h1>MECHA <b>BARGE</b></h1>
   <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
   <input id="in-name" placeholder="Seu nome" maxlength="12">
-
   <label for="sel-dev">Plataforma</label>
   <select id="sel-dev">
     <option value="auto">Dispositivo: Auto</option>
     <option value="pc">💻 PC</option>
     <option value="mobile">📱 Celular</option>
   </select>
-
   <label for="sel-input">Controle para esta guia</label>
   <select id="sel-input">
     <option value="keyboard">⌨️ Teclado</option>
     <option value="gamepad">🎮 Joystick</option>
   </select>
-
   <label for="sel-mech">Mecha</label>
-  <select id="sel-mech">${mechOptions}</select>
-
+  <select id="sel-mech">
+    <option value="Watcher">Watcher</option>
+    <option value="Juggler">Juggler</option>
+    <option value="Roamer">Roamer</option>
+    <option value="Skipper">Skipper</option>
+  </select>
   <div class="row">
     <button id="b-solo">Jogar Solo</button>
     <button id="b-host">Criar Sala</button>
@@ -191,12 +193,8 @@ function buildUI() {
 
   $("sel-input").onchange = e => S.inputMode = e.target.value;
   $("sel-mech").onchange = e => {
-    S.selectedMech = normalizeMechId(e.target.value);
+    S.selectedMech = e.target.value;
     if (S.online && !S.isHost) sendMechChoice();
-    if (S.online && S.isHost && S.roster[0]) {
-      S.roster[0].mechType = S.selectedMech;
-      syncRoster();
-    }
   };
 
   $("b-solo").onclick = () => {
@@ -273,7 +271,7 @@ function readLobbySelection() {
     ? (matchMedia("(pointer:coarse)").matches ? "mobile" : "pc")
     : device;
   S.inputMode = $("sel-input")?.value || "keyboard";
-  S.selectedMech = normalizeMechId($("sel-mech")?.value);
+  S.selectedMech = $("sel-mech")?.value || "Watcher";
 }
 
 function sendMechChoice() {
@@ -382,8 +380,8 @@ function hostEvent(data) {
     }
 
     case "mechSelect": {
-      const type = normalizeMechId(data.mechType);
       const player = S.roster.find(item => item.id === data.id);
+      const type = MECHS[data.mechType] ? data.mechType : "Watcher";
       if (player) player.mechType = type;
       const gamePlayer = G?.players.find(item => item.id === data.id);
       if (gamePlayer) gamePlayer.mechType = type;
@@ -469,7 +467,6 @@ function clientEvent(data) {
 
 // ===================== INÍCIO DA PARTIDA =====================
 function startAsHost() {
-  if (!BASE) return alert("Base do mapa ainda não carregou.");
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
   beginGame(seed, S.roster);
@@ -498,10 +495,13 @@ function beginGame(seed, roster) {
 }
 
 function newGame(roster) {
+  Fish.enemies.length = 0;
+
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
     loot: { mat: 15, diag: 0 }, lvl: {}, parts: {},
-    enemies: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
+    enemies: Fish.enemies,
+    shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     nid: 1, _t: []
   };
 
@@ -512,7 +512,7 @@ function newGame(roster) {
   game.players = roster.map((entry, index) => {
     const baseIndex = Math.floor(index / 4) % MAP.bases.length;
     const spawn = MAP.bases[baseIndex].spawns[index % 4] || MAP.bases[baseIndex].spawns[0];
-    const mechType = normalizeMechId(entry.mechType);
+    const mechType = MECHS[entry.mechType] ? entry.mechType : "Watcher";
     const baseStats = MECHS[mechType];
 
     return {
@@ -524,9 +524,7 @@ function newGame(roster) {
       wreck: 0, respawn: 0,
       pilot: { x: spawn.x, y: spawn.y, hp: PMAX, ang: 0 },
       cd: 0, specialCd: 0, special2Cd: 0,
-      s2Hold: 0, pullT: 0, pullTarget: null,
-      tow: [], captured: null, dash: 0,
-      input: {}
+      tow: [], captured: null, dash: 0, input: {}
     };
   });
 
@@ -631,14 +629,12 @@ function setupMobile() {
 
   document.querySelectorAll(".mb").forEach(button => {
     const action = button.dataset.a;
-
     button.onpointerdown = event => {
       event.preventDefault();
       if (action === "fire") mobFire = true;
       else if (action === "special2") mobSpecial2 = true;
       else edges[action] = 1;
     };
-
     button.onpointerup = button.onpointerleave = button.onpointercancel = () => {
       if (action === "fire") mobFire = false;
       if (action === "special2") mobSpecial2 = false;
@@ -651,23 +647,20 @@ const actorV = player => player.mode === "mecha" ? player : player.pilot;
 
 function readInput() {
   const gamepad = S.inputMode === "gamepad" ? pollGamepad() : null;
-  let padSpecial2 = false;
 
   if (gamepad) {
     if (gamepad.toggleSuit) edges.toggle = 1;
     if (gamepad.special) edges.special1 = 1;
-    padSpecial2 = !!gamepad.special2;
+    mobSpecial2 = !!gamepad.special2;
 
     if (gamepad.pickup) {
       if (VIEW?.phase === "vote") vote("stay");
       else edges.pickup = 1;
     }
-
     if (gamepad.drop) {
       if (VIEW?.phase === "vote") vote("leave");
       else edges.drop = 1;
     }
-
     if (gamepad.pause) togglePause();
     if (gamepad.select) toggleTerminal();
   }
@@ -695,9 +688,7 @@ function readInput() {
     const nearB = barge
       && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
-    const nearCarcass = VIEW.carcasses.some(carcass =>
-      Math.hypot(carcass.x - actor.x, carcass.y - actor.y) < 2
-    );
+    const nearCarcass = VIEW.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
 
     if (nearB && !nearCarcass && !me.tow?.length) {
       edges.pickup = 0;
@@ -719,7 +710,7 @@ function readInput() {
     pickup: !!edges.pickup,
     drop: !!edges.drop,
     special1: !!edges.special1,
-    special2: !!(mobSpecial2 || keys.r || padSpecial2)
+    special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
   };
 }
 
@@ -802,14 +793,13 @@ function pushOut(object, barge) {
 const nearBarge = (actor, extra) =>
   G.barges.find(barge =>
     Math.abs(actor.x - barge.x) < barge.size / 2 + extra
-    && Math.abs(actor.y - barge.y) < barge.size / 2 + extra
-  );
+    && Math.abs(actor.y - barge.y) < barge.size / 2 + extra);
 
 function nearestEnemy(actor, radius) {
   let best = null;
   let bestDistance = radius;
   for (const enemy of G.enemies) {
-    if (enemy.capturedBy) continue;
+    if (enemy.capturedBy || enemy.hp <= 0) continue;
     const distance = Math.hypot(enemy.x - actor.x, enemy.y - actor.y);
     if (distance < bestDistance) {
       bestDistance = distance;
@@ -837,30 +827,31 @@ function fx(x, y, text, color) {
   G.fx.push({ x, y, txt: text, c: color, t: 0.8 });
 }
 
-function damageEnemy(enemy, amount, color = "#fde047") {
+function damageEnemy(enemy, amount, color = "#fde047", by = null) {
   if (!enemy || enemy.hp <= 0) return;
   const damage = S.dev.oneshot ? enemy.hp : amount;
-  enemy.hp -= damage;
+  Fish.hurt(enemy, damage, by);
   fx(enemy.x, enemy.y, Math.round(damage), color);
 }
 
-function damageEnemiesInRadius(x, y, radius, amount) {
+function damageEnemiesInRadius(x, y, radius, amount, by = null) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-    if (Math.hypot(enemy.x - x, enemy.y - y) <= radius) damageEnemy(enemy, amount);
+    if (Math.hypot(enemy.x - x, enemy.y - y) <= radius) damageEnemy(enemy, amount, "#fde047", by);
   }
 }
 
-function pushEnemiesFrom(x, y, radius, force, damage = 0) {
+function pushEnemiesFrom(x, y, radius, force, damage = 0, by = null) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
     const dx = enemy.x - x;
     const dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
     if (distance > radius) continue;
-    if (damage > 0) damageEnemy(enemy, damage);
+    if (damage > 0) damageEnemy(enemy, damage, "#fde047", by);
     const amount = force * (1 - distance / radius);
-    move(enemy, dx / distance * amount, dy / distance * amount, enemy.w, false);
+    enemy.x += dx / distance * amount;
+    enemy.y += dy / distance * amount;
   }
 }
 
@@ -869,8 +860,11 @@ function update(dt) {
 
   for (const player of G.players) {
     if (player.respawn > 0) continue;
-    if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
-    else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
+    if (player.mode === "mecha") {
+      G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
+    } else {
+      G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
+    }
   }
 
   for (const barge of G.barges) {
@@ -879,7 +873,9 @@ function update(dt) {
 
   updateBarges(dt);
   for (const player of G.players) updatePlayer(player, dt);
-  if (!S.dev.freeze) for (const enemy of G.enemies) updateEnemy(enemy, dt);
+
+  Fish.update(dt, FishWorld);
+
   updateShots(dt);
   updateMines(dt);
   updateLoot(dt);
@@ -895,10 +891,6 @@ function updatePlayer(player, dt) {
   const mechType = MECHS[player.mechType] ? player.mechType : "Watcher";
 
   player.maxHp = st.hp;
-
-  // Cooldowns (antes não diminuíam, por isso as habilidades só funcionavam uma vez).
-  player.specialCd = Math.max(0, (player.specialCd || 0) - dt);
-  player.special2Cd = Math.max(0, (player.special2Cd || 0) - dt);
 
   if (player.wreck > 0 && (player.wreck -= dt) <= 0) {
     player.wreck = 0;
@@ -929,17 +921,13 @@ function updatePlayer(player, dt) {
   const actorWidth = inMecha ? MW : PW;
   const ignoreHeight = inMecha && mechType === "Juggler";
 
-  // ----- Especial 1 -----
   if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(player, input);
+  if (inMecha && input.special2 && player.special2Cd <= 0) useSpecial2(player, input);
+  if (inMecha && input.special2 && mechType === "Juggler") jugglerRepel(player, input, dt);
 
-  // ----- Especial 2 -----
-  if (inMecha && mechType === "Juggler") {
-    updateJugglerSpecial2(player, input, dt);
-  } else if (inMecha && input.special2 && player.special2Cd <= 0) {
-    useSpecial2(player, input);
-  }
+  player.specialCd = Math.max(0, player.specialCd - dt);
+  player.special2Cd = Math.max(0, player.special2Cd - dt);
 
-  // Pulo da melhoria (mechas sem salto próprio).
   if (inMecha && input.special1 && L("jump") && player.z <= 0
     && !["Skipper", "Roamer", "Juggler", "Watcher"].includes(mechType)) {
     player.vz = 5 + L("jump") * 0.8;
@@ -964,7 +952,7 @@ function updatePlayer(player, dt) {
         player.z = 0;
         player.vz = 0;
         if (player.skipperLanding) {
-          damageEnemiesInRadius(player.x, player.y, 2.8, st.dmg * 2.5);
+          damageEnemiesInRadius(player.x, player.y, 2.8, st.dmg * 2.5, player.id);
           player.skipperLanding = false;
           fx(player.x, player.y, "IMPACTO", "#67e8f9");
         }
@@ -1009,15 +997,12 @@ function updatePlayer(player, dt) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L("regen") * dt);
   }
 
-  // Juggler: cada carcaça reduz 25% da cadência.
   const carcassCount = towIds(player).length;
-  const rateFactor = inMecha && MECHS[mechType].fireRateMultiplier
-    ? MECHS[mechType].fireRateMultiplier(carcassCount)
-    : 1;
+  const jugglerRateFactor = mechType === "Juggler" ? Math.max(0, 1 - carcassCount * 0.25) : 1;
 
   player.cd -= dt;
 
-  if (input.fire && player.cd <= 0 && rateFactor > 0) {
+  if (input.fire && player.cd <= 0 && jugglerRateFactor > 0) {
     const count = inMecha ? st.shots : 1;
 
     for (let index = 0; index < count; index++) {
@@ -1030,24 +1015,20 @@ function updatePlayer(player, dt) {
         dmg: inMecha ? st.dmg : 6,
         f: "p",
         life: 0.9,
-        ignoreTerrain: inMecha && !!MECHS[mechType].weapon?.ignoresCover
+        ignoreTerrain: mechType === "Skipper" && inMecha,
+        by: player.id
       });
     }
 
-    player.cd = inMecha ? st.rof / rateFactor : 0.35;
+    player.cd = inMecha ? st.rof / (jugglerRateFactor || 1) : 0.35;
   }
 
-  // Rebocar carcaças.
   if (input.pickup && inMecha) {
-    const limit = MECHS[mechType].maxCarriedCorpses || 1;
+    const limit = mechType === "Juggler" ? 4 : 1;
     const ids = towIds(player);
-
     if (ids.length < limit) {
-      const reach = 2 * (MECHS[mechType].corpseAttractionMultiplier || 1);
       const carcass = G.carcasses.find(item =>
-        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < reach
-      );
-
+        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2);
       if (carcass) {
         carcass.by = player.id;
         ids.push(carcass.id);
@@ -1084,12 +1065,11 @@ function updatePlayer(player, dt) {
 function useSpecial1(player, input) {
   const type = player.mechType;
   const st = stats(player);
-  const cd = MECHS[type]?.specials?.[1]?.cooldown ?? 5;
 
   if (type === "Juggler") {
     const target = getTargetPoint(player, input);
     G.blocks.push({ id: G.nid++, x: target.x, y: target.y, hp: 3, life: 20 });
-    player.specialCd = cd;
+    player.specialCd = 5;
     fx(target.x, target.y, "BLOCO", "#a3e635");
     return;
   }
@@ -1097,9 +1077,9 @@ function useSpecial1(player, input) {
   if (type === "Roamer") {
     player.dash = 0.45;
     player.dashAngle = player.aim;
-    player.specialCd = cd;
-    pushEnemiesFrom(player.x + Math.cos(player.aim) * 2,
-      player.y + Math.sin(player.aim) * 2, 3.5, 2.2, st.dmg * 1.5);
+    player.specialCd = 5;
+    pushEnemiesFrom(player.x + Math.cos(player.aim) * 2, player.y + Math.sin(player.aim) * 2,
+      3.5, 2.2, st.dmg * 1.5, player.id);
     fx(player.x, player.y, "RASANTE", "#38bdf8");
     return;
   }
@@ -1108,26 +1088,31 @@ function useSpecial1(player, input) {
     if (player.z <= 0) {
       player.vz = 8;
       player.skipperLanding = true;
-      player.specialCd = cd;
+      player.specialCd = 4;
     }
     return;
   }
 
   if (type === "Watcher") {
+    const direction = player.aim;
     G.shots.push({
       x: player.x, y: player.y,
-      vx: Math.cos(player.aim) * 9,
-      vy: Math.sin(player.aim) * 9,
-      f: "bomb", dmg: st.dmg * 1.2, life: 1.2
+      vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
+      f: "bomb", dmg: st.dmg * 1.2, life: 1.2, by: player.id
     });
-    player.specialCd = cd;
+    player.specialCd = 7;
   }
 }
 
 function useSpecial2(player, input) {
   const type = player.mechType;
   const st = stats(player);
-  const cd = MECHS[type]?.specials?.[2]?.cooldown ?? 4;
+
+  if (type === "Juggler") {
+    player.special2Cd = 0.25;
+    jugglerAttract(player, input);
+    return;
+  }
 
   if (type === "Roamer") {
     if (player.captured) {
@@ -1136,12 +1121,12 @@ function useSpecial2(player, input) {
         enemy.capturedBy = null;
         enemy.x = player.x + Math.cos(player.aim) * 1.2;
         enemy.y = player.y + Math.sin(player.aim) * 1.2;
-        enemy.vx = Math.cos(player.aim) * 12;
-        enemy.vy = Math.sin(player.aim) * 12;
-        damageEnemy(enemy, st.dmg * 2);
+        enemy.kx = Math.cos(player.aim) * 12;
+        enemy.ky = Math.sin(player.aim) * 12;
+        damageEnemy(enemy, st.dmg * 2, "#7dd3fc", player.id);
       }
       player.captured = null;
-      player.special2Cd = cd;
+      player.special2Cd = 4;
       return;
     }
 
@@ -1163,61 +1148,51 @@ function useSpecial2(player, input) {
       y: player.y + Math.sin(player.aim) * 0.8,
       vx: Math.cos(player.aim) * 24,
       vy: Math.sin(player.aim) * 24,
-      f: "p", dmg: st.dmg * 5, life: 1.2, ignoreTerrain: true, pierce: 3
+      f: "p", dmg: st.dmg * 5, life: 1.2,
+      ignoreTerrain: true, pierce: 3, by: player.id
     });
-    player.special2Cd = cd;
+    player.special2Cd = 8;
     return;
   }
 
   if (type === "Watcher") {
-    damageEnemiesInRadius(player.x, player.y, 3.2, st.dmg * 1.5);
+    damageEnemiesInRadius(player.x, player.y, 3.2, st.dmg * 1.5, player.id);
     player.hp = Math.min(player.maxHp, player.hp + 55);
-    player.special2Cd = cd;
+    player.special2Cd = 10;
     fx(player.x, player.y, "CALOR + REPARO", "#fb923c");
   }
 }
 
 function getTargetPoint(player, input) {
   if (input.targetX != null && input.targetY != null) return { x: input.targetX, y: input.targetY };
-  return {
-    x: player.x + Math.cos(player.aim) * 5,
-    y: player.y + Math.sin(player.aim) * 5
-  };
+  return { x: player.x + Math.cos(player.aim) * 5, y: player.y + Math.sin(player.aim) * 5 };
 }
 
-// Juggler: toque = pulso de atração; segurar >= 0,4 s = repulsão contínua.
-function updateJugglerSpecial2(player, input, dt) {
-  if (input.special2) {
-    player.s2Hold += dt;
-    if (player.s2Hold >= JUGGLER_HOLD) {
-      jugglerForce(getTargetPoint(player, input), -1, dt);
-    }
-  } else {
-    if (player.s2Hold > 0 && player.s2Hold < JUGGLER_HOLD && player.special2Cd <= 0) {
-      player.pullT = JUGGLER_PULL;
-      player.pullTarget = getTargetPoint(player, input);
-      player.special2Cd = 0.5;
-      fx(player.pullTarget.x, player.pullTarget.y, "ATRAIR", "#a3e635");
-    }
-    player.s2Hold = 0;
-  }
-
-  if (player.pullT > 0 && player.pullTarget) {
-    player.pullT -= dt;
-    jugglerForce(player.pullTarget, 1, dt);
-  }
-}
-
-// dir = 1 atrai para o alvo, dir = -1 repele do alvo.
-function jugglerForce(target, dir, dt) {
+function jugglerAttract(player, input) {
+  const target = getTargetPoint(player, input);
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
     const dx = target.x - enemy.x;
     const dy = target.y - enemy.y;
     const distance = Math.hypot(dx, dy) || 1;
-    if (distance > 9 || (dir > 0 && distance < 0.4)) continue;
-    const step = JUGGLER_FORCE * dt * dir;
-    move(enemy, dx / distance * step, dy / distance * step, enemy.w, false);
+    if (distance < 9) {
+      enemy.x += dx / distance * 0.35;
+      enemy.y += dy / distance * 0.35;
+    }
+  }
+}
+
+function jugglerRepel(player, input, dt) {
+  const target = getTargetPoint(player, input);
+  for (const enemy of G.enemies) {
+    if (enemy.capturedBy) continue;
+    const dx = enemy.x - target.x;
+    const dy = enemy.y - target.y;
+    const distance = Math.hypot(dx, dy) || 1;
+    if (distance < 9) {
+      enemy.x += dx / distance * 5 * dt;
+      enemy.y += dy / distance * 5 * dt;
+    }
   }
 }
 
@@ -1243,6 +1218,7 @@ function hurt(target, amount) {
   const player = target.p;
 
   if (target.k === "mecha") {
+    if (player.mode !== "mecha") return;
     player.hp -= amount;
     if (player.hp <= 0) {
       player.hp = 0;
@@ -1254,6 +1230,7 @@ function hurt(target, amount) {
       say(`💥 Mecha de ${player.name} destruído! Reinicia em 12s`, "#f87171");
     }
   } else {
+    if (player.respawn > 0) return;
     player.pilot.hp -= amount;
     if (player.pilot.hp <= 0) {
       player.respawn = 8;
@@ -1288,94 +1265,84 @@ function updateBarges(dt) {
   });
 }
 
-// ===================== INIMIGOS =====================
-function spawnEnemy() {
+// ===================== INIMIGOS (enemies.js) =====================
+const FishWorld = {
+  get players() { return G._t; },
+  get corpses() { return G.carcasses; },
+  get shots() { return G.shots; },
+  get frozen() { return S.dev.freeze; },
+  damagePlayer: (target, dmg) => hurt(target, dmg),
+  move: (e, dx, dy) => move(e, dx, dy, e.w, false),
+  targetOf: id => G._t.find(t => t.p?.id === id),
+  onDeath(e) {
+    G.carcasses.push({
+      id: G.nid++, x: e.x, y: e.y, by: null,
+      type: e.type, elite: e.elite, food: 4,
+      mat: Math.round(5 + e.drop * 2)
+    });
+
+    if (Math.random() < (e.elite ? 0.25 : 0.07)) {
+      G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y });
+    }
+
+    for (const p of G.players) if (p.captured === e.id) p.captured = null;
+  }
+};
+
+const FISH_POOL = [
+  { type: "pink",   w: 4, from: 1 },
+  { type: "blue",   w: 3, from: 2 },
+  { type: "orange", w: 3, from: 2 },
+  { type: "green",  w: 2, from: 3 },
+  { type: "red",    w: 1, from: 4 }
+];
+
+function pickFish() {
+  const pool = FISH_POOL.filter(f => G.wave >= f.from);
+  let roll = Math.random() * pool.reduce((s, f) => s + f.w, 0);
+  return (pool.find(f => (roll -= f.w) < 0) || pool[0]).type;
+}
+
+function spawnEnemy(type = pickFish(), at = null) {
+  if (!Fish.TYPES[type]) return;
+
   const barge = G.barges[Math.random() * G.barges.length | 0];
+  const elite = Math.random() < Math.min(0.4, 0.03 + G.wave * 0.02);
+  const maxMul = Math.min(10, 1 + Math.floor(G.wave / 2));
 
   for (let attempt = 0; attempt < 20; attempt++) {
-    const angle = Math.random() * 6.283;
-    const distance = 18 + Math.random() * 8;
-    const x = Math.max(1.5, Math.min(MAP.w - 1.5, barge.x + Math.cos(angle) * distance));
-    const y = Math.max(1.5, Math.min(MAP.h - 1.5, barge.y + Math.sin(angle) * distance));
+    let x, y;
 
-    if (blocked(x, y, 1, false, MAP.gz(barge.x, barge.y))) continue;
+    if (at) {
+      x = at.x;
+      y = at.y;
+    } else {
+      const angle = Math.random() * 6.283;
+      const distance = 18 + Math.random() * 8;
+      x = Math.max(1.5, Math.min(MAP.w - 1.5, barge.x + Math.cos(angle) * distance));
+      y = Math.max(1.5, Math.min(MAP.h - 1.5, barge.y + Math.sin(angle) * distance));
+      if (blocked(x, y, 1, false, MAP.gz(barge.x, barge.y))) continue;
+    }
 
-    const scale = 1 + (G.wave - 1) * 0.22;
-    const side = Math.random() < 0.5 ? 1 : -1;
-    const gunner = Math.random() < Math.min(0.45, 0.15 + G.wave * 0.05);
-    const id = G.nid++;
-
-    G.enemies.push(gunner
-      ? { id, type: "gunner", x, y, w: 1, hp: 70 * scale, maxHp: 70 * scale,
-          spd: 1.8, range: 6.5, dmg: 8 * scale, cd: 1, side, vx: 0, vy: 0 }
-      : { id, type: "crawler", x, y, w: 0.8, hp: 42 * scale, maxHp: 42 * scale,
-          spd: 2.8 + Math.min(1, G.wave * 0.08), range: 0.4, dmg: 10 * scale,
-          cd: 0.5, side, vx: 0, vy: 0 });
+    if (type === "pink") {
+      const n = 3 + Math.min(5, G.wave >> 1);
+      Fish.spawnPinkGroup(x, y, n, elite, maxMul);
+      Fish.enemies.slice(-n).forEach(e => fixPos(e, e.w));
+    } else {
+      const e = Fish.spawn(type, x, y, elite, maxMul);
+      fixPos(e, e.w);
+    }
     return;
   }
 }
 
-function updateEnemy(enemy, dt) {
-  if (enemy.capturedBy) return;
-
-  if (enemy.vx || enemy.vy) {
-    move(enemy, enemy.vx * dt, enemy.vy * dt, enemy.w, false);
-    enemy.vx *= Math.max(0, 1 - dt * 2);
-    enemy.vy *= Math.max(0, 1 - dt * 2);
-    if (Math.abs(enemy.vx) + Math.abs(enemy.vy) < 0.05) enemy.vx = enemy.vy = 0;
-  }
-
-  let target = null;
-  let bestDistance = 1e9;
-
-  for (const candidate of G._t) {
-    const distance = Math.hypot(candidate.x - enemy.x, candidate.y - enemy.y) - candidate.r;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      target = candidate;
-    }
-  }
-
-  if (!target) return;
-
-  const dx = target.x - enemy.x;
-  const dy = target.y - enemy.y;
-  const distance = Math.hypot(dx, dy) || 1;
-
-  enemy.ang = Math.atan2(dy, dx);
-  enemy.cd -= dt;
-
-  if (bestDistance > enemy.range) {
-    const oldX = enemy.x, oldY = enemy.y;
-    const step = enemy.spd * dt;
-    move(enemy, dx / distance * step, dy / distance * step, enemy.w, false);
-    if (Math.abs(enemy.x - oldX) + Math.abs(enemy.y - oldY) < 1e-4) {
-      move(enemy, -dy / distance * step * enemy.side, dx / distance * step * enemy.side, enemy.w, false);
-    }
-  } else if (enemy.cd <= 0) {
-    if (enemy.type === "gunner") {
-      G.shots.push({
-        x: enemy.x, y: enemy.y,
-        vx: dx / distance * 9, vy: dy / distance * 9,
-        dmg: enemy.dmg, f: "e", life: 1.2
-      });
-      enemy.cd = 1.6;
-    } else {
-      hurt(target, enemy.dmg);
-      enemy.cd = 0.9;
-    }
-  }
-}
-
+// ===================== TIROS E MINAS =====================
 function updateShots(dt) {
   G.shots = G.shots.filter(shot => {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
 
-    if ((shot.life -= dt) <= 0) {
-      if (shot.f === "bomb") splitBomb(shot);
-      return false;
-    }
+    if ((shot.life -= dt) <= 0) return false;
 
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(shot);
@@ -1384,8 +1351,7 @@ function updateShots(dt) {
 
     if (shot.f === "bomb") {
       const enemy = G.enemies.find(item =>
-        !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3
-      );
+        !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3);
       if (enemy) {
         splitBomb(shot);
         return false;
@@ -1395,56 +1361,51 @@ function updateShots(dt) {
 
     if (shot.f === "p") {
       const block = G.blocks.find(item =>
-        item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8
-      );
-      if (block && !shot.ignoreTerrain) {
+        item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8);
+      if (block) {
         block.hp -= 1;
         return false;
       }
 
       const enemy = G.enemies.find(item =>
         !item.capturedBy && item.hp > 0
-        && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25
-        && !(shot.hit && shot.hit.includes(item.id))
-      );
+        && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
 
       if (enemy) {
-        damageEnemy(enemy, shot.dmg);
+        damageEnemy(enemy, shot.dmg, "#fde047", shot.by);
         if (shot.pierce > 0) {
           shot.pierce--;
-          (shot.hit ||= []).push(enemy.id);
           return true;
         }
         return false;
       }
     } else if (shot.f === "e") {
       const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
+
       if (target) {
-        hurt(target, shot.dmg);
+        if (shot.aoe) {
+          for (const t of G._t) {
+            if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(t, shot.dmg);
+          }
+          fx(shot.x, shot.y, "BOOM", "#ff8a2a");
+        } else {
+          hurt(target, shot.dmg);
+        }
         return false;
       }
     }
 
     return true;
   });
-
-  G.enemies = G.enemies.filter(enemy => {
-    if (enemy.hp > 0) return true;
-
-    G.carcasses.push({ id: G.nid++, x: enemy.x, y: enemy.y, by: null });
-    if (Math.random() < 0.07) G.pickups.push({ id: G.nid++, x: enemy.x + 0.4, y: enemy.y });
-
-    for (const player of G.players) {
-      if (player.captured === enemy.id) player.captured = null;
-    }
-    return false;
-  });
 }
 
 function splitBomb(bomb) {
   const offsets = [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]];
   for (const [dx, dy] of offsets) {
-    G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4 });
+    G.mines.push({
+      x: bomb.x + dx, y: bomb.y + dy,
+      dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by
+    });
   }
   fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
@@ -1462,10 +1423,9 @@ function updateMines(dt) {
 
     if (mine.armed <= 0) {
       const enemy = G.enemies.find(item =>
-        !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius
-      );
+        !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius);
       if (enemy) {
-        damageEnemiesInRadius(mine.x, mine.y, mine.radius, mine.dmg);
+        damageEnemiesInRadius(mine.x, mine.y, mine.radius, mine.dmg, mine.by);
         G.mines.splice(index, 1);
       }
     }
@@ -1479,6 +1439,7 @@ function updateLoot(dt) {
       const actor = player.mode === "mecha" ? player : player.pilot;
       return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
+
     if (collected) {
       G.loot.diag++;
       onBlueprint();
@@ -1489,16 +1450,19 @@ function updateLoot(dt) {
   const magnetRadius = L("magnet") ? 1.5 + L("magnet") * 1.5 : 0;
 
   G.carcasses = G.carcasses.filter(carcass => {
+    if (carcass.food <= 0) return false; // comida do peixe verde
+
     for (const barge of G.barges) {
       const distance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       const edge = barge.size / 2;
 
       if (distance < edge + (carcass.by ? 1.4 : 0.9)) {
-        G.loot.mat += 10;
+        const value = carcass.mat || 10;
+        G.loot.mat += value;
         for (const player of G.players) {
           player.tow = towIds(player).filter(id => id !== carcass.id);
         }
-        say("📦 Carcaça processada +10 Mat", "#6ee7b7");
+        say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
         return false;
       }
 
@@ -1540,7 +1504,6 @@ function onBlueprint() {
 function buy(id) {
   const upgrade = UPG.find(item => item.id === id);
   const level = G.lvl[id] || 0;
-
   if (!upgrade || !level || level >= upgrade.max || G.loot.mat < upgrade.cost * level) return;
 
   G.loot.mat -= upgrade.cost * level;
@@ -1673,6 +1636,11 @@ function buildDev() {
 
   [
     ["spawn5", "Spawnar 5 mobs"],
+    ["fish_pink", "🐟 Rosa (mouse)"],
+    ["fish_red", "🐟 Vermelho (mouse)"],
+    ["fish_blue", "🐟 Azul (mouse)"],
+    ["fish_green", "🐟 Verde (mouse)"],
+    ["fish_orange", "🐟 Laranja (mouse)"],
     ["heal", "Curar barcaça"],
     ["healme", "Curar meu mecha"],
     ["mat", "+100 Mat"],
@@ -1695,6 +1663,7 @@ function buildDev() {
 
 function devAction(data) {
   if (!G) return;
+  if (data.a.startsWith("fish_")) return spawnEnemy(data.a.slice(5), { x: data.x, y: data.y });
 
   const player = G.players.find(item => item.id === data.id);
   const actions = {
@@ -1710,11 +1679,11 @@ function devAction(data) {
     mat: () => G.loot.mat += 100,
     diag: () => { G.loot.diag++; onBlueprint(); },
     kill: () => G.enemies.forEach(enemy => enemy.hp = 0),
-    skip: () => { G.enemies = []; G.toSpawn = 0; },
+    skip: () => { G.enemies.length = 0; G.toSpawn = 0; },
     vote: () => {
       G.wave = Math.max(3, Math.ceil(G.wave / 3) * 3);
       G.phase = "combat";
-      G.enemies = [];
+      G.enemies.length = 0;
       G.toSpawn = 0;
     },
     unlock: () => UPG.forEach(upgrade => G.lvl[upgrade.id] = Math.max(1, G.lvl[upgrade.id] || 0)),
@@ -1736,9 +1705,14 @@ const r2 = number => Math.round(number * 100) / 100;
 function pack() {
   return {
     t: "state",
-    wave: G.wave, phase: G.phase, timer: G.timer,
+    wave: G.wave,
+    phase: G.phase,
+    timer: G.timer,
     left: G.toSpawn + G.enemies.length,
-    loot: G.loot, lvl: G.lvl, parts: G.parts, votes: G.votes,
+    loot: G.loot,
+    lvl: G.lvl,
+    parts: G.parts,
+    votes: G.votes,
 
     players: G.players.map(player => ({
       id: player.id, name: player.name, color: player.color, base: player.base,
@@ -1746,19 +1720,26 @@ function pack() {
       x: r2(player.x), y: r2(player.y), z: r2(player.z), aim: r2(player.aim),
       hp: Math.round(player.hp), maxHp: player.maxHp,
       wreck: player.wreck, respawn: player.respawn,
-      specialCd: r2(player.specialCd), special2Cd: r2(player.special2Cd),
+      specialCd: player.specialCd, special2Cd: player.special2Cd,
       captured: player.captured,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
       tow: towIds(player)
     })),
 
     enemies: G.enemies.map(enemy => ({
-      id: enemy.id, type: enemy.type, x: r2(enemy.x), y: r2(enemy.y), w: enemy.w,
-      hp: enemy.hp, maxHp: enemy.maxHp, capturedBy: enemy.capturedBy
+      id: enemy.id, type: enemy.type, elite: enemy.elite, face: enemy.face,
+      x: r2(enemy.x), y: r2(enemy.y), w: enemy.w,
+      hp: Math.round(enemy.hp), maxHp: Math.round(enemy.maxHp),
+      capturedBy: enemy.capturedBy
     })),
 
-    shots: G.shots.map(shot => ({ x: r2(shot.x), y: r2(shot.y), f: shot.f })),
-    carcasses: G.carcasses.map(carcass => ({ id: carcass.id, x: r2(carcass.x), y: r2(carcass.y) })),
+    shots: G.shots.map(shot => ({ x: r2(shot.x), y: r2(shot.y), f: shot.f, aoe: shot.aoe ? 1 : 0 })),
+
+    carcasses: G.carcasses.map(carcass => ({
+      id: carcass.id, type: carcass.type, elite: carcass.elite,
+      x: r2(carcass.x), y: r2(carcass.y)
+    })),
+
     pickups: G.pickups.map(pickup => ({ x: pickup.x, y: pickup.y })),
     blocks: G.blocks.map(block => ({ x: block.x, y: block.y, hp: block.hp })),
     mines: G.mines.map(mine => ({ x: mine.x, y: mine.y, life: mine.life })),
@@ -1779,8 +1760,14 @@ function diamond(x, y, width, height, fill, stroke) {
   ctx.lineTo(x, y + height / 2);
   ctx.lineTo(x - width / 2, y);
   ctx.closePath();
-  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-  if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
 }
 
 function ell(x, y, radius, fill, z = 0) {
@@ -1803,51 +1790,63 @@ const offscreen = point =>
   point.x < -300 || point.x > cv.width + 300 || point.y < -400 || point.y > cv.height + 400;
 
 const TILE_VARIANTS = new Map();
-const SINGLE_ANGLE = new Set(["crate-medium", "crate-small", "crate-wide"]);
-const OBJ_TILES = /^(block|column|crate|ladder|switch|arrowWall)/;
+const TILE_VARIANTS_MAX = 64;
 
-function tilePath(t) {
-  const folder = OBJ_TILES.test(t.base) ? "sprites/objects/" : "sprites/tiles/";
-  return folder + (SINGLE_ANGLE.has(t.base) ? `${t.base}.png` : `${t.base}_${t.dir}.png`);
-}
-
-// Cache no tamanho original, criado uma vez por sprite/camada.
 function getTileVariant(path, layer, image) {
-  const key = path + "|" + layer;
-  let c = TILE_VARIANTS.get(key);
-  if (c) return c;
-  if (layer === 0) { TILE_VARIANTS.set(key, image); return image; }
-  c = document.createElement("canvas");
-  c.width = image.naturalWidth;
-  c.height = image.naturalHeight;
-  const tc = c.getContext("2d");
-  tc.filter = `hue-rotate(${-Math.min(48, layer * 12)}deg) saturate(1.15)`;
-  tc.drawImage(image, 0, 0);
-  TILE_VARIANTS.set(key, c);
-  return c;
+  const scale = zoom.toFixed(3);
+  const key = `${path}|${layer}|${scale}`;
+
+  if (TILE_VARIANTS.has(key)) {
+    const cached = TILE_VARIANTS.get(key);
+    TILE_VARIANTS.delete(key);
+    TILE_VARIANTS.set(key, cached);
+    return cached;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(256 * zoom));
+  canvas.height = Math.max(1, Math.ceil(352 * zoom));
+
+  const tileContext = canvas.getContext("2d");
+  if (!tileContext) return image;
+
+  const hue = -Math.min(48, Math.max(0, layer) * 12);
+  tileContext.filter = hue ? `hue-rotate(${hue}deg) saturate(1.15)` : "none";
+  tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
+  tileContext.filter = "none";
+
+  TILE_VARIANTS.set(key, canvas);
+
+  if (TILE_VARIANTS.size > TILE_VARIANTS_MAX) {
+    TILE_VARIANTS.delete(TILE_VARIANTS.keys().next().value);
+  }
+
+  return canvas;
 }
 
 function drawTile(tile, gx, gy, z, alpha) {
   const point = w2s(gx + 0.5, gy + 0.5, z);
   if (offscreen(point)) return;
 
-  const path = tilePath(tile);
+  const path = `sprites/tiles/${tile.base}_${tile.dir}.png`;
   const image = img(path);
-  const h = ISO.H * zoom;
+  const height = ISO.H * zoom;
   const layer = Math.max(0, Number(z) || 0);
-  const prev = ctx.globalAlpha;
+  const previousAlpha = ctx.globalAlpha;
+
   ctx.globalAlpha = alpha;
 
   if (image) {
-    const v = getTileVariant(path, layer, image);
-    const dw = image.naturalWidth * zoom;
-    const dh = image.naturalHeight * zoom;
-    const extra = tile.base === "water_center" ? ISO.WATER : 0;
-    ctx.drawImage(v, point.x - dw / 2, point.y + h / 2 + (ISO.OFF + extra) * zoom - dh, dw, dh);
+    const variant = getTileVariant(path, layer, image);
+    const width = 256 * zoom;
+    const spriteHeight = 352 * zoom;
+    ctx.drawImage(variant, point.x - width / 2,
+      point.y + height / 2 + ISO.OFF * zoom - spriteHeight, width, spriteHeight);
   } else {
-    diamond(point.x, point.y, ISO.W * zoom, h, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
+    diamond(point.x, point.y, ISO.W * zoom, height, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
-  ctx.globalAlpha = prev;
+
+  ctx.globalAlpha = previousAlpha;
 }
 
 function drawBarge(barge) {
@@ -1875,11 +1874,7 @@ function drawMech(player) {
 
   ctx.globalAlpha = 1;
 
-  const target = ws(
-    player.x + Math.cos(player.aim) * 1.3,
-    player.y + Math.sin(player.aim) * 1.3,
-    player.z + 0.3
-  );
+  const target = ws(player.x + Math.cos(player.aim) * 1.3, player.y + Math.sin(player.aim) * 1.3, player.z + 0.3);
 
   ctx.strokeStyle = player.color;
   ctx.lineWidth = 2;
@@ -1892,7 +1887,7 @@ function drawMech(player) {
   ctx.fillStyle = player.color;
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(`${player.name} • ${MECHS[type].name}`, point.x, point.y - size * 0.8);
+  ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
 
@@ -1905,6 +1900,42 @@ function drawPilot(player) {
   ctx.fillStyle = player.color;
   ctx.fill();
   bar(point.x, point.y - 18, player.pilot.hp / PMAX, "#fbbf24");
+}
+
+function drawCarcass(carcass) {
+  const image = carcass.type && img(`${FISH}${carcass.type}_skeleton${carcass.elite ? "_outline" : ""}.png`);
+  if (!image) return ell(carcass.x, carcass.y, 0.4, "#94a3b8");
+
+  const point = ws(carcass.x, carcass.y);
+  const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
+  ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
+}
+
+function drawEnemy(enemy) {
+  const point = ws(enemy.x, enemy.y);
+  const image = img(`${FISH}${enemy.type}${enemy.elite ? "_outline" : ""}.png`);
+  let top = point.y - 30;
+
+  if (image) {
+    const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
+    ctx.save();
+    ctx.translate(point.x, point.y - h / 2);
+    if (enemy.face > 0) ctx.scale(-1, 1);
+    ctx.drawImage(image, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    top = point.y - h - 6;
+  } else {
+    ell(enemy.x, enemy.y, enemy.w / 2, "#ef4444");
+  }
+
+  if (enemy.hp < enemy.maxHp) bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
+
+  if (enemy.capturedBy) {
+    ctx.fillStyle = "#7dd3fc";
+    ctx.font = "bold 12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("CAPTURADO", point.x, top - 6);
+  }
 }
 
 function render() {
@@ -1957,22 +1988,11 @@ function render() {
   }
 
   VIEW.barges.forEach(barge => list.push([dk(barge.x, barge.y), () => drawBarge(barge)]));
-  VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => ell(c.x, c.y, 0.4, "#94a3b8")]));
+  VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => ell(b.x, b.y, 0.55, "#84cc16")]));
   VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
-
-  VIEW.enemies.forEach(enemy => list.push([dk(enemy.x, enemy.y), () => {
-    ell(enemy.x, enemy.y, enemy.w / 2, enemy.type === "gunner" ? "#a855f7" : "#ef4444");
-    const point = ws(enemy.x, enemy.y, 0.5);
-    bar(point.x, point.y - 14, enemy.hp / enemy.maxHp, "#f87171");
-    if (enemy.capturedBy) {
-      ctx.fillStyle = "#7dd3fc";
-      ctx.font = "bold 12px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("CAPTURADO", point.x, point.y - 20);
-    }
-  }]));
+  VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
 
   VIEW.players.forEach(player => {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
@@ -1982,8 +2002,8 @@ function render() {
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const point = ws(shot.x, shot.y, 0.35);
     ctx.beginPath();
-    ctx.arc(point.x, point.y, shot.f === "bomb" ? 7 : 4, 0, 6.29);
-    ctx.fillStyle = shot.f === "e" ? "#f472b6" : shot.f === "bomb" ? "#fb923c" : "#fde047";
+    ctx.arc(point.x, point.y, shot.f === "bomb" || shot.aoe ? 7 : 4, 0, 6.29);
+    ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : shot.f === "bomb" ? "#fb923c" : "#fde047";
     ctx.fill();
   }]));
 
@@ -1996,6 +2016,7 @@ function render() {
       const point = ws(active.x, active.y);
       diamond(point.x, point.y, ISO.W * zoom * width, ISO.H * zoom * width, null, "#0f0");
     });
+
     VIEW.enemies.forEach(enemy => {
       const point = ws(enemy.x, enemy.y);
       diamond(point.x, point.y, ISO.W * zoom * enemy.w, ISO.H * zoom * enemy.w, null, "#f00");
@@ -2018,8 +2039,7 @@ function render() {
     ctx.textAlign = "left";
     ctx.fillText(
       `FPS ${fps | 0} | inimigos ${VIEW.enemies.length} | tiros ${VIEW.shots.length} | mapa ${MAP.w}x${MAP.h} | ${MAP.biomeName}`,
-      10, cv.height - 10
-    );
+      10, cv.height - 10);
   }
 }
 
@@ -2046,13 +2066,11 @@ function updateHUD(dt) {
 
   if (me) {
     const barge = view.barges[me.base];
-    const mechName = MECHS[me.mechType]?.name || "Watcher";
-    const cd1 = me.specialCd > 0 ? `${Math.ceil(me.specialCd)}s` : "OK";
-    const cd2 = me.special2Cd > 0 ? `${Math.ceil(me.special2Cd)}s` : "OK";
+    const mechName = me.mechType || "Watcher";
 
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
-      : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp} • E1 ${cd1} • E2 ${cd2}`;
+      : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
 
     const active = actorV(me);
     let promptText = "";
@@ -2097,15 +2115,13 @@ function renderTerminal() {
 
     if (!level) {
       return `<div class="card">🔒 <b>${upgrade.name}</b><br>${
-        upgrade.parts ? `Raro: partes ${parts}/${upgrade.parts}` : "Encontre um diagrama"
-      }</div>`;
+        upgrade.parts ? `Raro: partes ${parts}/${upgrade.parts}` : "Encontre um diagrama"}</div>`;
     }
 
     return `<div class="card"><b>${upgrade.name}</b> Nv.${level}/${upgrade.max}<br>${upgrade.desc}<br>${
       level < upgrade.max
         ? `<button data-buy="${upgrade.id}" ${view.loot.mat < upgrade.cost * level ? "disabled" : ""}>${upgrade.cost * level} Mat</button>`
-        : "MÁX"
-    }</div>`;
+        : "MÁX"}</div>`;
   }).join("");
 }
 
@@ -2124,6 +2140,7 @@ function frame(now) {
 
     if (S.isHost && G) {
       const me = G.players.find(player => player.id === S.myId);
+
       if (me) {
         const old = me.input || {};
         me.input = { ...input };
@@ -2169,13 +2186,11 @@ addEventListener("resize", resize);
 
   try {
     BASE = await loadBase();
-
     const metrics = BASE.isoMetrics || {};
     ISO.W = metrics.ISO_W ?? ISO.W;
     ISO.H = metrics.ISO_H ?? ISO.H;
     ISO.Z = metrics.LAYER_STEP_Y ?? ISO.Z;
     ISO.OFF = metrics.spriteOffsetY ?? ISO.OFF;
-    ISO.WATER = metrics.waterOffsetY ?? ISO.WATER;
   } catch (error) {
     alert(error.message);
   }
