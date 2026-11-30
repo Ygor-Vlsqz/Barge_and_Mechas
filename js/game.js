@@ -4,7 +4,6 @@ import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import { mobileHud } from "./mobile-hud.js";
 
-
 // ===================== CONFIGURAÇÃO =====================
 const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
 const DEV_CODE = "09041994";
@@ -31,7 +30,7 @@ const UPG = [
   { id: "turret", name: "Torreta da Barcaça", desc: "Barcaça atira sozinha", max: 4, cost: 35, w: 2 },
   { id: "multi", name: "Canhão Múltiplo", desc: "+1 projétil", max: 3, cost: 40, w: 2 },
   { id: "magnet", name: "Ímã de Sucata", desc: "Barcaça coleta carcaças", max: 5, cost: 30, w: 1, parts: 2 },
-  { id: "jump", name: "Saltadores Hidráulicos", desc: "Pulo adicional", max: 3, cost: 30, w: 1, parts: 3 }
+  { id: "jump", name: "Saltadores Hidráulicos", desc: "Pulo mais alto", max: 3, cost: 30, w: 1, parts: 3 }
 ];
 
 const cv = document.getElementById("game");
@@ -175,8 +174,6 @@ function buildUI() {
   <p id="end-d"></p>
   <button onclick="location.reload()">Voltar ao lobby</button>
 </div></div>
-
-<div id="devp" class="hide"></div>
 
 <div id="devp" class="hide"></div>`);
 
@@ -539,6 +536,16 @@ const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0, jump: 0 };
 let mobFire = false;
 let mobSpecial2 = false;
 
+// Rótulos dos comandos exibidos no HUD
+function K() {
+  if (S.device === "mobile") {
+    return { toggle: "", pickup: "", drop: "", interact: "", stay: "", leave: "" };
+  }
+  if (S.inputMode === "gamepad") {
+    return { toggle: "(A)", pickup: "(Y)", drop: "(X)", interact: "(Y)", stay: "Y", leave: "X" };
+  }
+  return { toggle: "[F]", pickup: "[Q]", drop: "[E]", interact: "[Q]", stay: "Y", leave: "N" };
+}
 
 addEventListener("keydown", event => {
   if (typeof event.key !== "string") return;
@@ -550,8 +557,7 @@ addEventListener("keydown", event => {
     if (key === "f") edges.toggle = 1;
     if (key === "q") edges.pickup = 1;
     if (key === "e") edges.drop = 1;
-    if (key === "r") edges.special1 = 1;
-    if (key === "f") edges.special2 = 1;
+    if (key === " ") edges.special1 = 1;
     if (key === "c") edges.jump = 1;
     if (key === "escape") togglePause();
     if (key === "y") vote("stay");
@@ -591,30 +597,6 @@ cv.addEventListener("wheel", event => {
 function setupMobile() {
   mobileHud.enable();
 }
-
-  joystick.onpointerup = joystick.onpointercancel = event => {
-    if (event.pointerId !== joy.id) return;
-    joy.id = null;
-    joy.dx = 0;
-    joy.dy = 0;
-    knob.style.display = "none";
-  };
-
-  document.querySelectorAll(".mb").forEach(button => {
-    const action = button.dataset.a;
-    button.onpointerdown = event => {
-      event.preventDefault();
-      if (action === "fire") mobFire = true;
-      else if (action === "special2") mobSpecial2 = true;
-      else edges[action] = 1;
-    };
-    button.onpointerup = button.onpointerleave = button.onpointercancel = () => {
-      if (action === "fire") mobFire = false;
-      if (action === "special2") mobSpecial2 = false;
-    };
-  });
-
-
 
 const myP = () => VIEW?.players.find(player => player.id === S.myId);
 const actorV = player => player.mode === "mecha" ? player : player.pilot;
@@ -702,56 +684,6 @@ function readInput() {
     drop: !!edges.drop,
     special1: !!edges.special1,
     jump: !!edges.jump,
-    special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
-  };
-}
-
-
-  const sx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0)
-    + joy.dx + (gamepad?.moveX || 0);
-  const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
-    + joy.dy + (gamepad?.moveY || 0);
-
-  const movement = screenDirToWorld(sx, sy);
-  const me = myP();
-
-  let ax = null, ay = null;
-
-  if (me && S.device === "pc" && performance.now() - mouse.t < 3000) {
-    const actor = actorV(me);
-    const target = s2w(mouse.x, mouse.y);
-    ax = target.x - actor.x;
-    ay = target.y - actor.y;
-  }
-
-  if (edges.pickup && me && VIEW) {
-    const actor = actorV(me);
-    const barge = VIEW.barges[me.base];
-    const nearB = barge
-      && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
-      && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
-    const nearCarcass = VIEW.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
-
-    if (nearB && !nearCarcass && !me.tow?.length) {
-      edges.pickup = 0;
-      toggleTerminal();
-    }
-  }
-
-  let targetX = null, targetY = null;
-  if (me && ax != null) {
-    const actor = actorV(me);
-    targetX = actor.x + ax;
-    targetY = actor.y + ay;
-  }
-
-  return {
-    mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
-    fire: !!((mouse.down && S.device === "pc") || mobFire || gamepad?.fire),
-    toggle: !!edges.toggle,
-    pickup: !!edges.pickup,
-    drop: !!edges.drop,
-    special1: !!edges.special1,
     special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
   };
 }
@@ -970,9 +902,9 @@ function updatePlayer(player, dt) {
   player.specialCd = Math.max(0, player.specialCd - dt);
   player.special2Cd = Math.max(0, player.special2Cd - dt);
 
-  if (inMecha && input.special1 && L("jump") && player.z <= 0
-    && !["Skipper", "Roamer", "Juggler", "Watcher"].includes(mechType)) {
-    player.vz = 5 + L("jump") * 0.8;
+  // Pulo para todos os mechas
+  if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) {
+    player.vz = 6 + L("jump") * 0.8;
   }
 
   if (player.dash > 0) {
@@ -2119,10 +2051,8 @@ function updateHUD(dt) {
 
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
       promptText = `${K().toggle} Entrar no mecha`;
-
     } else if (towIds(me).length) {
       promptText = `${K().drop} Soltar carcaça(s)`;
-
     } else if (me.mode === "mecha" && view.carcasses.some(item =>
       Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = `${K().pickup} Rebocar carcaça`;
@@ -2131,7 +2061,7 @@ function updateHUD(dt) {
       promptText = `${K().interact} Terminal da barcaça`;
     }
 
-    $("prompt").textContent = promptText;
+    $("prompt").textContent = promptText.trim();
     $("prompt").classList.toggle("hide", !promptText);
   }
 
