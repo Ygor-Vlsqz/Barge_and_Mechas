@@ -267,9 +267,13 @@ function buildUI() {
 function readLobbySelection() {
   localStorage.setItem("mbarge_name", myName());
   const device = $("sel-dev")?.value || "auto";
-  S.device = device === "auto"
-    ? (matchMedia("(pointer:coarse)").matches ? "mobile" : "pc")
-    : device;
+
+  const isTouch = matchMedia("(pointer:coarse)").matches
+    || navigator.maxTouchPoints > 0
+    || "ontouchstart" in window;
+
+  S.device = device === "auto" ? (isTouch ? "mobile" : "pc") : device;
+
   S.inputMode = $("sel-input")?.value || "keyboard";
   S.selectedMech = $("sel-mech")?.value || "Watcher";
 }
@@ -487,6 +491,9 @@ function beginGame(seed, roster) {
   cam.y = spawn.y;
 
   log(`🗺️ Bioma: ${MAP.biomeName}`, "#7dd3fc");
+
+  $("b-stay").textContent = S.device === "mobile" ? "✅ Ficar" : `✅ Ficar (${K().stay})`;
+  $("b-leave").textContent = S.device === "mobile" ? "🚀 Extrair" : `🚀 Extrair (${K().leave})`;
 
   if (S.isHost) {
     G = newGame(roster);
@@ -1447,7 +1454,7 @@ function updateLoot(dt) {
     return !collected;
   });
 
-  const magnetRadius = L("magnet") ? 1.5 + L("magnet") * 1.5 : 0;
+  const magnetRadius = L("magnet") ? 3 + L("magnet") * 1.5 : 0;
 
   G.carcasses = G.carcasses.filter(carcass => {
     if (carcass.food <= 0) return false; // comida do peixe verde
@@ -2076,15 +2083,17 @@ function updateHUD(dt) {
     let promptText = "";
 
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
-      promptText = "[F] Entrar no mecha";
+      promptText = `${K().toggle} Entrar no mecha`;
+
     } else if (towIds(me).length) {
-      promptText = "[Q] Soltar carcaça(s)";
+      promptText = `${K().drop} Soltar carcaça(s)`;
+
     } else if (me.mode === "mecha" && view.carcasses.some(item =>
       Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
-      promptText = "[E] Rebocar carcaça";
+      promptText = `${K().pickup} Rebocar carcaça`;
     } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
-      promptText = "[E] Terminal da barcaça";
+      promptText = `${K().interact} Terminal da barcaça`;
     }
 
     $("prompt").textContent = promptText;
