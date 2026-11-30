@@ -613,7 +613,8 @@ function setupMobile() {
       if (action === "special2") mobSpecial2 = false;
     };
   });
-}
+
+
 
 const myP = () => VIEW?.players.find(player => player.id === S.myId);
 const actorV = player => player.mode === "mecha" ? player : player.pilot;
