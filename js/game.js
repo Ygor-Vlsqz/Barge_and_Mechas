@@ -2,6 +2,8 @@ import { Net } from "./net.js";
 import { pollGamepad } from "./gamepad.js";
 import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
+import { mobileHud } from "./mobile-hud.js";
+
 
 // ===================== CONFIGURAÇÃO =====================
 const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
@@ -9,7 +11,7 @@ const DEV_CODE = "09041994";
 const SAVE_KEY = "mbarge_iso_v1";
 const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
 const PMAX = 60, MW = 1.6, PW = 0.5;
-const EDGES = ["toggle", "pickup", "drop", "special1"];
+const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
 const MECHS = {
@@ -176,15 +178,7 @@ function buildUI() {
 
 <div id="devp" class="hide"></div>
 
-<div id="mob" class="hide">
-  <div id="joy"><div id="joy-k"></div></div>
-  <button class="mb" data-a="fire">FIRE</button>
-  <button class="mb" data-a="toggle">EVA</button>
-  <button class="mb" data-a="pickup">USE</button>
-  <button class="mb" data-a="special1">ESP. 1</button>
-  <button class="mb" data-a="special2">ESP. 2</button>
-  <button class="mb" data-a="drop">SOLTAR</button>
-</div>`);
+<div id="devp" class="hide"></div>`);
 
   $("v-mat").textContent = vault.mat;
   $("v-diag").textContent = vault.diag;
@@ -541,10 +535,12 @@ function newGame(roster) {
 // ===================== CONTROLES =====================
 const keys = {};
 const mouse = { x: 0, y: 0, down: false, t: 0 };
-const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0 };
-const joy = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
+const keys = {};
+const mouse = { x: 0, y: 0, down: false, t: 0 };
+const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0, jump: 0 };
 let mobFire = false;
 let mobSpecial2 = false;
+
 
 addEventListener("keydown", event => {
   if (typeof event.key !== "string") return;
@@ -554,9 +550,11 @@ addEventListener("keydown", event => {
 
   if (!keys[key]) {
     if (key === "f") edges.toggle = 1;
-    if (key === "e") edges.pickup = 1;
-    if (key === "q") edges.drop = 1;
-    if (key === " ") edges.special1 = 1;
+    if (key === "q") edges.pickup = 1;
+    if (key === "e") edges.drop = 1;
+    if (key === "r") edges.special1 = 1;
+    if (key === "f") edges.special2 = 1;
+    if (key === "c") edges.jump = 1;
     if (key === "escape") togglePause();
     if (key === "y") vote("stay");
     if (key === "n") vote("leave");
@@ -593,38 +591,8 @@ cv.addEventListener("wheel", event => {
 }, { passive: false });
 
 function setupMobile() {
-  $("mob").classList.remove("hide");
-
-  const joystick = $("joy");
-  const knob = $("joy-k");
-  const radius = 50;
-
-  joystick.onpointerdown = event => {
-    joy.id = event.pointerId;
-    joy.ox = event.clientX;
-    joy.oy = event.clientY;
-    joystick.setPointerCapture(event.pointerId);
-    const rect = joystick.getBoundingClientRect();
-    knob.style.display = "block";
-    knob.style.left = `${event.clientX - rect.left}px`;
-    knob.style.top = `${event.clientY - rect.top}px`;
-  };
-
-  joystick.onpointermove = event => {
-    if (event.pointerId !== joy.id) return;
-    let dx = event.clientX - joy.ox;
-    let dy = event.clientY - joy.oy;
-    const magnitude = Math.hypot(dx, dy);
-    if (magnitude > radius) {
-      dx *= radius / magnitude;
-      dy *= radius / magnitude;
-    }
-    joy.dx = dx / radius;
-    joy.dy = dy / radius;
-    const rect = joystick.getBoundingClientRect();
-    knob.style.left = `${joy.ox - rect.left + dx}px`;
-    knob.style.top = `${joy.oy - rect.top + dy}px`;
-  };
+  mobileHud.enable();
+}
 
   joystick.onpointerup = joystick.onpointercancel = event => {
     if (event.pointerId !== joy.id) return;
@@ -654,10 +622,21 @@ const actorV = player => player.mode === "mecha" ? player : player.pilot;
 
 function readInput() {
   const gamepad = S.inputMode === "gamepad" ? pollGamepad() : null;
+  const me = myP();
+  let hud = null;
+
+  if (S.device === "mobile") {
+    mobileHud.setCarrying(me ? towIds(me).length : 0);
+    hud = mobileHud.read();
+    for (const k of ["toggle", "pickup", "drop", "special1", "jump"]) if (hud[k]) edges[k] = 1;
+    mobFire = hud.fire;
+    mobSpecial2 = hud.special2;
+  }
 
   if (gamepad) {
     if (gamepad.toggleSuit) edges.toggle = 1;
     if (gamepad.special) edges.special1 = 1;
+    if (gamepad.jump) edges.jump = 1;
     mobSpecial2 = !!gamepad.special2;
 
     if (gamepad.pickup) {
@@ -671,6 +650,63 @@ function readInput() {
     if (gamepad.pause) togglePause();
     if (gamepad.select) toggleTerminal();
   }
+
+  const sx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0)
+    + (hud?.moveX || 0) + (gamepad?.moveX || 0);
+  const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
+    + (hud?.moveY || 0) + (gamepad?.moveY || 0);
+
+  const movement = screenDirToWorld(sx, sy);
+
+  let ax = null, ay = null;
+
+  if (me && S.device === "pc" && performance.now() - mouse.t < 3000) {
+    const actor = actorV(me);
+    const target = s2w(mouse.x, mouse.y);
+    ax = target.x - actor.x;
+    ay = target.y - actor.y;
+  }
+
+  // Analógico de tiro: mira na direção do toque (senão, mira automática)
+  if (hud?.fire) {
+    const aim = screenDirToWorld(hud.aimX, hud.aimY);
+    ax = aim.x * 4;
+    ay = aim.y * 4;
+  }
+
+  if (edges.pickup && me && VIEW) {
+    const actor = actorV(me);
+    const barge = VIEW.barges[me.base];
+    const nearB = barge
+      && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
+      && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
+    const nearCarcass = VIEW.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
+
+    if (nearB && !nearCarcass && !me.tow?.length) {
+      edges.pickup = 0;
+      toggleTerminal();
+    }
+  }
+
+  let targetX = null, targetY = null;
+  if (me && ax != null) {
+    const actor = actorV(me);
+    targetX = actor.x + ax;
+    targetY = actor.y + ay;
+  }
+
+  return {
+    mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
+    fire: !!((mouse.down && S.device === "pc") || mobFire || gamepad?.fire),
+    toggle: !!edges.toggle,
+    pickup: !!edges.pickup,
+    drop: !!edges.drop,
+    special1: !!edges.special1,
+    jump: !!edges.jump,
+    special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
+  };
+}
+
 
   const sx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0)
     + joy.dx + (gamepad?.moveX || 0);
