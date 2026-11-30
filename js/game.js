@@ -535,8 +535,6 @@ function newGame(roster) {
 // ===================== CONTROLES =====================
 const keys = {};
 const mouse = { x: 0, y: 0, down: false, t: 0 };
-const keys = {};
-const mouse = { x: 0, y: 0, down: false, t: 0 };
 const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0, jump: 0 };
 let mobFire = false;
 let mobSpecial2 = false;
