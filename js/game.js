@@ -101,22 +101,33 @@ function readVaultPaint() {
   return { unlocked, colors };
 }
 
-function getPaintedMechSprite(image, path, colors) {
-  if (!colors) return image;
-
-  const active = PAINT_KEYS.filter(region => Object.hasOwn(PAINT_COLORS, colors[region]));
-  if (!active.length) return image;
+function getPaintedMechSprite(image, path, colors, report) {
+  const active = PAINT_KEYS.filter(region => Object.hasOwn(PAINT_COLORS, colors?.[region]));
+  if (!active.length) {
+    report?.("");
+    return image;
+  }
 
   const key = `${path}|${PAINT_KEYS.map(region => colors[region]).join("|")}`;
   if (PAINT_CACHE.has(key)) {
     const cached = PAINT_CACHE.get(key);
     PAINT_CACHE.delete(key);
     PAINT_CACHE.set(key, cached);
-    return cached;
+    report?.(cached.issue);
+    return cached.sprite;
   }
 
-  const mask = img(path.replace(/\.png$/i, ".mask.png"));
-  if (!mask || mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
+  const maskPath = path.replace(/\.png$/i, ".mask.png");
+  const maskName = maskPath.split("/").pop();
+  const mask = img(maskPath);
+  if (!mask) {
+    report?.(IMG.get(maskPath)?.complete
+      ? `Máscara não carregada: ${maskName}.`
+      : `Carregando máscara: ${maskName}…`);
+    return image;
+  }
+  if (mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
+    report?.(`A máscara ${maskName} precisa ter as mesmas dimensões do sprite.`);
     return image;
   }
 
@@ -127,14 +138,20 @@ function getPaintedMechSprite(image, path, colors) {
 
   const paintCtx = painted.getContext("2d", { willReadFrequently: true });
   const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
-  if (!paintCtx || !maskCtx) return image;
+  if (!paintCtx || !maskCtx) {
+    report?.("Não foi possível preparar a pintura no navegador.");
+    return image;
+  }
 
-  const palette = new Map(active.map(region => {
-    const [r, g, b] = PAINT_REGIONS[region].mask;
-    return [(r << 16) | (g << 8) | b, PAINT_COLORS[colors[region]]];
-  }));
+  const palette = Array(3).fill(null);
+  for (const region of active) {
+    const channel = PAINT_REGIONS[region].mask.indexOf(255);
+    palette[channel] = { region, color: PAINT_COLORS[colors[region]] };
+  }
 
-  let result = image;
+  const found = new Set();
+  let sprite = image;
+  let issue = "";
   try {
     paintCtx.drawImage(image, 0, 0);
     maskCtx.drawImage(mask, 0, 0);
@@ -144,25 +161,40 @@ function getPaintedMechSprite(image, path, colors) {
 
     for (let i = 0; i < data.length; i += 4) {
       if (!data[i + 3] || !maskData[i + 3]) continue;
-      const maskKey = (maskData[i] << 16) | (maskData[i + 1] << 8) | maskData[i + 2];
-      const color = palette.get(maskKey);
-      if (!color) continue;
+      const r = maskData[i], g = maskData[i + 1], b = maskData[i + 2];
+      // Aceita pequenas variações do RGB, mas ignora cinza, preto e cores misturadas.
+      const channel = r >= 32 && r >= 2 * Math.max(g, b) ? 0
+        : g >= 32 && g >= 2 * Math.max(r, b) ? 1
+        : b >= 32 && b >= 2 * Math.max(r, g) ? 2 : -1;
+      const paint = palette[channel];
+      if (!paint) continue;
+      found.add(paint.region);
+
       const brightness = Math.max(data[i], data[i + 1], data[i + 2]) / 255;
       const strength = maskData[i + 3] / 255;
-      for (let channel = 0; channel < 3; channel++) {
-        const tinted = color[channel] * brightness;
-        data[i + channel] += (tinted - data[i + channel]) * strength;
+      for (let c = 0; c < 3; c++) {
+        const tinted = paint.color[c] * brightness;
+        data[i + c] += (tinted - data[i + c]) * strength;
       }
     }
-    paintCtx.putImageData(pixels, 0, 0);
-    result = painted;
+    if (found.size) {
+      paintCtx.putImageData(pixels, 0, 0);
+      sprite = painted;
+    }
+    const missing = active.filter(region => !found.has(region));
+    if (missing.length) {
+      const labels = missing.map(region => PAINT_REGIONS[region].label).join(", ");
+      issue = `Sem marcação sobre o mecha em ${maskName}: ${labels}.`;
+    }
   } catch (error) {
+    issue = `Não foi possível ler a máscara ${maskName}.`;
     console.warn("Não foi possível aplicar a máscara:", path, error);
   }
 
-  PAINT_CACHE.set(key, result);
+  PAINT_CACHE.set(key, { sprite, issue });
   if (PAINT_CACHE.size > PAINT_CACHE_MAX) PAINT_CACHE.delete(PAINT_CACHE.keys().next().value);
-  return result;
+  report?.(issue);
+  return sprite;
 }
 
 function setupPaintPreview(panel) {
@@ -184,6 +216,8 @@ function setupPaintPreview(panel) {
     }
     #mech-paint-preview figcaption { color: #bae6fd; font-weight: 700; }
     #mech-paint-preview canvas { display: block; width: 100%; height: auto; max-width: 280px; margin: 0 auto; touch-action: auto; }
+    #mech-paint-preview-note { margin: 0; color: #fde68a; font-size: 12px; overflow-wrap: anywhere; }
+    #mech-paint-preview-note[hidden] { display: none; }
     @media (max-width: 540px) {
       #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
       #mech-paint-preview { grid-row: 1; }
@@ -205,12 +239,28 @@ function setupPaintPreview(panel) {
   canvas.setAttribute("aria-hidden", "true");
   const previewCtx = canvas.getContext("2d");
 
-  figure.append(caption, canvas);
+  const note = document.createElement("p");
+  note.id = "mech-paint-preview-note";
+  note.hidden = true;
+  function report(message) {
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = !message;
+  }
+
+  figure.append(caption, canvas, note);
   layout.append(controls, figure);
   for (const card of panel.querySelectorAll("[data-paint-region]")) controls.appendChild(card);
   panel.insertBefore(layout, $("mech-paint-status"));
 
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const poses = [
+    { label: "Nordeste", side: "back", flip: false },
+    { label: "Sudeste", side: "front", flip: false },
+    { label: "Sudoeste", side: "front", flip: true },
+    { label: "Noroeste", side: "back", flip: true }
+  ];
+  const poseMs = 1000;
+  const spriteSize = 214;
   let colors = normalizePaintColors();
   let raf = 0, visible = false, startedAt = null, lastDraw = -Infinity;
   caption.textContent = "Prévia do mecha";
@@ -224,28 +274,27 @@ function setupPaintPreview(panel) {
       const selected = $("sel-mech")?.value;
       const type = Object.hasOwn(MECHS, selected) ? selected : "Watcher";
       const mech = MECHS[type];
-      const title = `Prévia · ${type}`;
+      const index = reducedMotion.matches ? 1 : Math.floor((now - startedAt) / poseMs) % poses.length;
+      const pose = poses[index];
+      const title = `${type} · ${pose.label}`;
       if (caption.textContent !== title) caption.textContent = title;
 
-      const angle = Math.PI / 4 + (reducedMotion.matches ? 0 : (now - startedAt) * Math.PI * 2 / 12000);
-      let path = Math.sin(angle) >= 0 ? mech.front : mech.back;
-      let image = img(path);
-      if (!image && path !== mech.front) {
-        path = mech.front;
-        image = img(path);
-      }
+      // Carrega as duas faces antes de precisar delas na sequência.
+      img(mech.front);
+      img(mech.back);
+      const path = mech[pose.side];
+      const image = img(path);
       previewCtx.clearRect(0, 0, canvas.width, canvas.height);
       if (image) {
-        const sprite = getPaintedMechSprite(image, path, colors);
-        const scale = Math.min(250 / image.naturalWidth, 214 / image.naturalHeight);
-        const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
-        const flip = Math.cos(angle) < 0 ? -1 : 1;
-        const profile = 0.38 + 0.62 * Math.abs(Math.sin(2 * angle));
+        const sprite = getPaintedMechSprite(image, path, colors, report);
         previewCtx.save();
         previewCtx.translate(canvas.width / 2, canvas.height / 2);
-        previewCtx.scale(flip * profile, 1);
-        previewCtx.drawImage(sprite, -width / 2, -height / 2, width, height);
+        if (pose.flip) previewCtx.scale(-1, 1);
+        previewCtx.drawImage(sprite, -spriteSize / 2, -spriteSize / 2, spriteSize, spriteSize);
         previewCtx.restore();
+      } else {
+        const filename = path.split("/").pop();
+        report(IMG.get(path)?.complete ? `Sprite não carregado: ${filename}.` : `Carregando ${filename}…`);
       }
     }
     raf = requestAnimationFrame(draw);
