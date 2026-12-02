@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "gridSize": 3,
+  "maxLayers": 5,
+  "repoBase": "./",
+  "isoMetrics": {
+    "ISO_W": 220,
+    "ISO_H": 110,
+    "LAYER_STEP_Y": 114,
+    "spriteOffsetY": 118,
+    "waterOffsetY": 15
+  },
+  "layers": [
+    [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ],
+    [
+      [
+        null,
+        {
+          "base": "balcony_wood",
+          "dir": "W"
+        },
+        null
+      ],
+      [
+        {
+          "base": "balcony_wood",
+          "dir": "S"
+        },
+        {
+          "base": "castle_towerBrownBase",
+          "dir": "E"
+        },
+        {
+          "base": "balcony_wood",
+          "dir": "N"
+        }
+      ],
+      [
+        null,
+        {
+          "base": "balcony_wood",
+          "dir": "E"
+        },
+        null
+      ]
+    ],
+    [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "base": "castle_towerBrownTop",
+          "dir": "E"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ],
+    [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ],
+    [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ]
+  ]
+}
