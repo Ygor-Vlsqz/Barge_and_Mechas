@@ -13,8 +13,7 @@ const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
-const 
-  }
+
 
   const painted = document.createElement("canvas");
   const maskCanvas = document.createElement("canvas");
@@ -67,7 +66,7 @@ const
   }
 
   return result;
-}
+
 
 const UPG = [
   { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
