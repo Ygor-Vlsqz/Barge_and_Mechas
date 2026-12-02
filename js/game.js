@@ -557,8 +557,8 @@ addEventListener("keydown", event => {
     if (key === "f") edges.toggle = 1;
     if (key === "q") edges.pickup = 1;
     if (key === "e") edges.drop = 1;
-    if (key === " ") edges.special1 = 1;
-    if (key === "c") edges.jump = 1;
+    if (key === "1") edges.special1 = 1;
+    if (key === " ") edges.jump = 1;
     if (key === "escape") togglePause();
     if (key === "y") vote("stay");
     if (key === "n") vote("leave");
@@ -684,7 +684,8 @@ function readInput() {
     drop: !!edges.drop,
     special1: !!edges.special1,
     jump: !!edges.jump,
-    special2: !!(mobSpecial2 || keys.r || gamepad?.special2)
+    special2: !!(mobSpecial2 || keys["2"] || gamepad?.special2)
+
   };
 }
 

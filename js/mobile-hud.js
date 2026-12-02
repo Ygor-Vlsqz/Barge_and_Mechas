@@ -1,122 +1,169 @@
-// HUD mobile desenhado em canvas próprio, por cima do jogo
-const ATLAS = {
-  style: { src: "sprites/hud/style-d-large.png", f: {
-    padL: [516, 1032, 256, 256],   // joystick_hexagon_pad_b
-    padR: [774, 0, 256, 256],      // joystick_circle_pad_d
-    nub: [1162, 520, 128, 128],    // joystick_circle_nub_b
-    bean: [904, 1098, 128, 84],
-    circle_wide: [258, 1290, 256, 128],
-    hexagon: [1164, 1040, 116, 128],
-  }},
-  hl: { src: "sprites/hud/highlights-b-large.png", f: {
-    bean: [516, 844, 128, 84],
-    circle_wide: [258, 258, 256, 128],
-    hexagon: [840, 260, 116, 128],
-    nub: [516, 454, 128, 128],
-  }},
-  icons: { src: "sprites/hud/icons-large.png", f: {
-    steering: [0, 392, 96, 96], hand: [294, 490, 96, 96], arrow: [196, 588, 96, 96],
-    jump: [294, 392, 96, 96], burst: [490, 294, 96, 96], star: [0, 490, 96, 96],
-  }},
+// ===================== HUD MOBILE =====================
+const CFG = {
+  fire: { right: 190, bottom: 140, r: 70 },   // joystick de tiro
+  move: { left: 140, bottom: 130, r: 70 },    // joystick de movimento
+  orbit: 125,                                  // raio da órbita dos botões
+  buttons: {
+    special1: { ang: -20,  shape: "bean", icon: "★" },
+    special2: { ang: 20,   shape: "bean", icon: "✦", hold: true },
+    pickup:   { ang: -90,  shape: "hex",  icon: "✋" },
+    drop:     { ang: 90,   shape: "hex",  icon: "➜" },
+    jump:     { ang: -140, shape: "hex",  icon: "⏫" }
+  },
+  toggle: { left: 140, bottom: 270, icon: "⎈" }
 };
-for (const a of Object.values(ATLAS)) { a.img = new Image(); a.img.src = a.src; }
 
-const cv = document.createElement("canvas");
-cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100dvh;z-index:5;touch-action:none";
-const ctx = cv.getContext("2d");
+const CSS = `
+#mhud{position:fixed;inset:0;pointer-events:none;z-index:50;touch-action:none;display:none}
+#mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
+  transform:translate(-50%,-50%) rotate(var(--r,0deg));border:4px solid #111;background:#ffffff55;
+  display:flex;align-items:center;justify-content:center;font:bold 24px sans-serif;color:#fff;
+  text-shadow:0 0 3px #000}
+#mhud .mh span{transform:rotate(calc(var(--r,0deg) * -1))}
+#mhud .stick{border-radius:50%}
+#mhud .knob{position:absolute;width:40%;height:40%;left:30%;top:30%;border-radius:50%;
+  border:3px solid #111;background:#0005;pointer-events:none}
+#mhud .bean{width:88px;height:46px;border-radius:23px}
+#mhud .hex{width:58px;height:58px;border-radius:16px}
+#mhud .on{background:#fde047aa}
+#mhud .carry{background:#22c55eaa}`;
 
-const st = { moveX: 0, moveY: 0, aimX: 0, aimY: 0, fire: false, special2: false };
-const taps = new Set();
-const touches = new Map();
-let E = {}, showDrop = false;
+const state = {
+  move: { x: 0, y: 0 },
+  aim: { x: 0, y: 0, on: false },
+  edges: {}, held: {}
+};
+
+let root = null;
+const els = {};
+
+function make(cls, parent = root) {
+  const el = document.createElement("div");
+  el.className = cls;
+  parent.appendChild(el);
+  return el;
+}
+
+function stick(el, r, onMove, onEnd) {
+  const knob = make("knob", el);
+  let id = null;
+
+  const update = e => {
+    const b = el.getBoundingClientRect();
+    let dx = e.clientX - (b.left + b.width / 2);
+    let dy = e.clientY - (b.top + b.height / 2);
+    const d = Math.hypot(dx, dy);
+    if (d > r) { dx = dx / d * r; dy = dy / d * r; }
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
+    onMove(dx / r, dy / r);
+  };
+
+  el.onpointerdown = e => {
+    e.preventDefault();
+    id = e.pointerId;
+    el.setPointerCapture(id);
+    update(e);
+  };
+  el.onpointermove = e => { if (e.pointerId === id) update(e); };
+  el.onpointerup = el.onpointercancel = e => {
+    if (e.pointerId !== id) return;
+    id = null;
+    knob.style.transform = "";
+    onEnd();
+  };
+}
+
+function button(name, cfg) {
+  const el = make(`mh ${cfg.shape || "hex"}`);
+  el.innerHTML = `<span>${cfg.icon}</span>`;
+  el.onpointerdown = e => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("on");
+    state.edges[name] = true;
+    if (cfg.hold) state.held[name] = true;
+  };
+  el.onpointerup = el.onpointercancel = () => {
+    el.classList.remove("on");
+    state.held[name] = false;
+  };
+  els[name] = el;
+}
+
+function build() {
+  const style = document.createElement("style");
+  style.textContent = CSS;
+  document.head.appendChild(style);
+
+  root = document.createElement("div");
+  root.id = "mhud";
+  document.body.appendChild(root);
+
+  els.move = make("mh stick");
+  stick(els.move, CFG.move.r,
+    (x, y) => { state.move.x = x; state.move.y = y; },
+    () => { state.move.x = 0; state.move.y = 0; });
+
+  els.fire = make("mh stick");
+  stick(els.fire, CFG.fire.r,
+    (x, y) => { state.aim.x = x; state.aim.y = y; state.aim.on = true; },
+    () => { state.aim.on = false; });
+
+  for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
+  button("toggle", { shape: "hex", icon: CFG.toggle.icon });
+
+  addEventListener("resize", layout);
+}
+
+function place(el, x, y, size, rot = 0) {
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  if (size) { el.style.width = el.style.height = `${size}px`; }
+  el.style.setProperty("--r", `${rot}deg`);
+}
 
 function layout() {
-  const dpr = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
-  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const s = Math.min(W, H) / 400, m = 20 * s, R = 70 * s;
-  const jl = { x: m + R, y: H - m - R };
-  const jr = { x: W - m - R, y: H - m - R - 50 * s };
-  const bw = 90 * s, bh = 45 * s, hx = 52 * s, hy = jr.y + 10 * s;
-  E = {
-    move: { joy: 1, x: jl.x, y: jl.y, r: R, pad: "padL" },
-    toggle: { x: jl.x, y: jl.y - R - 40 * s, w: 76 * s, h: 50 * s, g: "bean", icon: "steering" },
-    aim: { joy: 1, x: jr.x, y: jr.y, r: R, pad: "padR" },
-    special1: { x: jr.x - R * 0.95, y: jr.y - R * 1.15, w: bw, h: bh, g: "circle_wide", icon: "burst" },
-    special2: { x: jr.x + R * 0.55, y: jr.y - R * 1.45, w: bw, h: bh, g: "circle_wide", icon: "star", hold: 1 },
-    pickup: { x: jr.x - R - hx * (showDrop ? 2 : 0.9), y: hy, w: hx, h: hx * 1.1, g: "hexagon", icon: "hand" },
-    jump: { x: jr.x, y: H - m - 22 * s, w: bw, h: bh, g: "circle_wide", icon: "jump" },
-  };
-  if (showDrop) E.drop = { x: jr.x - R - hx * 0.9, y: hy, w: hx, h: hx * 1.1, g: "hexagon", icon: "arrow" };
-}
+  const W = innerWidth, H = innerHeight;
 
-const hit = (x, y) => Object.keys(E).find(k => {
-  const e = E[k];
-  return e.joy ? Math.hypot(x - e.x, y - e.y) < e.r * 1.3
-               : Math.abs(x - e.x) < e.w / 2 && Math.abs(y - e.y) < e.h / 2;
-});
+  const mx = CFG.move.left, my = H - CFG.move.bottom;
+  place(els.move, mx, my, CFG.move.r * 2);
 
-function joy(k, x, y) {
-  const e = E[k], dx = x - e.x, dy = y - e.y, d = Math.hypot(dx, dy), c = Math.min(d, e.r);
-  e.nx = d ? dx / d * c / e.r : 0; e.ny = d ? dy / d * c / e.r : 0;
-  if (k === "move") { st.moveX = e.nx; st.moveY = e.ny; }
-  else { st.aimX = e.nx; st.aimY = e.ny; st.fire = c / e.r > 0.25; }
-}
+  const fx = W - CFG.fire.right, fy = H - CFG.fire.bottom;
+  place(els.fire, fx, fy, CFG.fire.r * 2);
 
-cv.addEventListener("pointerdown", ev => {
-  const k = hit(ev.clientX, ev.clientY); if (!k) return;
-  cv.setPointerCapture(ev.pointerId); touches.set(ev.pointerId, k);
-  const e = E[k];
-  if (e.joy) joy(k, ev.clientX, ev.clientY);
-  else { e.down = true; if (e.hold) st.special2 = true; else taps.add(k); }
-});
-cv.addEventListener("pointermove", ev => {
-  const k = touches.get(ev.pointerId);
-  if (k && E[k]?.joy) joy(k, ev.clientX, ev.clientY);
-});
-const up = ev => {
-  const k = touches.get(ev.pointerId); touches.delete(ev.pointerId);
-  const e = E[k]; if (!e) return;
-  if (e.joy) {
-    e.nx = e.ny = 0;
-    if (k === "move") st.moveX = st.moveY = 0; else st.fire = false;
-  } else { e.down = false; if (e.hold) st.special2 = false; }
-};
-cv.addEventListener("pointerup", up);
-cv.addEventListener("pointercancel", up);
-addEventListener("resize", () => cv.isConnected && layout());
-
-function spr(atlas, name, x, y, w, h, alpha = 1) {
-  const a = ATLAS[atlas], f = a.f[name]; if (!f || !a.img.complete) return;
-  ctx.globalAlpha = alpha;
-  ctx.drawImage(a.img, f[0], f[1], f[2], f[3], x - w / 2, y - h / 2, w, h);
-  ctx.globalAlpha = 1;
-}
-
-function draw() {
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
-  for (const e of Object.values(E)) {
-    if (e.joy) {
-      spr("style", e.pad, e.x, e.y, e.r * 2, e.r * 2, 0.75);
-      const nx = e.x + (e.nx || 0) * e.r, ny = e.y + (e.ny || 0) * e.r, ns = e.r * 0.9;
-      spr("style", "nub", nx, ny, ns, ns);
-      if (e.nx || e.ny) spr("hl", "nub", nx, ny, ns, ns);
-    } else {
-      spr("style", e.g, e.x, e.y, e.w, e.h, 0.85);
-      if (e.down) spr("hl", e.g, e.x, e.y, e.w, e.h);
-      const is = Math.min(e.w, e.h) * 0.6;
-      spr("icons", e.icon, e.x, e.y, is, is);
-    }
+  for (const [name, cfg] of Object.entries(CFG.buttons)) {
+    const a = cfg.ang * Math.PI / 180;
+    const x = fx + CFG.orbit * Math.sin(a);
+    const y = fy - CFG.orbit * Math.cos(a);
+    place(els[name], x, y, null, cfg.shape === "bean" ? cfg.ang : 0);
   }
+
+  place(els.toggle, CFG.toggle.left, H - CFG.toggle.bottom);
 }
 
 export const mobileHud = {
-  enable() { if (!cv.isConnected) { document.body.appendChild(cv); layout(); } },
-  setCarrying(n) { const v = n > 0; if (v !== showDrop) { showDrop = v; layout(); } },
-  read() {
-    const out = { ...st };
-    for (const k of taps) out[k] = true;
-    taps.clear();
-    draw();
-    return out;
+  CFG,
+  enable() {
+    if (!root) build();
+    root.style.display = "block";
+    layout();
   },
+  disable() { if (root) root.style.display = "none"; },
+  layout,
+  setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
+  read() {
+    const out = {
+      moveX: state.move.x, moveY: state.move.y,
+      aimX: state.aim.x, aimY: state.aim.y,
+      fire: state.aim.on,
+      special2: !!state.held.special2,
+      toggle: !!state.edges.toggle,
+      pickup: !!state.edges.pickup,
+      drop: !!state.edges.drop,
+      special1: !!state.edges.special1,
+      jump: !!state.edges.jump
+    };
+    state.edges = {};
+    return out;
+  }
 };
