@@ -26,6 +26,214 @@ const PAINT_REGIONS = {
   details: { label: "Detalhes",   mask: [0, 0, 255], cost: 10000 },
 };
 
+
+const PAINT_COLORS = {
+  red:    [225, 55, 65],
+  blue:   [55, 120, 245],
+  green:  [65, 200, 95],
+  purple: [155, 85, 220],
+  cyan:   [45, 205, 220],
+  orange: [245, 135, 45],
+  white:  [245, 245, 245],
+  pink:   [235, 95, 170]
+};
+
+const PAINT_KEYS = Object.keys(PAINT_REGIONS);
+const PAINT_CACHE = new Map();
+const PAINT_CACHE_MAX = 24;
+let matchPaint = new Map();
+
+function normalizePaintColors(colors) {
+  return Object.fromEntries(PAINT_KEYS.map(region => {
+    const value = colors?.[region];
+    return [
+      region,
+      typeof value === "string" && Object.hasOwn(PAINT_COLORS, value)
+        ? value
+        : "original"
+    ];
+  }));
+}
+
+function readVaultPaint() {
+  const unlocked = Object.fromEntries(PAINT_KEYS.map(region => [
+    region, vault.paint?.unlocked?.[region] === true
+  ]));
+  const colors = normalizePaintColors(vault.paint?.colors);
+
+  for (const region of PAINT_KEYS) {
+    if (!unlocked[region]) colors[region] = "original";
+  }
+
+  return { unlocked, colors };
+}
+
+function bindPaintLobby() {
+  const panel = $("mech-paint");
+  if (!panel) return;
+
+  const status = $("mech-paint-status");
+  const formatMat = new Intl.NumberFormat("pt-BR");
+
+  function refresh(message = "A pintura usa os materiais do seu Cofre.") {
+    const paint = readVaultPaint();
+    $("v-mat").textContent = vault.mat;
+
+    for (const region of PAINT_KEYS) {
+      const select = panel.querySelector(`[data-paint-select="${region}"]`);
+      const button = panel.querySelector(`[data-paint-buy="${region}"]`);
+      const { cost } = PAINT_REGIONS[region];
+      const unlocked = paint.unlocked[region];
+
+      select.value = paint.colors[region];
+      select.disabled = !unlocked;
+
+      button.textContent = `Desbloquear — ${formatMat.format(cost)} Mat`;
+      button.hidden = unlocked;
+      button.disabled = unlocked || !Number.isFinite(vault.mat) || vault.mat < cost;
+      button.title = !unlocked && button.disabled ? "Materiais insuficientes no Cofre" : "";
+    }
+
+    status.textContent = message;
+  }
+
+  function commit(paint, cost, message, syncColor) {
+    const previousPaint = vault.paint;
+    const previousMat = vault.mat;
+
+    vault.paint = paint;
+    vault.mat -= cost;
+
+    try {
+      saveVault();
+    } catch (error) {
+      vault.mat = previousMat;
+      vault.paint = previousPaint;
+      refresh("Não foi possível salvar a pintura. Nenhum material foi gasto.");
+      console.warn("Falha ao salvar a pintura.", error);
+      return;
+    }
+
+    refresh(message);
+    if (syncColor && S.online && !S.isHost) sendMechChoice();
+  }
+
+  panel.addEventListener("click", event => {
+    const region = event.target.closest("button[data-paint-buy]")?.dataset.paintBuy;
+    if (!PAINT_KEYS.includes(region)) return;
+
+    const { cost, label } = PAINT_REGIONS[region];
+    const paint = readVaultPaint();
+    if (paint.unlocked[region]) return;
+
+    if (!Number.isFinite(vault.mat) || vault.mat < cost) {
+      refresh("Materiais insuficientes no Cofre.");
+      return;
+    }
+
+    paint.unlocked[region] = true;
+    commit(paint, cost, `${label}: pintura desbloqueada.`, false);
+  });
+
+  panel.addEventListener("change", event => {
+    const region = event.target.dataset.paintSelect;
+    if (!PAINT_KEYS.includes(region)) return;
+
+    const paint = readVaultPaint();
+    if (!paint.unlocked[region]) {
+      refresh();
+      return;
+    }
+
+    const color = event.target.value;
+    if (color !== "original" && !Object.hasOwn(PAINT_COLORS, color)) {
+      refresh();
+      return;
+    }
+
+    paint.colors[region] = color;
+    commit(paint, 0, `${PAINT_REGIONS[region].label}: cor salva.`, true);
+  });
+
+  refresh();
+}
+
+function getPaintedMechSprite(image, path, colors) {
+  if (!colors) return image;
+
+  const active = PAINT_KEYS.filter(region => colors[region] !== "original");
+  if (!active.length) return image;
+
+  const key = `${path}|${PAINT_KEYS.map(region => colors[region]).join("|")}`;
+
+  if (PAINT_CACHE.has(key)) {
+    const cached = PAINT_CACHE.get(key);
+    PAINT_CACHE.delete(key);
+    PAINT_CACHE.set(key, cached);
+    return cached;
+  }
+
+  // Ex.: "Assault Front.png" -> "Assault Front.mask.png".
+  // Painéis: verde puro. Estrutura: vermelho puro. Detalhes: azul puro.
+  const mask = img(path.replace(/\.png$/i, ".mask.png"));
+  if (!mask) return image;
+  if (mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
+    return image;
+  }
+
+  const painted = document.createElement("canvas");
+  const maskCanvas = document.createElement("canvas");
+  painted.width = maskCanvas.width = image.naturalWidth;
+  painted.height = maskCanvas.height = image.naturalHeight;
+
+  const paintCtx = painted.getContext("2d", { willReadFrequently: true });
+  const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+  if (!paintCtx || !maskCtx) return image;
+
+  const palette = new Map(active.map(region => {
+    const [r, g, b] = PAINT_REGIONS[region].mask;
+    return [(r << 16) | (g << 8) | b, PAINT_COLORS[colors[region]]];
+  }));
+
+  let result = image;
+
+  try {
+    paintCtx.drawImage(image, 0, 0);
+    maskCtx.drawImage(mask, 0, 0);
+    const pixels = paintCtx.getImageData(0, 0, painted.width, painted.height);
+    const maskData = maskCtx.getImageData(0, 0, painted.width, painted.height).data;
+    const data = pixels.data;
+
+    for (let i = 0; i < data.length; i += 4) {
+      if (!data[i + 3] || !maskData[i + 3]) continue;
+
+      const maskKey = (maskData[i] << 16) | (maskData[i + 1] << 8) | maskData[i + 2];
+      const color = palette.get(maskKey);
+      if (!color) continue;
+
+      const brightness = Math.max(data[i], data[i + 1], data[i + 2]) / 255;
+      const strength = maskData[i + 3] / 255;
+
+      for (let channel = 0; channel < 3; channel++) {
+        const tinted = color[channel] * brightness;
+        data[i + channel] += (tinted - data[i + channel]) * strength;
+      }
+    }
+
+    paintCtx.putImageData(pixels, 0, 0);
+    result = painted;
+  } catch (error) {
+    console.warn("Não foi possível aplicar a máscara:", path, error);
+  }
+
+  PAINT_CACHE.set(key, result);
+  if (PAINT_CACHE.size > PAINT_CACHE_MAX) {
+    PAINT_CACHE.delete(PAINT_CACHE.keys().next().value);
+  }
+
+  return result;
+}
+
 const UPG = [
   { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
   { id: "rof", name: "Capacitor Rápido", desc: "+12% cadência", max: 5, cost: 20, w: 3 },
@@ -105,12 +313,18 @@ function screenDirToWorld(sx, sy) {
 }
 
 // ===================== INTERFACE =====================
+
 function buildUI() {
+  if (!vault || typeof vault !== "object" || Array.isArray(vault)) {
+    vault = { mat: 0, diag: 0 };
+  }
+
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
   <h1>MECHA <b>BARGE</b></h1>
   <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
   <input id="in-name" placeholder="Seu nome" maxlength="12">
+  ${$("tpl-mech-paint")?.innerHTML ?? ""}
   <label for="sel-dev">Plataforma</label>
   <select id="sel-dev">
     <option value="auto">Dispositivo: Auto</option>
@@ -187,6 +401,7 @@ function buildUI() {
   $("v-diag").textContent = vault.diag;
   $("in-name").value = localStorage.getItem("mbarge_name") || "";
   $("sel-mech").value = S.selectedMech;
+  bindPaintLobby();
 
   $("sel-input").onchange = e => S.inputMode = e.target.value;
   $("sel-mech").onchange = e => {
@@ -214,11 +429,12 @@ function buildUI() {
   };
 
   $("b-join").onclick = () => {
+    const code = $("in-code").value.trim().toUpperCase();
+    if (code.length !== 4) return alert("Código inválido");
     readLobbySelection();
     S.online = true;
     S.isHost = false;
-    S.code = $("in-code").value.trim().toUpperCase();
-    if (S.code.length !== 4) return alert("Código inválido");
+    S.code = code;
     Net.join(S.code, myName());
     $("room").textContent = "Conectando...";
     setTimeout(sendMechChoice, 600);
@@ -244,6 +460,7 @@ function buildUI() {
   $("b-leave").onclick = () => vote("leave");
   $("b-repair").onclick = () => act({ t: "repair" });
   $("b-term-close").onclick = () => $("term").classList.add("hide");
+
   $("term-list").onclick = e => {
     const upgrade = e.target.dataset?.buy;
     if (upgrade) act({ t: "buy", u: upgrade });
@@ -277,7 +494,11 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech });
+    Net.send({
+      t: "mechSelect",
+      mechType: S.selectedMech,
+      paint: readVaultPaint().colors
+    });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -375,15 +596,26 @@ function hostEvent(data) {
     case "hello": {
       if (G) return Net.sendTo(data.id, { t: "busy" });
       if (S.roster.length >= 8) return Net.sendTo(data.id, { t: "full" });
-      S.roster.push({ id: data.id, name: (data.name || "Piloto").slice(0, 12), mechType: "Watcher" });
+      S.roster.push({
+        id: data.id,
+        name: (data.name || "Piloto").slice(0, 12),
+        mechType: "Watcher"
+      });
       syncRoster();
       break;
     }
 
     case "mechSelect": {
       const player = S.roster.find(item => item.id === data.id);
-      const type = MECHS[data.mechType] ? data.mechType : "Watcher";
-      if (player) player.mechType = type;
+      const type = typeof data.mechType === "string" && Object.hasOwn(MECHS, data.mechType)
+        ? data.mechType
+        : "Watcher";
+
+      if (player) {
+        player.mechType = type;
+        if (!G) player.paint = normalizePaintColors(data.paint);
+      }
+
       const gamePlayer = G?.players.find(item => item.id === data.id);
       if (gamePlayer) gamePlayer.mechType = type;
       if (!G) syncRoster();
@@ -468,13 +700,29 @@ function clientEvent(data) {
 
 // ===================== INÍCIO DA PARTIDA =====================
 function startAsHost() {
+  readLobbySelection();
+
+  const host = S.roster.find(item => item.id === S.myId);
+  if (host) {
+    host.mechType = S.selectedMech;
+    host.paint = readVaultPaint().colors;
+  }
+
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
   beginGame(seed, S.roster);
 }
 
+
 function beginGame(seed, roster) {
   MAP = generateMap(BASE, roster.length, seed);
+
+  // A pintura é fixada no início da expedição.
+  // Assim, não precisa ser enviada novamente em cada pacote de estado.
+  matchPaint = new Map(roster.map(entry => [
+    entry.id, normalizePaintColors(entry.paint)
+  ]));
+
   $("lobby").classList.add("hide");
   $("hud").classList.remove("hide");
 
@@ -497,6 +745,8 @@ function beginGame(seed, roster) {
     VIEW = pack();
   }
 }
+
+
 
 function newGame(roster) {
   Fish.enemies.length = 0;
@@ -1850,15 +2100,25 @@ function drawBarge(barge) {
 function drawMech(player) {
   const point = ws(player.x, player.y, player.z);
   const size = 256 * zoom;
-  const type = MECHS[player.mechType] ? player.mechType : "Watcher";
+  const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
   const mech = MECHS[type];
 
-  // direção da mira convertida para a tela
   const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
-  const sx = cx - cy;              // + direita, - esquerda
-  const sy = (cx + cy) / 2;        // + baixo (front), - cima (back)
-  const image = img(sy >= 0 ? mech.front : mech.back) || img(mech.front);
-  const flip = sx < 0;             // sprites olham para a direita
+  const sx = cx - cy;
+  const sy = (cx + cy) / 2;
+  const flip = sx < 0;
+
+  let path = sy >= 0 ? mech.front : mech.back;
+  let image = img(path);
+
+  if (!image && path !== mech.front) {
+    path = mech.front;
+    image = img(path);
+  }
+
+  if (image) {
+    image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
+  }
 
   ell(player.x, player.y, 0.85, player.color + "44");
   ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
@@ -1890,7 +2150,6 @@ function drawMech(player) {
   ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
-
 
 function drawPilot(player) {
   if (player.respawn > 0) return;
