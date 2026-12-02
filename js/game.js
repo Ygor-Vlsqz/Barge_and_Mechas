@@ -14,10 +14,10 @@ const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
 const MECHS = {
-  Juggler: { sprite: "sprites/actors/Aegis Front.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
-  Roamer:  { sprite: "sprites/actors/Ace Front.png",  hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
-  Skipper: { sprite: "sprites/actors/sniper Front.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
-  Watcher: { sprite: "sprites/actors/Assault Front.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
+  Juggler: { front: "sprites/actors/Aegis front.png",  back: "sprites/actors/Aegis back.png",  hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
+  Roamer:  { front: "sprites/actors/Ace Front.png",    back: "sprites/actors/Ace Back.png",    hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
+  Skipper: { front: "sprites/actors/sniper Front.png", back: "sprites/actors/sniper Back.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
+  Watcher: { front: "sprites/actors/Assault Front.png", back: "sprites/actors/Assault Back.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
 };
 
 const PAINT_REGIONS = {
@@ -722,6 +722,10 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
     for (let gx = Math.floor(x - half); gx <= Math.floor(x + half); gx++) {
       for (let gy = Math.floor(y - half); gy <= Math.floor(y + half); gy++) {
         if (MAP.isSolid(gx, gy)) return true;
+
+        // Rampa de 1 tile: só o piloto passa. Mecha (exceto Juggler) é bloqueado.
+        if (width >= MW && !ignoreHeight && MAP.rampWidth?.(gx, gy) === 1) return true;
+
         if (!ignoreHeight && fromHeight != null
           && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) return true;
       }
@@ -1049,9 +1053,11 @@ function useSpecial1(player, input) {
 
   if (type === "Juggler") {
     const target = getTargetPoint(player, input);
-    G.blocks.push({ id: G.nid++, x: target.x, y: target.y, hp: 3, life: 20 });
+    const bx = Math.floor(target.x) + 0.5, by = Math.floor(target.y) + 0.5;
+    if (MAP.isSolid(bx | 0, by | 0)) return;
+    G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20 });
     player.specialCd = 5;
-    fx(target.x, target.y, "BLOCO", "#a3e635");
+    fx(bx, by, "BLOCO", "#a3e635");
     return;
   }
 
@@ -1845,19 +1851,31 @@ function drawMech(player) {
   const point = ws(player.x, player.y, player.z);
   const size = 256 * zoom;
   const type = MECHS[player.mechType] ? player.mechType : "Watcher";
+  const mech = MECHS[type];
+
+  // direção da mira convertida para a tela
+  const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
+  const sx = cx - cy;              // + direita, - esquerda
+  const sy = (cx + cy) / 2;        // + baixo (front), - cima (back)
+  const image = img(sy >= 0 ? mech.front : mech.back) || img(mech.front);
+  const flip = sx < 0;             // sprites olham para a direita
 
   ell(player.x, player.y, 0.85, player.color + "44");
-
   ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
-  const image = img(MECHS[type].sprite);
 
-  if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.75, size, size);
-  else diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
+  if (image) {
+    ctx.save();
+    ctx.translate(point.x, point.y - size * 0.25);
+    if (flip) ctx.scale(-1, 1);
+    ctx.drawImage(image, -size / 2, -size / 2, size, size);
+    ctx.restore();
+  } else {
+    diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
+  }
 
   ctx.globalAlpha = 1;
 
-  const target = ws(player.x + Math.cos(player.aim) * 1.3, player.y + Math.sin(player.aim) * 1.3, player.z + 0.3);
-
+  const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
   ctx.strokeStyle = player.color;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -1872,6 +1890,7 @@ function drawMech(player) {
   ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
+
 
 function drawPilot(player) {
   if (player.respawn > 0) return;

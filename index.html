@@ -95,6 +95,46 @@ button:disabled {
   opacity: 0.4;
 }
 
+#mech-paint {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+}
+
+#mech-paint legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+#mech-paint .paint-region {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#mech-paint .paint-region label {
+  flex: 1 0 100%;
+}
+
+#mech-paint .paint-region select {
+  flex: 1;
+  min-width: 90px;
+}
+
+#mech-paint-status {
+  margin: 0;
+  color: #cbd5e1;
+}
+
+#mech-paint-status:empty {
+  display: none;
+}
+
 #hud {
   position: fixed;
   top: 8px;
@@ -139,10 +179,72 @@ button:disabled {
   z-index: 20;
 }
 </style>
-
 </head>
 <body>
 <canvas id="game"></canvas>
+
+<template id="tpl-mech-paint">
+  <fieldset id="mech-paint">
+    <legend>Pintura do mecha</legend>
+
+    <div class="card paint-region" data-paint-region="panels">
+      <label for="paint-panels">Painéis — vermelho original</label>
+      <select id="paint-panels" data-paint-select="panels" disabled>
+        <option value="original">Original</option>
+        <option value="red">Vermelho</option>
+        <option value="blue">Azul</option>
+        <option value="green">Verde</option>
+        <option value="purple">Roxo</option>
+        <option value="cyan">Ciano</option>
+        <option value="orange">Laranja</option>
+        <option value="white">Branco</option>
+        <option value="pink">Rosa</option>
+      </select>
+      <button type="button" data-paint-buy="panels" disabled>
+        Desbloquear — 1.000 Mat
+      </button>
+    </div>
+
+    <div class="card paint-region" data-paint-region="frame">
+      <label for="paint-frame">Estrutura — cinza original</label>
+      <select id="paint-frame" data-paint-select="frame" disabled>
+        <option value="original">Original</option>
+        <option value="red">Vermelho</option>
+        <option value="blue">Azul</option>
+        <option value="green">Verde</option>
+        <option value="purple">Roxo</option>
+        <option value="cyan">Ciano</option>
+        <option value="orange">Laranja</option>
+        <option value="white">Branco</option>
+        <option value="pink">Rosa</option>
+      </select>
+      <button type="button" data-paint-buy="frame" disabled>
+        Desbloquear — 2.500 Mat
+      </button>
+    </div>
+
+    <div class="card paint-region" data-paint-region="details">
+      <label for="paint-details">Detalhes — amarelo original</label>
+      <select id="paint-details" data-paint-select="details" disabled>
+        <option value="original">Original</option>
+        <option value="red">Vermelho</option>
+        <option value="blue">Azul</option>
+        <option value="green">Verde</option>
+        <option value="purple">Roxo</option>
+        <option value="cyan">Ciano</option>
+        <option value="orange">Laranja</option>
+        <option value="white">Branco</option>
+        <option value="pink">Rosa</option>
+      </select>
+      <button type="button" data-paint-buy="details" disabled>
+        Desbloquear — 10.000 Mat
+      </button>
+    </div>
+
+    <p id="mech-paint-status" role="status"></p>
+  </fieldset>
+</template>
+
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module" src="js/game.js"></script>
 </body>

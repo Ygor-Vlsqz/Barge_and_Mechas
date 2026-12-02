@@ -1,6 +1,5 @@
 /* mapgen.js — gerador procedural: biomas, níveis, paredões, rampas, lagos, rios e cavernas */
 
-
 (function (root) {
   'use strict';
 
@@ -57,9 +56,9 @@
     return null;
   }
 
-
   // ===== Biomas =====
   // levels: níveis possíveis do terreno | clamp: true = só rampas, false = permite paredões
+  // slope: chance de uma face de platô ganhar rampa
   const BIOMES = {
     planicie_lagos:     { nome: 'Planície de Lagos',    levels: [0,0,0,0,1],       scale: .035, clamp: true,  edge: 'slope', slope: .9,  lakes: 7,  lakeR: [3,7], rivers: 2, trib: .3, bridge: .10, caves: 0, pal: 'grass' },
     colinas_rios:       { nome: 'Colinas e Rios',       levels: [0,0,1,1,2,3],     scale: .05,  clamp: true,  edge: 'slope', slope: .8,  lakes: 2,  lakeR: [3,5], rivers: 5, trib: .6, bridge: .12, caves: 0, pal: 'grass' },
@@ -68,7 +67,6 @@
     montanhas_cavernas: { nome: 'Montanhas e Cavernas', levels: [0,0,1,2,3,4,4],   scale: .04,  clamp: true,  edge: 'mix',   slope: .6,  lakes: 1,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .05, caves: 6, pal: 'rock'  },
     pantano:            { nome: 'Pântano',              levels: [0],               scale: .06,  clamp: true,  edge: 'slope', slope: 0,   lakes: 14, lakeR: [2,4], rivers: 8, trib: .8, bridge: .20, caves: 0, pal: 'dirt'  },
     planalto:           { nome: 'Planaltos',            levels: [0,0,2,2,2,3],     scale: .03,  clamp: false, edge: 'cliff', slope: .5,  lakes: 4,  lakeR: [3,6], rivers: 3, trib: .4, bridge: .10, caves: 2, pal: 'grass' },
-    // ---- novos ----
     arquipelago:        { nome: 'Arquipélago',          levels: [0,0,0,1,1,2],     scale: .05,  clamp: true,  edge: 'slope', slope: .7,  lakes: 18, lakeR: [4,8], rivers: 3, trib: .4, bridge: .25, caves: 0, pal: 'sand'  },
     mesas:              { nome: 'Mesas do Deserto',     levels: [0,0,0,0,3,3],     scale: .04,  clamp: false, edge: 'dirt',  slope: .35, lakes: 0,  lakeR: [2,3], rivers: 1, trib: .1, bridge: .05, caves: 3, pal: 'sand'  },
     dunas:              { nome: 'Dunas',                levels: [0,0,1,1,2],       scale: .08,  clamp: true,  edge: 'slope', slope: 1,   lakes: 1,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 0, pal: 'sand'  },
@@ -77,7 +75,6 @@
     tundra:             { nome: 'Tundra Gelada',        levels: [0,0,0,1,2,2],     scale: .045, clamp: true,  edge: 'mix',   slope: .6,  lakes: 6,  lakeR: [3,6], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'snow'  },
   };
 
-
   // Lista de candidatos: usa o 1º que existir em availableTiles; o último é o fallback
   const PALETTES = {
     grass: { top: ['grass_block'], fill: ['dirt_block', 'grass_block'], slope: ['grass_slope'], cave: ['dirt_center', 'grass_center'] },
@@ -85,8 +82,11 @@
     sand:  { top: ['sand_block', 'grass_block'], fill: ['sand_block', 'dirt_block', 'grass_block'], slope: ['sand_slope', 'grass_slope'], cave: ['sand_center', 'grass_center'] },
     dirt:  { top: ['dirt_block', 'grass_block'], fill: ['dirt_block', 'grass_block'], slope: ['dirt_slope', 'grass_slope'], cave: ['dirt_center', 'grass_center'] },
     snow:  { top: ['snow_block', 'stone_block', 'grass_block'], fill: ['snow_block', 'stone_block', 'grass_block'], slope: ['snow_slope', 'stone_slope', 'grass_slope'], cave: ['stone_center', 'grass_center'] },
-
   };
+
+  // ===== Regras das rampas =====
+  const RAMP_MARGIN = 3;    // bordas mínimas de cada lado da rampa
+  const RAMP_WIDE = 0.6;    // chance da rampa ter 2 tiles (mecha passa); senão 1 (só piloto)
 
   function mulberry32(a) {
     return function () {
@@ -138,7 +138,7 @@
 
     const hgt = new Int8Array(N), lake = new Uint8Array(N), riv = new Uint8Array(N);
     const rslope = new Uint8Array(N), bridge = new Uint8Array(N), reserved = new Uint8Array(N);
-    const slope = new Int8Array(N).fill(-1), cave = new Int8Array(N).fill(-1);
+    const rampW = new Uint8Array(N), cave = new Int8Array(N).fill(-1);
     const mouth = new Map();
     const noise = makeNoise(rng);
 
@@ -164,7 +164,6 @@
       }
       if (same < 2) { let best = hgt[c], bc = -1; for (const k in cnt) if (cnt[k] > bc) { bc = cnt[k]; best = +k; } hgt[c] = best; }
     }
-    // biomas suaves: diferença máx. 1 entre vizinhos
     // suaviza (clamp) + rebaixa células sem tile válido, até estabilizar
     let ch = true;
     while (ch) {
@@ -180,7 +179,6 @@
       }
     }
     const edgeStyle = h => B.edge === 'mix' ? (h === 1 ? 'slope' : 'cliff') : (B.edge || 'cliff');
-
 
     // ---------- 2. Cavernas (chão em f, vazio em f+1, teto em f+2..h) ----------
     function tunnel(x, y, d, f) {
@@ -355,22 +353,40 @@
     for (let c = 0; c < N; c++)
       if ((riv[c] === 5 || riv[c] === 10) && !rslope[c] && rng() < B.bridge) bridge[c] = 1;
 
-    // ---------- 5. Rampas de terreno ----------
-    if (B.slope > 0) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const c = idx(x, y);
-      if (lake[c] || riv[c] || cave[c] >= 0 || reserved[c]) continue;
-      let up = -1, higher = 0;
-      for (let d = 0; d < 4; d++) {
-        const nx = x + OFF[d][0], ny = y + OFF[d][1];
-        if (!inB(nx, ny)) continue;
-        const n = idx(nx, ny);
-        if (hgt[n] > hgt[c]) {
-          higher++;
-          if (hgt[n] === hgt[c] + 1 && !lake[n] && !riv[n] && cave[n] < 0) up = d;
+    // ---------- 5. Rampas de terreno (substituem a borda na MESMA fileira) ----------
+    // Uma célula serve se é borda reta do platô, virada para d, com desnível de 1.
+    const blockedCell = c => lake[c] || riv[c] || cave[c] >= 0 || reserved[c];
+    function rampOK(x, y, d) {
+      const c = idx(x, y), h = hgt[c];
+      if (h <= 0 || blockedCell(c) || edgeStyle(h) === 'slope') return false;
+      const nx = x + OFF[d][0], ny = y + OFF[d][1];
+      if (!inB(nx, ny)) return false;
+      const n = idx(nx, ny);
+      if (hgt[n] !== h - 1 || blockedCell(n)) return false;
+      const t = classify(hgt, W, H, x, y);
+      return !!t && t.kind === 'edge' && t.dir === DIR4[d];
+    }
+    function placeRamp(run) {
+      const w = rng() < RAMP_WIDE ? 2 : 1;
+      if (run.length < w + RAMP_MARGIN * 2 || rng() >= B.slope) return;
+      const free = run.length - w - RAMP_MARGIN * 2;
+      const start = RAMP_MARGIN + Math.floor(rng() * (free + 1));
+      for (let k = start; k < start + w; k++) rampW[run[k]] = w;
+    }
+    if (B.slope > 0) for (let d = 0; d < 4; d++) {
+      const alongY = OFF[d][0] !== 0;          // face voltada para ±x corre ao longo de y
+      const lines = alongY ? W : H, len = alongY ? H : W;
+      for (let a = 0; a < lines; a++) {
+        let run = [];
+        for (let b = 0; b <= len; b++) {
+          const x = alongY ? a : b, y = alongY ? b : a;
+          const good = b < len && rampOK(x, y, d);
+          const c = good ? idx(x, y) : -1;
+          if (good && run.length && hgt[c] === hgt[run[0]]) { run.push(c); continue; }
+          placeRamp(run);
+          run = good ? [c] : [];
         }
       }
-      if (higher === 1 && up >= 0 && rng() < B.slope && edgeStyle(hgt[c] + 1) !== 'slope') slope[c] = opp(up);
-
     }
 
     // ---------- 6. Monta as camadas ----------
@@ -403,20 +419,17 @@
         if (bridge[c]) b = 'grass_riverBridge';
         else if (b === 'grass_riverEnd' && rng() < .4) b = 'grass_riverEndSquare';
         put(h, x, y, b, d);
-      } else if (slope[c] >= 0) {
-        put(h, x, y, T.top);
-        put(h + 1, x, y, T.slope, DIR4[slope[c]]);
       } else {
         const t = h > 0 ? classify(hgt, W, H, x, y) : null;
         if (!t || t.kind === 'center') put(h, x, y, T.top);
+        else if (rampW[c] && t.kind === 'edge') put(h, x, y, T.slope, t.dir); // rampa no lugar da borda
         else put(h, x, y, EDGE_SETS[edgeStyle(h)][t.kind], t.dir);
       }
-
     }
 
     return {
       version: 1, gridSize: Math.max(W, H), gridW: W, gridH: H, maxLayers: MAX_LAYERS,
-      biome, biomeName: B.nome, seed, players, layers,
+      biome, biomeName: B.nome, seed, players, layers, rampW,
     };
   }
 
@@ -440,6 +453,7 @@ export function generateMap(base, players, seed, biome) {
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
   const W = m.gridW, H = m.gridH, Ls = m.layers, NL = Ls.length;
   const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), upper = [];
+  const rampW = m.rampW || new Uint8Array(W * H);
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     for (let z = 1; z < NL; z++) { const c = Ls[z][y][x]; if (c) upper.push({ x, y, z, c, d: x + y + 1 + z * 0.01 }); }
@@ -456,6 +470,7 @@ export function generateMap(base, players, seed, biome) {
   const inB = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
   const isSolid = (x, y) => !inB(x, y) || solid[y * W + x] === 1;
   const gz = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); return inB(ix, iy) ? ground[iy * W + ix] : 0; };
+  const rampWidth = (x, y) => { const ix = x | 0, iy = y | 0; return inB(ix, iy) ? rampW[iy * W + ix] : 0; };
 
   // Bases: área plana 11x11 sem água, o mais longe possível umas das outras
   let s = (m.seed >>> 0) || 1;
@@ -483,5 +498,8 @@ export function generateMap(base, players, seed, biome) {
     return { barge: { x: bx, y: by }, spawns: [[4, 0], [-4, 0], [0, 4], [0, -4]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
   });
 
-  return { w: W, h: H, layers: Ls, upper, solid, ground, isSolid, gz, bases, biome: m.biome, biomeName: m.biomeName, seed: m.seed };
+  return {
+    w: W, h: H, layers: Ls, upper, solid, ground, isSolid, gz, rampWidth, bases,
+    biome: m.biome, biomeName: m.biomeName, seed: m.seed
+  };
 }
