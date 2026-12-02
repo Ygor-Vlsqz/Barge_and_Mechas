@@ -13,13 +13,6 @@ const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
-const MECHS = {
-  Juggler: { front: "sprites/actors/Aegis front.png",  back: "sprites/actors/Aegis back.png",  hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
-  Roamer:  { front: "sprites/actors/Ace Front.png",    back: "sprites/actors/Ace Back.png",    hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
-  Skipper: { front: "sprites/actors/sniper Front.png", back: "sprites/actors/sniper Back.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
-  Watcher: { front: "sprites/actors/Assault Front.png", back: "sprites/actors/Assault Back.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
-};
-
 const PAINT_REGIONS = {
   panels:  { label: "Painéis",    mask: [0, 255, 0], cost: 1000 },
   frame:   { label: "Estrutura",  mask: [255, 0, 0], cost: 2500 },
@@ -2363,27 +2356,249 @@ function updateHUD(dt) {
   if (!$("term").classList.contains("hide")) renderTerminal();
 }
 
-function renderTerminal() {
-  const view = VIEW;
-  if (!view) return;
+// Substitua a função renderTerminal() antiga por TODO este bloco.
+// Mantenha a função updateHUD() e o restante do arquivo como estão.
 
-  $("term-info").textContent = `Materiais: ${view.loot.mat} • Diagramas coletados: ${view.loot.diag}`;
+const TERMINAL_CARD_REFS = new Map();
 
-  $("term-list").innerHTML = UPG.map(upgrade => {
-    const level = view.lvl[upgrade.id] || 0;
-    const parts = view.parts[upgrade.id] || 0;
+function setupTerminalShop() {
+  const term = $("term");
+  const list = $("term-list");
+  if (!term || !list) return false;
+  if (list.dataset.shopReady === "true") return true;
 
-    if (!level) {
-      return `<div class="card">🔒 <b>${upgrade.name}</b><br>${
-        upgrade.parts ? `Raro: partes ${parts}/${upgrade.parts}` : "Encontre um diagrama"}</div>`;
+  const style = document.createElement("style");
+  style.textContent = `
+    #term {
+      padding: 12px;
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
+      padding-left: max(12px, env(safe-area-inset-left, 0px));
+      padding-right: max(12px, env(safe-area-inset-right, 0px));
+      padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
     }
 
-    return `<div class="card"><b>${upgrade.name}</b> Nv.${level}/${upgrade.max}<br>${upgrade.desc}<br>${
-      level < upgrade.max
-        ? `<button data-buy="${upgrade.id}" ${view.loot.mat < upgrade.cost * level ? "disabled" : ""}>${upgrade.cost * level} Mat</button>`
-        : "MÁX"}</div>`;
-  }).join("");
+    #term > .box {
+      width: min(100%, 760px);
+      min-width: 0;
+      min-height: 0;
+      max-width: 100%;
+      max-height: min(100%, 740px);
+      padding: 16px;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    #term h2 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.2;
+    }
+
+    #term-info {
+      margin: 0;
+      color: #bae6fd;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #term-list {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+      align-content: start;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+      touch-action: pan-y;
+    }
+
+    #term .terminal-upgrade {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      padding: 10px;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      overflow-wrap: anywhere;
+    }
+
+    #term .terminal-upgrade[data-state="ready"] {
+      border-color: #38bdf8;
+    }
+
+    #term .terminal-upgrade__title {
+      margin: 0;
+      font-size: 14px;
+    }
+
+    #term .terminal-upgrade__desc {
+      margin: 0;
+      color: #cbd5e1;
+    }
+
+    #term .terminal-upgrade__status {
+      margin: auto 0 0;
+      color: #cbd5e1;
+      font-size: 12px;
+    }
+
+    #term > .box > .row {
+      flex: 0 0 auto;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid #334155;
+    }
+
+    #term button {
+      min-height: 44px;
+      white-space: normal;
+      cursor: pointer;
+    }
+
+    #term button:focus-visible,
+    #term-list:focus-visible {
+      outline: 2px solid #7dd3fc;
+      outline-offset: -2px;
+    }
+
+    #term button:disabled {
+      cursor: default;
+    }
+
+    #term button[data-buy]:not(:disabled),
+    #term #b-repair:not(:disabled) {
+      background: #075985;
+      border-color: #38bdf8;
+      color: #fff;
+    }
+
+    #term #b-repair {
+      flex: 2 1 140px;
+    }
+
+    #term #b-term-close {
+      flex: 1 1 80px;
+    }
+
+    @media (max-width: 640px) {
+      #term {
+        align-items: flex-end;
+        padding: 8px;
+        padding-top: max(8px, env(safe-area-inset-top, 0px));
+        padding-left: max(8px, env(safe-area-inset-left, 0px));
+        padding-right: max(8px, env(safe-area-inset-right, 0px));
+        padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+      }
+
+      #term > .box {
+        max-height: 100%;
+        padding: 12px;
+        gap: 8px;
+      }
+
+      #term h2 {
+        font-size: 18px;
+      }
+
+      #term-list {
+        grid-template-columns: 1fr;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+
+  list.tabIndex = 0;
+  list.setAttribute("role", "region");
+  list.setAttribute("aria-label", "Lista de melhorias da expedição");
+
+  const cards = document.createDocumentFragment();
+
+  for (const upgrade of UPG) {
+    const card = document.createElement("article");
+    card.className = "card terminal-upgrade";
+
+    const title = document.createElement("h3");
+    title.className = "terminal-upgrade__title";
+    title.textContent = upgrade.name;
+
+    const desc = document.createElement("p");
+    desc.className = "terminal-upgrade__desc";
+    desc.textContent = upgrade.desc;
+
+    const status = document.createElement("p");
+    status.className = "terminal-upgrade__status";
+    status.id = `terminal-upgrade-status-${upgrade.id}`;
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.buy = upgrade.id;
+    button.setAttribute("aria-describedby", status.id);
+
+    card.append(title, desc, status, button);
+    cards.appendChild(card);
+    TERMINAL_CARD_REFS.set(upgrade.id, {
+      card, status, button, signature: null
+    });
+  }
+
+  // O clique delegado que já existe em buildUI() continua funcionando.
+  list.replaceChildren(cards);
+  list.dataset.shopReady = "true";
+  return true;
 }
+
+function renderTerminal() {
+  const view = VIEW;
+  if (!view || !setupTerminalShop()) return;
+
+  const { mat, diag } = view.loot;
+  const info = $("term-info");
+  const summary = `Materiais da expedição: ${mat} Mat • Diagramas: ${diag}`;
+  if (info.textContent !== summary) info.textContent = summary;
+
+  const repair = $("b-repair");
+  repair.disabled = mat < 20;
+
+  for (const upgrade of UPG) {
+    const { id, name, max, cost } = upgrade;
+    const refs = TERMINAL_CARD_REFS.get(id);
+    const level = view.lvl[id] || 0;
+    const parts = view.parts[id] || 0;
+    const price = cost * level;
+    const missing = level > 0 && level < max ? Math.max(0, price - mat) : 0;
+    const signature = `${level}|${parts}|${missing}`;
+
+    // Não recria os cards a cada atualização do HUD: preserva a rolagem.
+    if (refs.signature === signature) continue;
+    refs.signature = signature;
+
+    if (!level) {
+      refs.card.dataset.state = "locked";
+      refs.status.textContent = upgrade.parts
+        ? `Bloqueada • Peças coletadas: ${parts}/${upgrade.parts}`
+        : "Bloqueada • Encontre um diagrama";
+      refs.button.hidden = true;
+      refs.button.disabled = true;
+      continue;
+    }
+
+    if (level >= max) {
+      refs.card.dataset.state = "max";
+      refs.status.textContent = `Nível ${level}/${max} • Nível máximo`;
+      refs.button.hidden = true;
+      refs.button.disabled = true;
+      continue;
+    }
+
+    refs.card.dataset.state = missing ? "unavailable" : "ready";
+    refs.status.textContent = missing
+      ? `Nível ${level}/${max} • Faltam ${missing} Mat`
+      : `Nível ${level}/${max}`;
+    refs.button.textContent = `Melhorar — ${price} Mat`;
+    refs.button.setAttribute("aria-label", `Melhorar ${name} por ${price} Mat`);
+    refs.button.hidden = false;
+    refs.button.disabled = missing > 0;
+  }
+}
+
 
 // ===================== LOOP E INICIALIZAÇÃO =====================
 let last = performance.now();
