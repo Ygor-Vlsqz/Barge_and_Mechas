@@ -13,60 +13,27 @@ const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
+const MECHS = {
+  Juggler: { front: "sprites/actors/Aegis front.png", back: "sprites/actors/Aegis back.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
+  Roamer: { front: "sprites/actors/Ace Front.png", back: "sprites/actors/Ace Back.png", hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
+  Skipper: { front: "sprites/actors/sniper Front.png", back: "sprites/actors/sniper Back.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
+  Watcher: { front: "sprites/actors/Assault Front.png", back: "sprites/actors/Assault Back.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
+};
 
-
-  const painted = document.createElement("canvas");
-  const maskCanvas = document.createElement("canvas");
-  painted.width = maskCanvas.width = image.naturalWidth;
-  painted.height = maskCanvas.height = image.naturalHeight;
-
-  const paintCtx = painted.getContext("2d", { willReadFrequently: true });
-  const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
-  if (!paintCtx || !maskCtx) return image;
-
-  const palette = new Map(active.map(region => {
-    const [r, g, b] = PAINT_REGIONS[region].mask;
-    return [(r << 16) | (g << 8) | b, PAINT_COLORS[colors[region]]];
-  }));
-
-  let result = image;
-
-  try {
-    paintCtx.drawImage(image, 0, 0);
-    maskCtx.drawImage(mask, 0, 0);
-    const pixels = paintCtx.getImageData(0, 0, painted.width, painted.height);
-    const maskData = maskCtx.getImageData(0, 0, painted.width, painted.height).data;
-    const data = pixels.data;
-
-    for (let i = 0; i < data.length; i += 4) {
-      if (!data[i + 3] || !maskData[i + 3]) continue;
-
-      const maskKey = (maskData[i] << 16) | (maskData[i + 1] << 8) | maskData[i + 2];
-      const color = palette.get(maskKey);
-      if (!color) continue;
-
-      const brightness = Math.max(data[i], data[i + 1], data[i + 2]) / 255;
-      const strength = maskData[i + 3] / 255;
-
-      for (let channel = 0; channel < 3; channel++) {
-        const tinted = color[channel] * brightness;
-        data[i + channel] += (tinted - data[i + channel]) * strength;
-      }
-    }
-
-    paintCtx.putImageData(pixels, 0, 0);
-    result = painted;
-  } catch (error) {
-    console.warn("Não foi possível aplicar a máscara:", path, error);
-  }
-
-  PAINT_CACHE.set(key, result);
-  if (PAINT_CACHE.size > PAINT_CACHE_MAX) {
-    PAINT_CACHE.delete(PAINT_CACHE.keys().next().value);
-  }
-
-  return result;
-
+const PAINT_REGIONS = {
+  panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },
+  frame: { label: "Estrutura", mask: [255, 0, 0], cost: 2500 },
+  details: { label: "Detalhes", mask: [0, 0, 255], cost: 10000 }
+};
+const PAINT_COLORS = {
+  red: [225, 55, 65], blue: [55, 120, 245], green: [65, 200, 95],
+  purple: [155, 85, 220], cyan: [45, 205, 220], orange: [245, 135, 45],
+  white: [245, 245, 245], pink: [235, 95, 170]
+};
+const PAINT_KEYS = Object.keys(PAINT_REGIONS);
+const PAINT_CACHE = new Map();
+const PAINT_CACHE_MAX = 24;
+let matchPaint = new Map();
 
 const UPG = [
   { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
@@ -87,7 +54,6 @@ const ctx = cv.getContext("2d");
 const $ = id => document.getElementById(id);
 
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
-
 const S = {
   myId: "host", online: false, isHost: true, code: null, roster: [],
   device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
@@ -97,7 +63,6 @@ const S = {
 const cam = { x: 30, y: 30 };
 let zoom = 0.45, fps = 60;
 let vault;
-
 try {
   vault = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"mat":0,"diag":0}');
 } catch {
@@ -105,7 +70,7 @@ try {
 }
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 
-// ===================== IMAGENS =====================
+// ===================== IMAGENS E PINTURA =====================
 const IMG = new Map();
 
 function img(file) {
@@ -118,6 +83,275 @@ function img(file) {
   return image.complete && image.naturalWidth ? image : null;
 }
 
+function normalizePaintColors(colors) {
+  return Object.fromEntries(PAINT_KEYS.map(region => {
+    const value = colors?.[region];
+    return [region, typeof value === "string" && Object.hasOwn(PAINT_COLORS, value) ? value : "original"];
+  }));
+}
+
+function readVaultPaint() {
+  const unlocked = Object.fromEntries(PAINT_KEYS.map(region => [
+    region, vault.paint?.unlocked?.[region] === true
+  ]));
+  const colors = normalizePaintColors(vault.paint?.colors);
+  for (const region of PAINT_KEYS) {
+    if (!unlocked[region]) colors[region] = "original";
+  }
+  return { unlocked, colors };
+}
+
+function getPaintedMechSprite(image, path, colors) {
+  if (!colors) return image;
+
+  const active = PAINT_KEYS.filter(region => Object.hasOwn(PAINT_COLORS, colors[region]));
+  if (!active.length) return image;
+
+  const key = `${path}|${PAINT_KEYS.map(region => colors[region]).join("|")}`;
+  if (PAINT_CACHE.has(key)) {
+    const cached = PAINT_CACHE.get(key);
+    PAINT_CACHE.delete(key);
+    PAINT_CACHE.set(key, cached);
+    return cached;
+  }
+
+  const mask = img(path.replace(/\.png$/i, ".mask.png"));
+  if (!mask || mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
+    return image;
+  }
+
+  const painted = document.createElement("canvas");
+  const maskCanvas = document.createElement("canvas");
+  painted.width = maskCanvas.width = image.naturalWidth;
+  painted.height = maskCanvas.height = image.naturalHeight;
+
+  const paintCtx = painted.getContext("2d", { willReadFrequently: true });
+  const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+  if (!paintCtx || !maskCtx) return image;
+
+  const palette = new Map(active.map(region => {
+    const [r, g, b] = PAINT_REGIONS[region].mask;
+    return [(r << 16) | (g << 8) | b, PAINT_COLORS[colors[region]]];
+  }));
+
+  let result = image;
+  try {
+    paintCtx.drawImage(image, 0, 0);
+    maskCtx.drawImage(mask, 0, 0);
+    const pixels = paintCtx.getImageData(0, 0, painted.width, painted.height);
+    const maskData = maskCtx.getImageData(0, 0, painted.width, painted.height).data;
+    const data = pixels.data;
+
+    for (let i = 0; i < data.length; i += 4) {
+      if (!data[i + 3] || !maskData[i + 3]) continue;
+      const maskKey = (maskData[i] << 16) | (maskData[i + 1] << 8) | maskData[i + 2];
+      const color = palette.get(maskKey);
+      if (!color) continue;
+      const brightness = Math.max(data[i], data[i + 1], data[i + 2]) / 255;
+      const strength = maskData[i + 3] / 255;
+      for (let channel = 0; channel < 3; channel++) {
+        const tinted = color[channel] * brightness;
+        data[i + channel] += (tinted - data[i + channel]) * strength;
+      }
+    }
+    paintCtx.putImageData(pixels, 0, 0);
+    result = painted;
+  } catch (error) {
+    console.warn("Não foi possível aplicar a máscara:", path, error);
+  }
+
+  PAINT_CACHE.set(key, result);
+  if (PAINT_CACHE.size > PAINT_CACHE_MAX) PAINT_CACHE.delete(PAINT_CACHE.keys().next().value);
+  return result;
+}
+
+function setupPaintPreview(panel) {
+  const style = document.createElement("style");
+  style.textContent = `
+    #lobby > .box:has(#mech-paint-layout) { width: min(720px, 92vw); min-width: 0; }
+    #mech-paint { min-inline-size: 0; }
+    #mech-paint-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+    #mech-paint-controls { display: grid; gap: 8px; min-width: 0; }
+    #mech-paint-controls .paint-region { display: grid; gap: 6px; min-width: 0; }
+    #mech-paint-controls select { width: 100%; min-width: 0; }
+    #mech-paint-controls button { white-space: normal; }
+    #mech-paint-controls button[hidden] { display: none; }
+    #mech-paint-preview {
+      display: grid; gap: 6px; min-width: 0; margin: 0; padding: 10px;
+      border: 1px solid #334155; border-radius: 10px;
+      background: radial-gradient(ellipse at center, #1e3a50, #0b1220 75%);
+      text-align: center;
+    }
+    #mech-paint-preview figcaption { color: #bae6fd; font-weight: 700; }
+    #mech-paint-preview canvas { display: block; width: 100%; height: auto; max-width: 280px; margin: 0 auto; touch-action: auto; }
+    @media (max-width: 540px) {
+      #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
+      #mech-paint-preview { grid-row: 1; }
+      #mech-paint-preview canvas { max-width: 190px; }
+    }
+  `;
+  document.head.appendChild(style);
+
+  const layout = document.createElement("div");
+  layout.id = "mech-paint-layout";
+  const controls = document.createElement("div");
+  controls.id = "mech-paint-controls";
+  const figure = document.createElement("figure");
+  figure.id = "mech-paint-preview";
+  const caption = document.createElement("figcaption");
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 240;
+  canvas.setAttribute("aria-hidden", "true");
+  const previewCtx = canvas.getContext("2d");
+
+  figure.append(caption, canvas);
+  layout.append(controls, figure);
+  for (const card of panel.querySelectorAll("[data-paint-region]")) controls.appendChild(card);
+  panel.insertBefore(layout, $("mech-paint-status"));
+
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  let colors = normalizePaintColors();
+  let raf = 0, visible = false, startedAt = null, lastDraw = -Infinity;
+  caption.textContent = "Prévia do mecha";
+
+  function draw(now) {
+    raf = 0;
+    if (!visible) return;
+    if (now - lastDraw >= 32) {
+      startedAt ??= now;
+      lastDraw = now;
+      const selected = $("sel-mech")?.value;
+      const type = Object.hasOwn(MECHS, selected) ? selected : "Watcher";
+      const mech = MECHS[type];
+      const title = `Prévia · ${type}`;
+      if (caption.textContent !== title) caption.textContent = title;
+
+      const angle = Math.PI / 4 + (reducedMotion.matches ? 0 : (now - startedAt) * Math.PI * 2 / 12000);
+      let path = Math.sin(angle) >= 0 ? mech.front : mech.back;
+      let image = img(path);
+      if (!image && path !== mech.front) {
+        path = mech.front;
+        image = img(path);
+      }
+      previewCtx.clearRect(0, 0, canvas.width, canvas.height);
+      if (image) {
+        const sprite = getPaintedMechSprite(image, path, colors);
+        const scale = Math.min(250 / image.naturalWidth, 214 / image.naturalHeight);
+        const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+        const flip = Math.cos(angle) < 0 ? -1 : 1;
+        const profile = 0.38 + 0.62 * Math.abs(Math.sin(2 * angle));
+        previewCtx.save();
+        previewCtx.translate(canvas.width / 2, canvas.height / 2);
+        previewCtx.scale(flip * profile, 1);
+        previewCtx.drawImage(sprite, -width / 2, -height / 2, width, height);
+        previewCtx.restore();
+      }
+    }
+    raf = requestAnimationFrame(draw);
+  }
+
+  if (previewCtx) {
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible && !raf) {
+        startedAt = null;
+        lastDraw = -Infinity;
+        raf = requestAnimationFrame(draw);
+      } else if (!visible && raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    });
+    observer.observe(figure);
+  } else {
+    caption.textContent = "Prévia indisponível";
+  }
+
+  return {
+    setColors(nextColors) {
+      colors = nextColors;
+      lastDraw = -Infinity;
+    }
+  };
+}
+
+function bindPaintLobby() {
+  const panel = $("mech-paint");
+  if (!panel) return;
+
+  const status = $("mech-paint-status");
+  const formatMat = new Intl.NumberFormat("pt-BR");
+  const preview = setupPaintPreview(panel);
+
+  function refresh(message = "A pintura usa os materiais do seu Cofre.") {
+    const paint = readVaultPaint();
+    preview.setColors(paint.colors);
+    $("v-mat").textContent = vault.mat;
+
+    for (const region of PAINT_KEYS) {
+      const select = panel.querySelector(`[data-paint-select="${region}"]`);
+      const button = panel.querySelector(`[data-paint-buy="${region}"]`);
+      const { cost } = PAINT_REGIONS[region];
+      const unlocked = paint.unlocked[region];
+      select.value = paint.colors[region];
+      select.disabled = !unlocked;
+      button.textContent = `Desbloquear — ${formatMat.format(cost)} Mat`;
+      button.hidden = unlocked;
+      button.disabled = unlocked || !Number.isFinite(vault.mat) || vault.mat < cost;
+      button.title = !unlocked && button.disabled ? "Materiais insuficientes no Cofre" : "";
+    }
+    status.textContent = message;
+  }
+
+  function commit(paint, cost, message, syncColor) {
+    const previousPaint = vault.paint;
+    const previousMat = vault.mat;
+    vault.paint = paint;
+    vault.mat -= cost;
+
+    try {
+      saveVault();
+    } catch (error) {
+      vault.mat = previousMat;
+      vault.paint = previousPaint;
+      refresh("Não foi possível salvar a pintura. Nenhum material foi gasto.");
+      console.warn("Falha ao salvar a pintura.", error);
+      return;
+    }
+    refresh(message);
+    if (syncColor && S.online && !S.isHost) sendMechChoice();
+  }
+
+  panel.addEventListener("click", event => {
+    const region = event.target.closest("button[data-paint-buy]")?.dataset.paintBuy;
+    if (!PAINT_KEYS.includes(region)) return;
+    const { cost, label } = PAINT_REGIONS[region];
+    const paint = readVaultPaint();
+    if (paint.unlocked[region]) return;
+    if (!Number.isFinite(vault.mat) || vault.mat < cost) {
+      refresh("Materiais insuficientes no Cofre.");
+      return;
+    }
+    paint.unlocked[region] = true;
+    commit(paint, cost, `${label}: pintura desbloqueada.`, false);
+  });
+
+  panel.addEventListener("change", event => {
+    const region = event.target.dataset.paintSelect;
+    if (!PAINT_KEYS.includes(region)) return;
+    const paint = readVaultPaint();
+    const color = event.target.value;
+    if (!paint.unlocked[region] || (color !== "original" && !Object.hasOwn(PAINT_COLORS, color))) {
+      refresh();
+      return;
+    }
+    paint.colors[region] = color;
+    commit(paint, 0, `${PAINT_REGIONS[region].label}: cor salva.`, true);
+  });
+  refresh();
+}
+
 // ===================== CÂMERA ISO =====================
 function w2s(x, y, z = 0) {
   return {
@@ -125,7 +359,6 @@ function w2s(x, y, z = 0) {
     y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - z * ISO.Z * zoom + cv.height / 2
   };
 }
-
 const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
 const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + (MAP.gz(x, y) + 0.5) * 0.01;
 
@@ -138,20 +371,15 @@ function s2w(sx, sy) {
 function screenDirToWorld(sx, sy) {
   const magnitude = Math.min(1, Math.hypot(sx, sy));
   if (magnitude < 0.05) return { x: 0, y: 0 };
-  const a = sx / (ISO.W / 2);
-  const b = sy / (ISO.H / 2);
-  const x = (a + b) / 2;
-  const y = (b - a) / 2;
+  const a = sx / (ISO.W / 2), b = sy / (ISO.H / 2);
+  const x = (a + b) / 2, y = (b - a) / 2;
   const length = Math.hypot(x, y) || 1;
   return { x: x / length * magnitude, y: y / length * magnitude };
 }
 
 // ===================== INTERFACE =====================
-
 function buildUI() {
-  if (!vault || typeof vault !== "object" || Array.isArray(vault)) {
-    vault = { mat: 0, diag: 0 };
-  }
+  if (!vault || typeof vault !== "object" || Array.isArray(vault)) vault = { mat: 0, diag: 0 };
 
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
@@ -189,7 +417,6 @@ function buildUI() {
   <button id="b-start" class="hide">🚀 Iniciar Expedição</button>
   <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
 </div></div>
-
 <div id="hud" class="hide">
   <span id="h-wave"></span>
   <span id="h-loot"></span>
@@ -197,7 +424,6 @@ function buildUI() {
 </div>
 <div id="prompt" class="hide"></div>
 <div id="log"></div>
-
 <div id="vote" class="ov hide"><div class="box">
   <h2>Pausa entre ondas</h2>
   <p id="vote-info"></p>
@@ -206,7 +432,6 @@ function buildUI() {
     <button id="b-leave">🚀 Extrair (N / B2)</button>
   </div>
 </div></div>
-
 <div id="term" class="ov hide"><div class="box wide">
   <h2>Terminal da Barcaça</h2>
   <p id="term-info"></p>
@@ -216,19 +441,16 @@ function buildUI() {
     <button id="b-term-close">Fechar</button>
   </div>
 </div></div>
-
 <div id="pause" class="ov hide"><div class="box">
   <h2>Pausa</h2>
   <button id="b-resume">Continuar</button>
   <button id="b-quit">Sair da partida</button>
 </div></div>
-
 <div id="end" class="ov hide"><div class="box">
   <h2 id="end-t"></h2>
   <p id="end-d"></p>
   <button onclick="location.reload()">Voltar ao lobby</button>
 </div></div>
-
 <div id="devp" class="hide"></div>`);
 
   $("v-mat").textContent = vault.mat;
@@ -242,7 +464,6 @@ function buildUI() {
     S.selectedMech = e.target.value;
     if (S.online && !S.isHost) sendMechChoice();
   };
-
   $("b-solo").onclick = () => {
     readLobbySelection();
     S.online = false;
@@ -250,7 +471,6 @@ function buildUI() {
     S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech }];
     startAsHost();
   };
-
   $("b-host").onclick = () => {
     readLobbySelection();
     S.online = true;
@@ -261,7 +481,6 @@ function buildUI() {
     $("b-start").classList.remove("hide");
     renderRoom();
   };
-
   $("b-join").onclick = () => {
     const code = $("in-code").value.trim().toUpperCase();
     if (code.length !== 4) return alert("Código inválido");
@@ -269,13 +488,11 @@ function buildUI() {
     S.online = true;
     S.isHost = false;
     S.code = code;
-    Net.join(S.code, myName());
+    Net.join(code, myName());
     $("room").textContent = "Conectando...";
     setTimeout(sendMechChoice, 600);
   };
-
   $("b-start").onclick = startAsHost;
-
   $("chk-dev").onchange = e => {
     if (!e.target.checked) {
       S.dev.on = false;
@@ -289,23 +506,19 @@ function buildUI() {
     S.dev.on = true;
     buildDev();
   };
-
   $("b-stay").onclick = () => vote("stay");
   $("b-leave").onclick = () => vote("leave");
   $("b-repair").onclick = () => act({ t: "repair" });
   $("b-term-close").onclick = () => $("term").classList.add("hide");
-
   $("term-list").onclick = e => {
     const upgrade = e.target.dataset?.buy;
     if (upgrade) act({ t: "buy", u: upgrade });
   };
-
   $("b-resume").onclick = togglePause;
   $("b-quit").onclick = () => {
     $("pause").classList.add("hide");
-    if (S.isHost) {
-      hostEnd();
-    } else {
+    if (S.isHost) hostEnd();
+    else {
       Net.peer?.destroy();
       showEnd("Você saiu", "Saiu no meio da onda: loot perdido.");
     }
@@ -315,29 +528,20 @@ function buildUI() {
 function readLobbySelection() {
   localStorage.setItem("mbarge_name", myName());
   const device = $("sel-dev")?.value || "auto";
-
   const isTouch = matchMedia("(pointer:coarse)").matches
-    || navigator.maxTouchPoints > 0
-    || "ontouchstart" in window;
-
+    || navigator.maxTouchPoints > 0 || "ontouchstart" in window;
   S.device = device === "auto" ? (isTouch ? "mobile" : "pc") : device;
-
   S.inputMode = $("sel-input")?.value || "keyboard";
   S.selectedMech = $("sel-mech")?.value || "Watcher";
 }
 
 function sendMechChoice() {
   try {
-    Net.send({
-      t: "mechSelect",
-      mechType: S.selectedMech,
-      paint: readVaultPaint().colors
-    });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
 }
-
 
 const myName = () => ($("in-name").value.trim() || "Piloto").slice(0, 12);
 
@@ -347,11 +551,20 @@ function genCode() {
 }
 
 function renderRoom() {
-  $("room").innerHTML =
-    (S.code ? `Sala: <b style="color:#fbbf24;font-size:18px">${S.code}</b> (${S.roster.length}/8)<br>` : "")
-    + S.roster.map((player, index) =>
-      `<div style="color:${COLORS[index]}">● ${player.name} — ${player.mechType || "Watcher"}${index === 0 ? " (host)" : ""}</div>`
-    ).join("");
+  const room = $("room");
+  room.replaceChildren();
+  if (S.code) {
+    const code = document.createElement("b");
+    code.style.cssText = "color:#fbbf24;font-size:18px";
+    code.textContent = S.code;
+    room.append("Sala: ", code, ` (${S.roster.length}/8)`, document.createElement("br"));
+  }
+  S.roster.forEach((player, index) => {
+    const row = document.createElement("div");
+    row.style.color = COLORS[index] || "";
+    row.textContent = `● ${player.name} — ${player.mechType || "Watcher"}${index === 0 ? " (host)" : ""}`;
+    room.append(row);
+  });
 }
 
 function log(message, color = "#cbd5e1") {
@@ -387,7 +600,7 @@ function togglePause() {
     return;
   }
   if (!MAP || ended) return;
-  S.paused = $("pause").classList.toggle("hide") === false;
+  S.paused = !$("pause").classList.toggle("hide");
 }
 
 function toggleTerminal() {
@@ -406,7 +619,6 @@ function vote(choice) {
 
 // ===================== REDE =====================
 Net.onEvent = data => S.isHost ? hostEvent(data) : clientEvent(data);
-
 Net.onInput = (id, data) => {
   const player = G?.players.find(item => item.id === id);
   if (!player) return;
@@ -414,7 +626,6 @@ Net.onInput = (id, data) => {
   player.input = { ...data };
   for (const key of EDGES) player.input[key] = !!(data[key] || old[key]);
 };
-
 Net.onState = data => { VIEW = data; };
 
 function syncRoster() {
@@ -427,36 +638,26 @@ function hostEvent(data) {
     case "error":
       alert("Erro de rede: " + data.msg);
       break;
-
     case "hello": {
       if (G) return Net.sendTo(data.id, { t: "busy" });
       if (S.roster.length >= 8) return Net.sendTo(data.id, { t: "full" });
-      S.roster.push({
-        id: data.id,
-        name: (data.name || "Piloto").slice(0, 12),
-        mechType: "Watcher"
-      });
+      S.roster.push({ id: data.id, name: (data.name || "Piloto").slice(0, 12), mechType: "Watcher" });
       syncRoster();
       break;
     }
-
     case "mechSelect": {
       const player = S.roster.find(item => item.id === data.id);
       const type = typeof data.mechType === "string" && Object.hasOwn(MECHS, data.mechType)
-        ? data.mechType
-        : "Watcher";
-
+        ? data.mechType : "Watcher";
       if (player) {
         player.mechType = type;
         if (!G) player.paint = normalizePaintColors(data.paint);
       }
-
       const gamePlayer = G?.players.find(item => item.id === data.id);
       if (gamePlayer) gamePlayer.mechType = type;
       if (!G) syncRoster();
       break;
     }
-
     case "leave": {
       S.roster = S.roster.filter(item => item.id !== data.id);
       const player = G?.players.find(item => item.id === data.id);
@@ -468,15 +669,12 @@ function hostEvent(data) {
       if (!G) syncRoster();
       break;
     }
-
     case "vote":
       handleVote(data.id, data.c);
       break;
-
     case "buy":
       if (G) buy(data.u);
       break;
-
     case "repair": {
       if (!G || G.loot.mat < 20) break;
       const player = G.players.find(item => item.id === data.id);
@@ -486,11 +684,9 @@ function hostEvent(data) {
       barge.hp = Math.min(barge.maxHp, barge.hp + 80);
       break;
     }
-
     case "dev":
       devAction(data);
       break;
-
     case "devflag":
       if (data.k in S.dev) S.dev[data.k] = data.v;
       break;
@@ -536,88 +732,63 @@ function clientEvent(data) {
 // ===================== INÍCIO DA PARTIDA =====================
 function startAsHost() {
   readLobbySelection();
-
   const host = S.roster.find(item => item.id === S.myId);
   if (host) {
     host.mechType = S.selectedMech;
     host.paint = readVaultPaint().colors;
   }
-
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
   beginGame(seed, S.roster);
 }
 
-
 function beginGame(seed, roster) {
   MAP = generateMap(BASE, roster.length, seed);
-
-  // A pintura é fixada no início da expedição.
-  // Assim, não precisa ser enviada novamente em cada pacote de estado.
-  matchPaint = new Map(roster.map(entry => [
-    entry.id, normalizePaintColors(entry.paint)
-  ]));
-
+  matchPaint = new Map(roster.map(entry => [entry.id, normalizePaintColors(entry.paint)]));
   $("lobby").classList.add("hide");
   $("hud").classList.remove("hide");
-
   if (S.device === "mobile") setupMobile();
 
   const localIndex = Math.max(0, roster.findIndex(item => item.id === S.myId));
   const baseIndex = Math.floor(localIndex / 4) % MAP.bases.length;
   const spawn = MAP.bases[baseIndex].spawns[localIndex % 4];
-
   cam.x = spawn.x;
   cam.y = spawn.y;
 
   log(`🗺️ Bioma: ${MAP.biomeName}`, "#7dd3fc");
-
   $("b-stay").textContent = S.device === "mobile" ? "✅ Ficar" : `✅ Ficar (${K().stay})`;
   $("b-leave").textContent = S.device === "mobile" ? "🚀 Extrair" : `🚀 Extrair (${K().leave})`;
-
   if (S.isHost) {
     G = newGame(roster);
     VIEW = pack();
   }
 }
 
-
-
-
 function newGame(roster) {
   Fish.enemies.length = 0;
-
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
     loot: { mat: 15, diag: 0 }, lvl: {}, parts: {},
-    enemies: Fish.enemies,
-    shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
+    enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     nid: 1, _t: []
   };
-
   game.barges = MAP.bases.map(base => ({
     x: base.barge.x, y: base.barge.y, hp: 500, maxHp: 500, size: 2, cd: 0
   }));
-
   game.players = roster.map((entry, index) => {
     const baseIndex = Math.floor(index / 4) % MAP.bases.length;
     const spawn = MAP.bases[baseIndex].spawns[index % 4] || MAP.bases[baseIndex].spawns[0];
-    const mechType = MECHS[entry.mechType] ? entry.mechType : "Watcher";
+    const mechType = Object.hasOwn(MECHS, entry.mechType) ? entry.mechType : "Watcher";
     const baseStats = MECHS[mechType];
-
     return {
       id: entry.id, name: entry.name, color: COLORS[index], base: baseIndex,
       mechType, mode: "mecha",
-      x: spawn.x, y: spawn.y, z: 0, vz: 0,
-      ang: -Math.PI / 2, aim: 0,
-      hp: baseStats.hp, maxHp: baseStats.hp,
-      wreck: 0, respawn: 0,
+      x: spawn.x, y: spawn.y, z: 0, vz: 0, ang: -Math.PI / 2, aim: 0,
+      hp: baseStats.hp, maxHp: baseStats.hp, wreck: 0, respawn: 0,
       pilot: { x: spawn.x, y: spawn.y, hp: PMAX, ang: 0 },
-      cd: 0, specialCd: 0, special2Cd: 0,
-      tow: [], captured: null, dash: 0, input: {}
+      cd: 0, specialCd: 0, special2Cd: 0, tow: [], captured: null, dash: 0, input: {}
     };
   });
-
   return game;
 }
 
@@ -625,26 +796,18 @@ function newGame(roster) {
 const keys = {};
 const mouse = { x: 0, y: 0, down: false, t: 0 };
 const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0, jump: 0 };
-let mobFire = false;
-let mobSpecial2 = false;
+let mobFire = false, mobSpecial2 = false;
 
-// Rótulos dos comandos exibidos no HUD
 function K() {
-  if (S.device === "mobile") {
-    return { toggle: "", pickup: "", drop: "", interact: "", stay: "", leave: "" };
-  }
-  if (S.inputMode === "gamepad") {
-    return { toggle: "(A)", pickup: "(Y)", drop: "(X)", interact: "(Y)", stay: "Y", leave: "X" };
-  }
+  if (S.device === "mobile") return { toggle: "", pickup: "", drop: "", interact: "", stay: "", leave: "" };
+  if (S.inputMode === "gamepad") return { toggle: "(A)", pickup: "(Y)", drop: "(X)", interact: "(Y)", stay: "Y", leave: "X" };
   return { toggle: "[F]", pickup: "[Q]", drop: "[E]", interact: "[Q]", stay: "Y", leave: "N" };
 }
 
 addEventListener("keydown", event => {
   if (typeof event.key !== "string") return;
   if (event.target?.tagName === "INPUT" || event.target?.tagName === "SELECT") return;
-
   const key = event.key.toLowerCase();
-
   if (!keys[key]) {
     if (key === "f") edges.toggle = 1;
     if (key === "q") edges.pickup = 1;
@@ -657,30 +820,24 @@ addEventListener("keydown", event => {
     if (key === "+" || key === "=") zoom = Math.min(1.2, zoom * 1.1);
     if (key === "-") zoom = Math.max(0.18, zoom * 0.9);
   }
-
   keys[key] = true;
   if (key === " ") event.preventDefault();
 });
 
 addEventListener("keyup", event => {
-  if (typeof event.key !== "string") return;
-  keys[event.key.toLowerCase()] = false;
+  if (typeof event.key === "string") keys[event.key.toLowerCase()] = false;
 });
-
 cv.addEventListener("mousemove", event => {
   mouse.x = event.clientX;
   mouse.y = event.clientY;
   mouse.t = performance.now();
 });
-
 cv.addEventListener("mousedown", event => {
   if (event.button === 0) mouse.down = true;
   mouse.t = performance.now();
 });
-
 addEventListener("mouseup", () => mouse.down = false);
 cv.addEventListener("contextmenu", event => event.preventDefault());
-
 cv.addEventListener("wheel", event => {
   event.preventDefault();
   zoom = Math.min(1.2, Math.max(0.18, zoom * (event.deltaY < 0 ? 1.1 : 0.9)));
@@ -701,7 +858,7 @@ function readInput() {
   if (S.device === "mobile") {
     mobileHud.setCarrying(me ? towIds(me).length : 0);
     hud = mobileHud.read();
-    for (const k of ["toggle", "pickup", "drop", "special1", "jump"]) if (hud[k]) edges[k] = 1;
+    for (const key of EDGES) if (hud[key]) edges[key] = 1;
     mobFire = hud.fire;
     mobSpecial2 = hud.special2;
   }
@@ -711,7 +868,6 @@ function readInput() {
     if (gamepad.special) edges.special1 = 1;
     if (gamepad.jump) edges.jump = 1;
     mobSpecial2 = !!gamepad.special2;
-
     if (gamepad.pickup) {
       if (VIEW?.phase === "vote") vote("stay");
       else edges.pickup = 1;
@@ -728,9 +884,7 @@ function readInput() {
     + (hud?.moveX || 0) + (gamepad?.moveX || 0);
   const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
     + (hud?.moveY || 0) + (gamepad?.moveY || 0);
-
   const movement = screenDirToWorld(sx, sy);
-
   let ax = null, ay = null;
 
   if (me && S.device === "pc" && performance.now() - mouse.t < 3000) {
@@ -739,8 +893,6 @@ function readInput() {
     ax = target.x - actor.x;
     ay = target.y - actor.y;
   }
-
-  // Analógico de tiro: mira na direção do toque (senão, mira automática)
   if (hud?.fire) {
     const aim = screenDirToWorld(hud.aimX, hud.aimY);
     ax = aim.x * 4;
@@ -750,11 +902,9 @@ function readInput() {
   if (edges.pickup && me && VIEW) {
     const actor = actorV(me);
     const barge = VIEW.barges[me.base];
-    const nearB = barge
-      && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
+    const nearB = barge && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
     const nearCarcass = VIEW.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
-
     if (nearB && !nearCarcass && !me.tow?.length) {
       edges.pickup = 0;
       toggleTerminal();
@@ -767,22 +917,17 @@ function readInput() {
     targetX = actor.x + ax;
     targetY = actor.y + ay;
   }
-
   return {
     mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
     fire: !!((mouse.down && S.device === "pc") || mobFire || gamepad?.fire),
-    toggle: !!edges.toggle,
-    pickup: !!edges.pickup,
-    drop: !!edges.drop,
-    special1: !!edges.special1,
-    jump: !!edges.jump,
+    toggle: !!edges.toggle, pickup: !!edges.pickup, drop: !!edges.drop,
+    special1: !!edges.special1, jump: !!edges.jump,
     special2: !!(mobSpecial2 || keys["2"] || gamepad?.special2)
-
   };
 }
 
 const clearEdges = () => {
-  for (const key of Object.keys(edges)) edges[key] = 0;
+  for (const key of EDGES) edges[key] = 0;
 };
 
 // ===================== SIMULAÇÃO DO HOST =====================
@@ -791,43 +936,32 @@ const L = id => G.lvl[id] || 0;
 function stats(player) {
   const mech = MECHS[player.mechType] || MECHS.Watcher;
   return {
-    dmg: mech.damage * (1 + 0.15 * L("dmg")),
-    rof: mech.rate / (1 + 0.12 * L("rof")),
-    hp: mech.hp + 40 * L("hull"),
-    spd: mech.speed * (1 + 0.08 * L("speed")),
-    shots: 1 + L("multi")
+    dmg: mech.damage * (1 + 0.15 * L("dmg")), rof: mech.rate / (1 + 0.12 * L("rof")),
+    hp: mech.hp + 40 * L("hull"), spd: mech.speed * (1 + 0.08 * L("speed")), shots: 1 + L("multi")
   };
 }
 
 function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
   const half = width / 2;
-
   if (x - half < 0.2 || y - half < 0.2 || x + half > MAP.w - 0.2 || y + half > MAP.h - 0.2) return true;
-
   if (!air) {
     for (let gx = Math.floor(x - half); gx <= Math.floor(x + half); gx++) {
       for (let gy = Math.floor(y - half); gy <= Math.floor(y + half); gy++) {
         if (MAP.isSolid(gx, gy)) return true;
-
-        // Rampa de 1 tile: só o piloto passa. Mecha (exceto Juggler) é bloqueado.
         if (width >= MW && !ignoreHeight && MAP.rampWidth?.(gx, gy) === 1) return true;
-
         if (!ignoreHeight && fromHeight != null
           && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) return true;
       }
     }
   }
-
   for (const block of G.blocks) {
     if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
-
   for (const barge of G.barges) {
     const size = barge.size / 2;
     if (x + half > barge.x - size && x - half < barge.x + size
       && y + half > barge.y - size && y - half < barge.y + size) return true;
   }
-
   return false;
 }
 
@@ -854,21 +988,18 @@ function fixPos(object, width) {
 
 function pushOut(object, barge) {
   const half = barge.size / 2 + 0.8;
-  const dx = object.x - barge.x;
-  const dy = object.y - barge.y;
+  const dx = object.x - barge.x, dy = object.y - barge.y;
   if (Math.abs(dx) >= half || Math.abs(dy) >= half) return;
   if (Math.abs(dx) > Math.abs(dy)) object.x = barge.x + Math.sign(dx || 1) * half;
   else object.y = barge.y + Math.sign(dy || 1) * half;
 }
 
-const nearBarge = (actor, extra) =>
-  G.barges.find(barge =>
-    Math.abs(actor.x - barge.x) < barge.size / 2 + extra
-    && Math.abs(actor.y - barge.y) < barge.size / 2 + extra);
+const nearBarge = (actor, extra) => G.barges.find(barge =>
+  Math.abs(actor.x - barge.x) < barge.size / 2 + extra
+  && Math.abs(actor.y - barge.y) < barge.size / 2 + extra);
 
 function nearestEnemy(actor, radius) {
-  let best = null;
-  let bestDistance = radius;
+  let best = null, bestDistance = radius;
   for (const enemy of G.enemies) {
     if (enemy.capturedBy || enemy.hp <= 0) continue;
     const distance = Math.hypot(enemy.x - actor.x, enemy.y - actor.y);
@@ -882,8 +1013,7 @@ function nearestEnemy(actor, radius) {
 
 function towIds(player) {
   if (Array.isArray(player.tow)) return player.tow;
-  if (player.tow == null) return [];
-  return [player.tow];
+  return player.tow == null ? [] : [player.tow];
 }
 
 function dropTow(player) {
@@ -907,16 +1037,16 @@ function damageEnemy(enemy, amount, color = "#fde047", by = null) {
 
 function damageEnemiesInRadius(x, y, radius, amount, by = null) {
   for (const enemy of G.enemies) {
-    if (enemy.capturedBy) continue;
-    if (Math.hypot(enemy.x - x, enemy.y - y) <= radius) damageEnemy(enemy, amount, "#fde047", by);
+    if (!enemy.capturedBy && Math.hypot(enemy.x - x, enemy.y - y) <= radius) {
+      damageEnemy(enemy, amount, "#fde047", by);
+    }
   }
 }
 
 function pushEnemiesFrom(x, y, radius, force, damage = 0, by = null) {
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-    const dx = enemy.x - x;
-    const dy = enemy.y - y;
+    const dx = enemy.x - x, dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
     if (distance > radius) continue;
     if (damage > 0) damageEnemy(enemy, damage, "#fde047", by);
@@ -928,30 +1058,19 @@ function pushEnemiesFrom(x, y, radius, force, damage = 0, by = null) {
 
 function update(dt) {
   G._t = [];
-
   for (const player of G.players) {
     if (player.respawn > 0) continue;
-    if (player.mode === "mecha") {
-      G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
-    } else {
-      G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
-    }
+    if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: 0.8, k: "mecha", p: player });
+    else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
   }
-
-  for (const barge of G.barges) {
-    G._t.push({ x: barge.x, y: barge.y, r: barge.size / 2, k: "barge", ref: barge });
-  }
-
+  for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: barge.size / 2, k: "barge", ref: barge });
   updateBarges(dt);
   for (const player of G.players) updatePlayer(player, dt);
-
   Fish.update(dt, FishWorld);
-
   updateShots(dt);
   updateMines(dt);
   updateLoot(dt);
   updateWaves(dt);
-
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
@@ -959,8 +1078,7 @@ function update(dt) {
 function updatePlayer(player, dt) {
   const input = player.input || {};
   const st = stats(player);
-  const mechType = MECHS[player.mechType] ? player.mechType : "Watcher";
-
+  const mechType = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
   player.maxHp = st.hp;
 
   if (player.wreck > 0 && (player.wreck -= dt) <= 0) {
@@ -968,7 +1086,6 @@ function updatePlayer(player, dt) {
     player.hp = Math.round(player.maxHp * 0.4);
     say(`🔧 Mecha de ${player.name} reiniciado`);
   }
-
   if (player.respawn > 0) {
     if ((player.respawn -= dt) <= 0) respawnPilot(player);
     for (const key of EDGES) input[key] = 0;
@@ -981,8 +1098,7 @@ function updatePlayer(player, dt) {
       Object.assign(player.pilot, { x: player.x, y: player.y + 1.2 });
       fixPos(player.pilot, PW);
       dropTow(player);
-    } else if (player.wreck <= 0
-      && Math.hypot(player.pilot.x - player.x, player.pilot.y - player.y) < 2.2) {
+    } else if (player.wreck <= 0 && Math.hypot(player.pilot.x - player.x, player.pilot.y - player.y) < 2.2) {
       player.mode = "mecha";
     }
   }
@@ -991,30 +1107,20 @@ function updatePlayer(player, dt) {
   const activeActor = inMecha ? player : player.pilot;
   const actorWidth = inMecha ? MW : PW;
   const ignoreHeight = inMecha && mechType === "Juggler";
-
   if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(player, input);
   if (inMecha && input.special2 && player.special2Cd <= 0) useSpecial2(player, input);
   if (inMecha && input.special2 && mechType === "Juggler") jugglerRepel(player, input, dt);
-
   player.specialCd = Math.max(0, player.specialCd - dt);
   player.special2Cd = Math.max(0, player.special2Cd - dt);
 
-  // Pulo para todos os mechas
-  if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) {
-    player.vz = 6 + L("jump") * 0.8;
-  }
-
+  if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) player.vz = 6 + L("jump") * 0.8;
   if (player.dash > 0) {
     player.dash -= dt;
-    const dashSpeed = 12;
-    move(player, Math.cos(player.dashAngle) * dashSpeed * dt,
-      Math.sin(player.dashAngle) * dashSpeed * dt, MW, true);
+    move(player, Math.cos(player.dashAngle) * 12 * dt, Math.sin(player.dashAngle) * 12 * dt, MW, true);
   }
-
   if (player.z > 0 || player.vz) {
     player.vz -= 18 * dt;
     player.z += player.vz * dt;
-
     if (player.z <= 0) {
       if (blocked(player.x, player.y, MW, false, null)) {
         player.z = 0.05;
@@ -1032,15 +1138,14 @@ function updatePlayer(player, dt) {
   }
 
   const isFlying = inMecha && (mechType === "Roamer" || player.z > 0.15);
+  const moving = Math.hypot(input.mx || 0, input.my || 0) > 0.05;
   let speed = (inMecha ? st.spd : 3.2) * (towIds(player).length ? 0.75 : 1);
-
-  if (inMecha && mechType === "Roamer" && Math.hypot(input.mx || 0, input.my || 0) > 0.05) {
+  if (inMecha && mechType === "Roamer" && moving) {
     const desired = Math.atan2(input.my, input.mx);
     const turn = Math.abs(Math.atan2(Math.sin(desired - player.ang), Math.cos(desired - player.ang)));
     speed *= Math.max(0.35, 1 - turn / Math.PI * 0.65);
   }
-
-  if (Math.hypot(input.mx || 0, input.my || 0) > 0.05 && player.dash <= 0) {
+  if (moving && player.dash <= 0) {
     move(activeActor, input.mx * speed * dt, input.my * speed * dt, actorWidth, isFlying, ignoreHeight);
     activeActor.ang = Math.atan2(input.my, input.mx);
     if (inMecha) player.ang = activeActor.ang;
@@ -1051,47 +1156,32 @@ function updatePlayer(player, dt) {
     if (captured) {
       captured.x = player.x + Math.cos(player.aim) * 1.5;
       captured.y = player.y + Math.sin(player.aim) * 1.5;
-    } else {
-      player.captured = null;
-    }
+    } else player.captured = null;
   }
 
   const auto = nearestEnemy(activeActor, 10);
-
   player.aim = input.ax != null && (input.ax || input.ay)
     ? Math.atan2(input.ay, input.ax)
-    : auto
-      ? Math.atan2(auto.y - activeActor.y, auto.x - activeActor.x)
-      : (activeActor.ang || 0);
-
+    : auto ? Math.atan2(auto.y - activeActor.y, auto.x - activeActor.x) : (activeActor.ang || 0);
   if (inMecha && L("regen") && player.hp > 0) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L("regen") * dt);
   }
 
   const carcassCount = towIds(player).length;
   const jugglerRateFactor = mechType === "Juggler" ? Math.max(0, 1 - carcassCount * 0.25) : 1;
-
   player.cd -= dt;
-
   if (input.fire && player.cd <= 0 && jugglerRateFactor > 0) {
     const count = inMecha ? st.shots : 1;
-
     for (let index = 0; index < count; index++) {
       const angle = player.aim + (index - (count - 1) / 2) * 0.12;
       G.shots.push({
-        x: activeActor.x + Math.cos(angle) * 0.8,
-        y: activeActor.y + Math.sin(angle) * 0.8,
-        vx: Math.cos(angle) * 16,
-        vy: Math.sin(angle) * 16,
-        dmg: inMecha ? st.dmg : 6,
-        f: "p",
-        life: 0.9,
-        ignoreTerrain: mechType === "Skipper" && inMecha,
-        by: player.id
+        x: activeActor.x + Math.cos(angle) * 0.8, y: activeActor.y + Math.sin(angle) * 0.8,
+        vx: Math.cos(angle) * 16, vy: Math.sin(angle) * 16,
+        dmg: inMecha ? st.dmg : 6, f: "p", life: 0.9,
+        ignoreTerrain: mechType === "Skipper" && inMecha, by: player.id
       });
     }
-
-    player.cd = inMecha ? st.rof / (jugglerRateFactor || 1) : 0.35;
+    player.cd = inMecha ? st.rof / jugglerRateFactor : 0.35;
   }
 
   if (input.pickup && inMecha) {
@@ -1107,11 +1197,9 @@ function updatePlayer(player, dt) {
       }
     }
   }
-
   if (input.drop) dropTow(player);
 
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
-
   ids.forEach((id, index) => {
     const carcass = G.carcasses.find(item => item.id === id);
     const angle = activeActor.ang || player.aim;
@@ -1122,21 +1210,18 @@ function updatePlayer(player, dt) {
     carcass.x += (targetX - carcass.x) * blend;
     carcass.y += (targetY - carcass.y) * blend;
   });
-
   player.tow = ids;
 
   if (!inMecha) {
     const barge = nearBarge(activeActor, 1.2);
     if (barge) barge.hp = Math.min(barge.maxHp, barge.hp + 12 * dt);
   }
-
   for (const key of EDGES) input[key] = 0;
 }
 
 function useSpecial1(player, input) {
   const type = player.mechType;
   const st = stats(player);
-
   if (type === "Juggler") {
     const target = getTargetPoint(player, input);
     const bx = Math.floor(target.x) + 0.5, by = Math.floor(target.y) + 0.5;
@@ -1144,33 +1229,23 @@ function useSpecial1(player, input) {
     G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20 });
     player.specialCd = 5;
     fx(bx, by, "BLOCO", "#a3e635");
-    return;
-  }
-
-  if (type === "Roamer") {
+  } else if (type === "Roamer") {
     player.dash = 0.45;
     player.dashAngle = player.aim;
     player.specialCd = 5;
     pushEnemiesFrom(player.x + Math.cos(player.aim) * 2, player.y + Math.sin(player.aim) * 2,
       3.5, 2.2, st.dmg * 1.5, player.id);
     fx(player.x, player.y, "RASANTE", "#38bdf8");
-    return;
-  }
-
-  if (type === "Skipper") {
+  } else if (type === "Skipper") {
     if (player.z <= 0) {
       player.vz = 8;
       player.skipperLanding = true;
       player.specialCd = 4;
     }
-    return;
-  }
-
-  if (type === "Watcher") {
+  } else if (type === "Watcher") {
     const direction = player.aim;
     G.shots.push({
-      x: player.x, y: player.y,
-      vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
+      x: player.x, y: player.y, vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
       f: "bomb", dmg: st.dmg * 1.2, life: 1.2, by: player.id
     });
     player.specialCd = 7;
@@ -1180,14 +1255,10 @@ function useSpecial1(player, input) {
 function useSpecial2(player, input) {
   const type = player.mechType;
   const st = stats(player);
-
   if (type === "Juggler") {
     player.special2Cd = 0.25;
     jugglerAttract(player, input);
-    return;
-  }
-
-  if (type === "Roamer") {
+  } else if (type === "Roamer") {
     if (player.captured) {
       const enemy = G.enemies.find(item => item.id === player.captured);
       if (enemy) {
@@ -1202,7 +1273,6 @@ function useSpecial2(player, input) {
       player.special2Cd = 4;
       return;
     }
-
     const enemy = nearestEnemy(player, 2.2);
     if (enemy) {
       player.captured = enemy.id;
@@ -1212,23 +1282,14 @@ function useSpecial2(player, input) {
       player.special2Cd = 1;
       fx(enemy.x, enemy.y, "CAPTURADO", "#7dd3fc");
     }
-    return;
-  }
-
-  if (type === "Skipper") {
+  } else if (type === "Skipper") {
     G.shots.push({
-      x: player.x + Math.cos(player.aim) * 0.8,
-      y: player.y + Math.sin(player.aim) * 0.8,
-      vx: Math.cos(player.aim) * 24,
-      vy: Math.sin(player.aim) * 24,
-      f: "p", dmg: st.dmg * 5, life: 1.2,
-      ignoreTerrain: true, pierce: 3, by: player.id
+      x: player.x + Math.cos(player.aim) * 0.8, y: player.y + Math.sin(player.aim) * 0.8,
+      vx: Math.cos(player.aim) * 24, vy: Math.sin(player.aim) * 24,
+      f: "p", dmg: st.dmg * 5, life: 1.2, ignoreTerrain: true, pierce: 3, by: player.id
     });
     player.special2Cd = 8;
-    return;
-  }
-
-  if (type === "Watcher") {
+  } else if (type === "Watcher") {
     damageEnemiesInRadius(player.x, player.y, 3.2, st.dmg * 1.5, player.id);
     player.hp = Math.min(player.maxHp, player.hp + 55);
     player.special2Cd = 10;
@@ -1245,8 +1306,7 @@ function jugglerAttract(player, input) {
   const target = getTargetPoint(player, input);
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-    const dx = target.x - enemy.x;
-    const dy = target.y - enemy.y;
+    const dx = target.x - enemy.x, dy = target.y - enemy.y;
     const distance = Math.hypot(dx, dy) || 1;
     if (distance < 9) {
       enemy.x += dx / distance * 0.35;
@@ -1259,8 +1319,7 @@ function jugglerRepel(player, input, dt) {
   const target = getTargetPoint(player, input);
   for (const enemy of G.enemies) {
     if (enemy.capturedBy) continue;
-    const dx = enemy.x - target.x;
-    const dy = enemy.y - target.y;
+    const dx = enemy.x - target.x, dy = enemy.y - target.y;
     const distance = Math.hypot(dx, dy) || 1;
     if (distance < 9) {
       enemy.x += dx / distance * 5 * dt;
@@ -1279,17 +1338,13 @@ function respawnPilot(player) {
 
 function hurt(target, amount) {
   if (target.k !== "barge" && S.dev.god) return;
-
   fx(target.x, target.y, Math.round(amount), "#fca5a5");
-
   if (target.k === "barge") {
     target.ref.hp -= amount;
     if (target.ref.hp <= 0) gameOver();
     return;
   }
-
   const player = target.p;
-
   if (target.k === "mecha") {
     if (player.mode !== "mecha") return;
     player.hp -= amount;
@@ -1317,20 +1372,17 @@ function updateBarges(dt) {
     const players = G.players.filter(player => player.base === index);
     barge.size = Math.min(5, 2 + Math.floor(players.length / 2));
     barge.maxHp = 500 + 100 * L("barge");
-
     if (L("turret") && (barge.cd -= dt) <= 0) {
       const enemy = nearestEnemy(barge, 8);
       if (enemy) {
         const angle = Math.atan2(enemy.y - barge.y, enemy.x - barge.x);
         G.shots.push({
-          x: barge.x, y: barge.y,
-          vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
+          x: barge.x, y: barge.y, vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
           dmg: 8 * L("turret"), f: "p", life: 0.8
         });
         barge.cd = 0.7;
       }
     }
-
     for (const player of G.players) {
       pushOut(player, barge);
       pushOut(player.pilot, barge);
@@ -1350,42 +1402,35 @@ const FishWorld = {
   onDeath(e) {
     G.carcasses.push({
       id: G.nid++, x: e.x, y: e.y, by: null,
-      type: e.type, elite: e.elite, food: 4,
-      mat: Math.round(5 + e.drop * 2)
+      type: e.type, elite: e.elite, food: 4, mat: Math.round(5 + e.drop * 2)
     });
-
     if (Math.random() < (e.elite ? 0.25 : 0.07)) {
       G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y });
     }
-
     for (const p of G.players) if (p.captured === e.id) p.captured = null;
   }
 };
 
 const FISH_POOL = [
-  { type: "pink",   w: 4, from: 1 },
-  { type: "blue",   w: 3, from: 2 },
-  { type: "orange", w: 3, from: 2 },
-  { type: "green",  w: 2, from: 3 },
-  { type: "red",    w: 1, from: 4 }
+  { type: "pink", w: 4, from: 1 }, { type: "blue", w: 3, from: 2 },
+  { type: "orange", w: 3, from: 2 }, { type: "green", w: 2, from: 3 },
+  { type: "red", w: 1, from: 4 }
 ];
 
 function pickFish() {
   const pool = FISH_POOL.filter(f => G.wave >= f.from);
-  let roll = Math.random() * pool.reduce((s, f) => s + f.w, 0);
+  let roll = Math.random() * pool.reduce((sum, f) => sum + f.w, 0);
   return (pool.find(f => (roll -= f.w) < 0) || pool[0]).type;
 }
 
 function spawnEnemy(type = pickFish(), at = null) {
   if (!Fish.TYPES[type]) return;
-
   const barge = G.barges[Math.random() * G.barges.length | 0];
   const elite = Math.random() < Math.min(0.4, 0.03 + G.wave * 0.02);
   const maxMul = Math.min(10, 1 + Math.floor(G.wave / 2));
 
   for (let attempt = 0; attempt < 20; attempt++) {
     let x, y;
-
     if (at) {
       x = at.x;
       y = at.y;
@@ -1396,7 +1441,6 @@ function spawnEnemy(type = pickFish(), at = null) {
       y = Math.max(1.5, Math.min(MAP.h - 1.5, barge.y + Math.sin(angle) * distance));
       if (blocked(x, y, 1, false, MAP.gz(barge.x, barge.y))) continue;
     }
-
     if (type === "pink") {
       const n = 3 + Math.min(5, G.wave >> 1);
       Fish.spawnPinkGroup(x, y, n, elite, maxMul);
@@ -1414,14 +1458,11 @@ function updateShots(dt) {
   G.shots = G.shots.filter(shot => {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
-
     if ((shot.life -= dt) <= 0) return false;
-
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(shot);
       return false;
     }
-
     if (shot.f === "bomb") {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3);
@@ -1431,19 +1472,14 @@ function updateShots(dt) {
       }
       return true;
     }
-
     if (shot.f === "p") {
-      const block = G.blocks.find(item =>
-        item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8);
+      const block = G.blocks.find(item => item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8);
       if (block) {
         block.hp -= 1;
         return false;
       }
-
-      const enemy = G.enemies.find(item =>
-        !item.capturedBy && item.hp > 0
+      const enemy = G.enemies.find(item => !item.capturedBy && item.hp > 0
         && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
-
       if (enemy) {
         damageEnemy(enemy, shot.dmg, "#fde047", shot.by);
         if (shot.pierce > 0) {
@@ -1454,31 +1490,23 @@ function updateShots(dt) {
       }
     } else if (shot.f === "e") {
       const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
-
       if (target) {
         if (shot.aoe) {
           for (const t of G._t) {
             if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(t, shot.dmg);
           }
           fx(shot.x, shot.y, "BOOM", "#ff8a2a");
-        } else {
-          hurt(target, shot.dmg);
-        }
+        } else hurt(target, shot.dmg);
         return false;
       }
     }
-
     return true;
   });
 }
 
 function splitBomb(bomb) {
-  const offsets = [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]];
-  for (const [dx, dy] of offsets) {
-    G.mines.push({
-      x: bomb.x + dx, y: bomb.y + dy,
-      dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by
-    });
+  for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
+    G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
   }
   fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
@@ -1488,12 +1516,10 @@ function updateMines(dt) {
     const mine = G.mines[index];
     mine.life -= dt;
     mine.armed -= dt;
-
     if (mine.life <= 0) {
       G.mines.splice(index, 1);
       continue;
     }
-
     if (mine.armed <= 0) {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius);
@@ -1509,10 +1535,9 @@ function updateMines(dt) {
 function updateLoot(dt) {
   G.pickups = G.pickups.filter(pickup => {
     const collected = G.players.some(player => {
-      const actor = player.mode === "mecha" ? player : player.pilot;
+      const actor = actorV(player);
       return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
-
     if (collected) {
       G.loot.diag++;
       onBlueprint();
@@ -1521,24 +1546,18 @@ function updateLoot(dt) {
   });
 
   const magnetRadius = L("magnet") ? 3 + L("magnet") * 1.5 : 0;
-
   G.carcasses = G.carcasses.filter(carcass => {
-    if (carcass.food <= 0) return false; // comida do peixe verde
-
+    if (carcass.food <= 0) return false;
     for (const barge of G.barges) {
       const distance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       const edge = barge.size / 2;
-
       if (distance < edge + (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
         G.loot.mat += value;
-        for (const player of G.players) {
-          player.tow = towIds(player).filter(id => id !== carcass.id);
-        }
+        for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
         say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
         return false;
       }
-
       if (!carcass.by && magnetRadius && distance < edge + magnetRadius) {
         carcass.x += (barge.x - carcass.x) / distance * 3 * dt;
         carcass.y += (barge.y - carcass.y) / distance * 3 * dt;
@@ -1550,16 +1569,13 @@ function updateLoot(dt) {
 
 function onBlueprint() {
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
-
   if (!pool.length) {
     G.loot.mat += 25;
     say("📘 Diagrama convertido em 25 Mat");
     return;
   }
-
   let roll = Math.random() * pool.reduce((sum, upgrade) => sum + upgrade.w, 0);
   const upgrade = pool.find(item => (roll -= item.w) < 0) || pool[0];
-
   if (upgrade.parts) {
     G.parts[upgrade.id] = (G.parts[upgrade.id] || 0) + 1;
     if (G.parts[upgrade.id] >= upgrade.parts) {
@@ -1578,13 +1594,10 @@ function buy(id) {
   const upgrade = UPG.find(item => item.id === id);
   const level = G.lvl[id] || 0;
   if (!upgrade || !level || level >= upgrade.max || G.loot.mat < upgrade.cost * level) return;
-
   G.loot.mat -= upgrade.cost * level;
   G.lvl[id] = level + 1;
-
   if (id === "hull") G.players.forEach(player => player.hp += 40);
   if (id === "barge") G.barges.forEach(barge => barge.hp += 100);
-
   say(`⬆️ ${upgrade.name} Nv.${level + 1}`, "#7dd3fc");
 }
 
@@ -1606,7 +1619,6 @@ function updateWaves(dt) {
       G.toSpawn--;
       G.spawnT = Math.max(0.25, 1.1 - G.wave * 0.05);
     }
-
     if (G.toSpawn === 0 && !G.enemies.length) {
       if (G.wave % 3 === 0) {
         G.phase = "vote";
@@ -1619,34 +1631,24 @@ function updateWaves(dt) {
         say(`✅ Onda ${G.wave} limpa`, "#6ee7b7");
       }
     }
-  } else if (G.phase === "vote" && (G.timer -= dt) <= 0) {
-    endVote();
-  }
+  } else if (G.phase === "vote" && (G.timer -= dt) <= 0) endVote();
 }
 
 function handleVote(id, choice) {
   if (!G || G.phase !== "vote") return;
-
   if (choice === "leave") {
     if (id === S.myId) return hostEnd();
-
     const player = G.players.find(item => item.id === id);
     if (!player) return;
-
     const count = G.players.length;
     const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
-
     G.loot.mat -= share.mat;
     G.loot.diag -= share.diag;
     dropTow(player);
     G.players = G.players.filter(item => item !== player);
-
     Net.sendTo(id, { t: "extracted", ...share });
     say(`🚀 ${player.name} extraiu com ${share.mat} Mat`, "#fbbf24");
-  } else {
-    G.votes[id] = "stay";
-  }
-
+  } else G.votes[id] = "stay";
   if (G.players.every(player => G.votes[player.id])) endVote();
 }
 
@@ -1658,7 +1660,6 @@ function endVote() {
 
 function hostEnd() {
   if (!G || G.ending) return;
-
   G.ending = true;
   say("⚠️ O host está encerrando a partida. Fim em 5s, o loot será dividido.", "#fbbf24");
   Net.broadcast({ t: "hostEnding" });
@@ -1666,11 +1667,9 @@ function hostEnd() {
   setTimeout(() => {
     const count = G.players.length || 1;
     const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
-
     G.players.forEach(player => {
       if (player.id !== S.myId) Net.sendTo(player.id, { t: "extracted", ...share });
     });
-
     G.over = true;
     extracted(share);
   }, S.online ? 5000 : 0);
@@ -1689,14 +1688,9 @@ function buildDev() {
   const panel = $("devp");
   panel.classList.remove("hide");
   panel.innerHTML = "<b style='color:#fbbf24'>🛠️ DEV</b>";
-
   [
-    ["freeze", "Pausar mobs", 1],
-    ["god", "Invencível", 1],
-    ["oneshot", "One-shot kill", 1],
-    ["nums", "Números de dano"],
-    ["hitbox", "Mostrar hitboxes"],
-    ["fps", "FPS / entidades"]
+    ["freeze", "Pausar mobs", 1], ["god", "Invencível", 1], ["oneshot", "One-shot kill", 1],
+    ["nums", "Números de dano"], ["hitbox", "Mostrar hitboxes"], ["fps", "FPS / entidades"]
   ].forEach(([key, label, net]) => {
     const item = document.createElement("label");
     item.innerHTML = `<input type="checkbox"> ${label}`;
@@ -1706,23 +1700,13 @@ function buildDev() {
     };
     panel.appendChild(item);
   });
-
   [
-    ["spawn5", "Spawnar 5 mobs"],
-    ["fish_pink", "🐟 Rosa (mouse)"],
-    ["fish_red", "🐟 Vermelho (mouse)"],
-    ["fish_blue", "🐟 Azul (mouse)"],
-    ["fish_green", "🐟 Verde (mouse)"],
-    ["fish_orange", "🐟 Laranja (mouse)"],
-    ["heal", "Curar barcaça"],
-    ["healme", "Curar meu mecha"],
-    ["mat", "+100 Mat"],
-    ["diag", "+1 Diagrama"],
-    ["kill", "Matar todos"],
-    ["skip", "Pular onda"],
-    ["vote", "Forçar votação"],
-    ["unlock", "Liberar todos upgrades"],
-    ["tp", "Teleporte p/ mouse"]
+    ["spawn5", "Spawnar 5 mobs"], ["fish_pink", "🐟 Rosa (mouse)"],
+    ["fish_red", "🐟 Vermelho (mouse)"], ["fish_blue", "🐟 Azul (mouse)"],
+    ["fish_green", "🐟 Verde (mouse)"], ["fish_orange", "🐟 Laranja (mouse)"],
+    ["heal", "Curar barcaça"], ["healme", "Curar meu mecha"], ["mat", "+100 Mat"],
+    ["diag", "+1 Diagrama"], ["kill", "Matar todos"], ["skip", "Pular onda"],
+    ["vote", "Forçar votação"], ["unlock", "Liberar todos upgrades"], ["tp", "Teleporte p/ mouse"]
   ].forEach(([action, label]) => {
     const button = document.createElement("button");
     button.textContent = label;
@@ -1737,7 +1721,6 @@ function buildDev() {
 function devAction(data) {
   if (!G) return;
   if (data.a.startsWith("fish_")) return spawnEnemy(data.a.slice(5), { x: data.x, y: data.y });
-
   const player = G.players.find(item => item.id === data.id);
   const actions = {
     spawn5: () => { for (let i = 0; i < 5; i++) spawnEnemy(); },
@@ -1762,13 +1745,12 @@ function devAction(data) {
     unlock: () => UPG.forEach(upgrade => G.lvl[upgrade.id] = Math.max(1, G.lvl[upgrade.id] || 0)),
     tp: () => {
       if (player) {
-        const actor = player.mode === "mecha" ? player : player.pilot;
+        const actor = actorV(player);
         actor.x = data.x;
         actor.y = data.y;
       }
     }
   };
-
   actions[data.a]?.();
 }
 
@@ -1777,50 +1759,28 @@ const r2 = number => Math.round(number * 100) / 100;
 
 function pack() {
   return {
-    t: "state",
-    wave: G.wave,
-    phase: G.phase,
-    timer: G.timer,
-    left: G.toSpawn + G.enemies.length,
-    loot: G.loot,
-    lvl: G.lvl,
-    parts: G.parts,
-    votes: G.votes,
-
+    t: "state", wave: G.wave, phase: G.phase, timer: G.timer,
+    left: G.toSpawn + G.enemies.length, loot: G.loot, lvl: G.lvl, parts: G.parts, votes: G.votes,
     players: G.players.map(player => ({
       id: player.id, name: player.name, color: player.color, base: player.base,
       mechType: player.mechType, mode: player.mode,
       x: r2(player.x), y: r2(player.y), z: r2(player.z), aim: r2(player.aim),
-      hp: Math.round(player.hp), maxHp: player.maxHp,
-      wreck: player.wreck, respawn: player.respawn,
-      specialCd: player.specialCd, special2Cd: player.special2Cd,
-      captured: player.captured,
+      hp: Math.round(player.hp), maxHp: player.maxHp, wreck: player.wreck, respawn: player.respawn,
+      specialCd: player.specialCd, special2Cd: player.special2Cd, captured: player.captured,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
       tow: towIds(player)
     })),
-
     enemies: G.enemies.map(enemy => ({
       id: enemy.id, type: enemy.type, elite: enemy.elite, face: enemy.face,
-      x: r2(enemy.x), y: r2(enemy.y), w: enemy.w,
-      hp: Math.round(enemy.hp), maxHp: Math.round(enemy.maxHp),
-      capturedBy: enemy.capturedBy
+      x: r2(enemy.x), y: r2(enemy.y), w: enemy.w, hp: Math.round(enemy.hp),
+      maxHp: Math.round(enemy.maxHp), capturedBy: enemy.capturedBy
     })),
-
     shots: G.shots.map(shot => ({ x: r2(shot.x), y: r2(shot.y), f: shot.f, aoe: shot.aoe ? 1 : 0 })),
-
-    carcasses: G.carcasses.map(carcass => ({
-      id: carcass.id, type: carcass.type, elite: carcass.elite,
-      x: r2(carcass.x), y: r2(carcass.y)
-    })),
-
-    pickups: G.pickups.map(pickup => ({ x: pickup.x, y: pickup.y })),
-    blocks: G.blocks.map(block => ({ x: block.x, y: block.y, hp: block.hp })),
-    mines: G.mines.map(mine => ({ x: mine.x, y: mine.y, life: mine.life })),
-
-    barges: G.barges.map(barge => ({
-      x: barge.x, y: barge.y, hp: Math.round(barge.hp), maxHp: barge.maxHp, size: barge.size
-    })),
-
+    carcasses: G.carcasses.map(c => ({ id: c.id, type: c.type, elite: c.elite, x: r2(c.x), y: r2(c.y) })),
+    pickups: G.pickups.map(p => ({ x: p.x, y: p.y })),
+    blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
+    mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
+    barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),
     fx: G.fx
   };
 }
@@ -1846,8 +1806,7 @@ function diamond(x, y, width, height, fill, stroke) {
 function ell(x, y, radius, fill, z = 0) {
   const point = ws(x, y, z);
   ctx.beginPath();
-  ctx.ellipse(point.x, point.y,
-    radius * ISO.W / 2 * zoom * 1.41, radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
+  ctx.ellipse(point.x, point.y, radius * ISO.W / 2 * zoom * 1.41, radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
   ctx.fillStyle = fill;
   ctx.fill();
 }
@@ -1861,70 +1820,54 @@ function bar(x, y, fraction, color) {
 
 const offscreen = point =>
   point.x < -300 || point.x > cv.width + 300 || point.y < -400 || point.y > cv.height + 400;
-
 const TILE_VARIANTS = new Map();
 const TILE_VARIANTS_MAX = 64;
 
 function getTileVariant(path, layer, image) {
-  const scale = zoom.toFixed(3);
-  const key = `${path}|${layer}|${scale}`;
-
+  const key = `${path}|${layer}|${zoom.toFixed(3)}`;
   if (TILE_VARIANTS.has(key)) {
     const cached = TILE_VARIANTS.get(key);
     TILE_VARIANTS.delete(key);
     TILE_VARIANTS.set(key, cached);
     return cached;
   }
-
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.ceil(256 * zoom));
   canvas.height = Math.max(1, Math.ceil(352 * zoom));
-
   const tileContext = canvas.getContext("2d");
   if (!tileContext) return image;
-
   const hue = -Math.min(48, Math.max(0, layer) * 12);
   tileContext.filter = hue ? `hue-rotate(${hue}deg) saturate(1.15)` : "none";
   tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
   tileContext.filter = "none";
-
   TILE_VARIANTS.set(key, canvas);
-
-  if (TILE_VARIANTS.size > TILE_VARIANTS_MAX) {
-    TILE_VARIANTS.delete(TILE_VARIANTS.keys().next().value);
-  }
-
+  if (TILE_VARIANTS.size > TILE_VARIANTS_MAX) TILE_VARIANTS.delete(TILE_VARIANTS.keys().next().value);
   return canvas;
 }
 
 function drawTile(tile, gx, gy, z, alpha) {
   const point = w2s(gx + 0.5, gy + 0.5, z);
   if (offscreen(point)) return;
-
   const path = `sprites/tiles/${tile.base}_${tile.dir}.png`;
   const image = img(path);
   const height = ISO.H * zoom;
   const layer = Math.max(0, Number(z) || 0);
   const previousAlpha = ctx.globalAlpha;
-
   ctx.globalAlpha = alpha;
-
   if (image) {
     const variant = getTileVariant(path, layer, image);
-    const width = 256 * zoom;
-    const spriteHeight = 352 * zoom;
+    const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
       point.y + height / 2 + ISO.OFF * zoom - spriteHeight, width, spriteHeight);
   } else {
     diamond(point.x, point.y, ISO.W * zoom, height, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
-
   ctx.globalAlpha = previousAlpha;
 }
 
 function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
-  const lift = 2.5 * 114 * zoom; // ~2,5 camadas acima (altura da torre)
+  const lift = 2.5 * 114 * zoom;
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
@@ -1932,33 +1875,24 @@ function drawBarge(barge) {
   bar(point.x, point.y - lift + 8, barge.hp / barge.maxHp, "#38bdf8");
 }
 
-
 function drawMech(player) {
   const point = ws(player.x, player.y, player.z);
   const size = 256 * zoom;
   const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
   const mech = MECHS[type];
-
   const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
-  const sx = cx - cy;
-  const sy = (cx + cy) / 2;
-  const flip = sx < 0;
-
-  let path = sy >= 0 ? mech.front : mech.back;
+  const flip = cx - cy < 0;
+  let path = cx + cy >= 0 ? mech.front : mech.back;
   let image = img(path);
 
   if (!image && path !== mech.front) {
     path = mech.front;
     image = img(path);
   }
-
-  if (image) {
-    image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
-  }
+  if (image) image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
 
   ell(player.x, player.y, 0.85, player.color + "44");
   ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
-
   if (image) {
     ctx.save();
     ctx.translate(point.x, point.y - size * 0.25);
@@ -1968,9 +1902,7 @@ function drawMech(player) {
   } else {
     diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
   }
-
   ctx.globalAlpha = 1;
-
   const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
   ctx.strokeStyle = player.color;
   ctx.lineWidth = 2;
@@ -1979,14 +1911,12 @@ function drawMech(player) {
   ctx.lineTo(target.x, target.y);
   ctx.stroke();
   ctx.lineWidth = 1;
-
   ctx.fillStyle = player.color;
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
   ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
-
 
 function drawPilot(player) {
   if (player.respawn > 0) return;
@@ -2002,7 +1932,6 @@ function drawPilot(player) {
 function drawCarcass(carcass) {
   const image = carcass.type && img(`${FISH}${carcass.type}_skeleton${carcass.elite ? "_outline" : ""}.png`);
   if (!image) return ell(carcass.x, carcass.y, 0.4, "#94a3b8");
-
   const point = ws(carcass.x, carcass.y);
   const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
   ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
@@ -2012,7 +1941,6 @@ function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
   const image = img(`${FISH}${enemy.type}${enemy.elite ? "_outline" : ""}.png`);
   let top = point.y - 30;
-
   if (image) {
     const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
     ctx.save();
@@ -2021,12 +1949,9 @@ function drawEnemy(enemy) {
     ctx.drawImage(image, -w / 2, -h / 2, w, h);
     ctx.restore();
     top = point.y - h - 6;
-  } else {
-    ell(enemy.x, enemy.y, enemy.w / 2, "#ef4444");
-  }
+  } else ell(enemy.x, enemy.y, enemy.w / 2, "#ef4444");
 
   if (enemy.hp < enemy.maxHp) bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
-
   if (enemy.capturedBy) {
     ctx.fillStyle = "#7dd3fc";
     ctx.font = "bold 12px sans-serif";
@@ -2038,32 +1963,25 @@ function drawEnemy(enemy) {
 function render() {
   ctx.fillStyle = "#0a0f1a";
   ctx.fillRect(0, 0, cv.width, cv.height);
-
   if (!MAP || !VIEW) return;
-
   const me = myP();
   const actor = me && actorV(me);
-
   if (actor) {
     cam.x += (actor.x - cam.x) * 0.12;
     cam.y += (actor.y - cam.y) * 0.12;
   }
 
-  const kx = ISO.W / 2 * zoom;
-  const ky = ISO.H / 2 * zoom;
-  const cameraSum = cam.x + cam.y;
-  const cameraDiff = cam.x - cam.y;
+  const kx = ISO.W / 2 * zoom, ky = ISO.H / 2 * zoom;
+  const cameraSum = cam.x + cam.y, cameraDiff = cam.x - cam.y;
   const sumMin = Math.floor(cameraSum - cv.height / 2 / ky) - 3;
   const sumMax = Math.ceil(cameraSum + cv.height / 2 / ky) + 12;
   const diffMin = Math.floor(cameraDiff - cv.width / 2 / kx) - 3;
   const diffMax = Math.ceil(cameraDiff + cv.width / 2 / kx) + 3;
 
   const visible = (x, y) => {
-    const sum = x + y;
-    const diff = x - y;
+    const sum = x + y, diff = x - y;
     return sum >= sumMin && sum <= sumMax && diff >= diffMin && diff <= diffMax;
   };
-
   for (let sum = Math.max(0, sumMin); sum <= Math.min(MAP.w + MAP.h - 2, sumMax); sum++) {
     const xMin = Math.max(0, sum - MAP.h + 1, Math.ceil((sum + diffMin) / 2));
     const xMax = Math.min(MAP.w - 1, sum, Math.floor((sum + diffMax) / 2));
@@ -2074,28 +1992,23 @@ function render() {
   }
 
   const list = [];
-  const actorSum = actor ? actor.x + actor.y : 0;
-  const actorDiff = actor ? actor.x - actor.y : 0;
-
+  const actorSum = actor ? actor.x + actor.y : 0, actorDiff = actor ? actor.x - actor.y : 0;
   for (const tile of MAP.upper) {
     if (!visible(tile.x, tile.y)) continue;
     const fade = actor && tile.d > actorSum + 0.5 && tile.d - actorSum < 4
       && Math.abs((tile.x - tile.y) - actorDiff) < 2.5;
     list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.35 : 1)]);
   }
-
-  VIEW.barges.forEach(barge => list.push([dk(barge.x, barge.y), () => drawBarge(barge)]));
+  VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => ell(b.x, b.y, 0.55, "#84cc16")]));
   VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
   VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
-
   VIEW.players.forEach(player => {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
-
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const point = ws(shot.x, shot.y, 0.35);
     ctx.beginPath();
@@ -2103,7 +2016,6 @@ function render() {
     ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : shot.f === "bomb" ? "#fb923c" : "#fde047";
     ctx.fill();
   }]));
-
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
 
   if (S.dev.hitbox) {
@@ -2113,13 +2025,11 @@ function render() {
       const point = ws(active.x, active.y);
       diamond(point.x, point.y, ISO.W * zoom * width, ISO.H * zoom * width, null, "#0f0");
     });
-
     VIEW.enemies.forEach(enemy => {
       const point = ws(enemy.x, enemy.y);
       diamond(point.x, point.y, ISO.W * zoom * enemy.w, ISO.H * zoom * enemy.w, null, "#f00");
     });
   }
-
   if (S.dev.nums) {
     VIEW.fx.forEach(effect => {
       const point = ws(effect.x, effect.y, 1 + (0.8 - effect.t));
@@ -2129,24 +2039,23 @@ function render() {
       ctx.fillText(effect.txt, point.x, point.y);
     });
   }
-
   if (S.dev.fps) {
     ctx.fillStyle = "#0f0";
     ctx.font = "12px monospace";
     ctx.textAlign = "left";
     ctx.fillText(
       `FPS ${fps | 0} | inimigos ${VIEW.enemies.length} | tiros ${VIEW.shots.length} | mapa ${MAP.w}x${MAP.h} | ${MAP.biomeName}`,
-      10, cv.height - 10);
+      10, cv.height - 10
+    );
   }
 }
 
-// ===================== HUD =====================
+// ===================== HUD E TERMINAL =====================
 let hudT = 0;
 
 function updateHUD(dt) {
   if ((hudT -= dt) > 0) return;
   hudT = 0.15;
-
   const view = VIEW;
   if (!view) return;
 
@@ -2155,53 +2064,42 @@ function updateHUD(dt) {
     combat: `inimigos: ${view.left}`,
     vote: `votação ${Math.ceil(view.timer)}s`
   }[view.phase];
-
   $("h-wave").textContent = `Onda ${view.wave} • ${phaseText}`;
   $("h-loot").textContent = `📦 ${view.loot.mat} Mat • 📘 ${view.loot.diag} Diag`;
 
   const me = myP();
-
   if (me) {
     const barge = view.barges[me.base];
     const mechName = me.mechType || "Watcher";
-
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
       : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
 
     const active = actorV(me);
     let promptText = "";
-
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
       promptText = `${K().toggle} Entrar no mecha`;
     } else if (towIds(me).length) {
       promptText = `${K().drop} Soltar carcaça(s)`;
-    } else if (me.mode === "mecha" && view.carcasses.some(item =>
-      Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
+    } else if (me.mode === "mecha" && view.carcasses.some(item => Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = `${K().pickup} Rebocar carcaça`;
     } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
       promptText = `${K().interact} Terminal da barcaça`;
     }
-
     $("prompt").textContent = promptText.trim();
     $("prompt").classList.toggle("hide", !promptText);
   }
 
   const showVote = view.phase === "vote" && !view.votes[S.myId] && !ended;
   $("vote").classList.toggle("hide", !showVote);
-
   if (showVote) {
     $("vote-info").textContent =
       `Ondas sobrevividas: ${view.wave}. Quem extrair leva sua parte do loot. Tempo: ${Math.ceil(view.timer)}s`
       + (S.isHost ? " — Você é o host: se extrair, a partida acaba para todos." : "");
   }
-
   if (!$("term").classList.contains("hide")) renderTerminal();
 }
-
-// Substitua a função renderTerminal() antiga por TODO este bloco.
-// Mantenha a função updateHUD() e o restante do arquivo como estão.
 
 const TERMINAL_CARD_REFS = new Map();
 
@@ -2220,108 +2118,34 @@ function setupTerminalShop() {
       padding-right: max(12px, env(safe-area-inset-right, 0px));
       padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
     }
-
     #term > .box {
-      width: min(100%, 760px);
-      min-width: 0;
-      min-height: 0;
-      max-width: 100%;
-      max-height: min(100%, 740px);
-      padding: 16px;
-      gap: 12px;
-      overflow: hidden;
+      width: min(100%, 760px); min-width: 0; min-height: 0; max-width: 100%;
+      max-height: min(100%, 740px); padding: 16px; gap: 12px; overflow: hidden;
     }
-
-    #term h2 {
-      margin: 0;
-      font-size: 20px;
-      line-height: 1.2;
-    }
-
-    #term-info {
-      margin: 0;
-      color: #bae6fd;
-      font-variant-numeric: tabular-nums;
-    }
-
+    #term h2 { margin: 0; font-size: 20px; line-height: 1.2; }
+    #term-info { margin: 0; color: #bae6fd; font-variant-numeric: tabular-nums; }
     #term-list {
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-      align-content: start;
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior-y: contain;
-      touch-action: pan-y;
+      align-content: start; min-height: 0; overflow-y: auto;
+      overscroll-behavior-y: contain; touch-action: pan-y;
     }
-
     #term .terminal-upgrade {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 0;
-      padding: 10px;
-      border: 1px solid #334155;
-      border-radius: 8px;
-      overflow-wrap: anywhere;
+      display: flex; flex-direction: column; gap: 6px; min-width: 0;
+      padding: 10px; border: 1px solid #334155; border-radius: 8px; overflow-wrap: anywhere;
     }
-
-    #term .terminal-upgrade[data-state="ready"] {
-      border-color: #38bdf8;
+    #term .terminal-upgrade[data-state="ready"] { border-color: #38bdf8; }
+    #term .terminal-upgrade__title { margin: 0; font-size: 14px; }
+    #term .terminal-upgrade__desc { margin: 0; color: #cbd5e1; }
+    #term .terminal-upgrade__status { margin: auto 0 0; color: #cbd5e1; font-size: 12px; }
+    #term > .box > .row { flex: 0 0 auto; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid #334155; }
+    #term button { min-height: 44px; white-space: normal; cursor: pointer; }
+    #term button:focus-visible, #term-list:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
+    #term button:disabled { cursor: default; }
+    #term button[data-buy]:not(:disabled), #term #b-repair:not(:disabled) {
+      background: #075985; border-color: #38bdf8; color: #fff;
     }
-
-    #term .terminal-upgrade__title {
-      margin: 0;
-      font-size: 14px;
-    }
-
-    #term .terminal-upgrade__desc {
-      margin: 0;
-      color: #cbd5e1;
-    }
-
-    #term .terminal-upgrade__status {
-      margin: auto 0 0;
-      color: #cbd5e1;
-      font-size: 12px;
-    }
-
-    #term > .box > .row {
-      flex: 0 0 auto;
-      flex-wrap: wrap;
-      padding-top: 8px;
-      border-top: 1px solid #334155;
-    }
-
-    #term button {
-      min-height: 44px;
-      white-space: normal;
-      cursor: pointer;
-    }
-
-    #term button:focus-visible,
-    #term-list:focus-visible {
-      outline: 2px solid #7dd3fc;
-      outline-offset: -2px;
-    }
-
-    #term button:disabled {
-      cursor: default;
-    }
-
-    #term button[data-buy]:not(:disabled),
-    #term #b-repair:not(:disabled) {
-      background: #075985;
-      border-color: #38bdf8;
-      color: #fff;
-    }
-
-    #term #b-repair {
-      flex: 2 1 140px;
-    }
-
-    #term #b-term-close {
-      flex: 1 1 80px;
-    }
-
+    #term #b-repair { flex: 2 1 140px; }
+    #term #b-term-close { flex: 1 1 80px; }
     @media (max-width: 640px) {
       #term {
         align-items: flex-end;
@@ -2331,59 +2155,37 @@ function setupTerminalShop() {
         padding-right: max(8px, env(safe-area-inset-right, 0px));
         padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
       }
-
-      #term > .box {
-        max-height: 100%;
-        padding: 12px;
-        gap: 8px;
-      }
-
-      #term h2 {
-        font-size: 18px;
-      }
-
-      #term-list {
-        grid-template-columns: 1fr;
-      }
+      #term > .box { max-height: 100%; padding: 12px; gap: 8px; }
+      #term h2 { font-size: 18px; }
+      #term-list { grid-template-columns: 1fr; }
     }
   `;
   document.head.appendChild(style);
-
   list.tabIndex = 0;
   list.setAttribute("role", "region");
   list.setAttribute("aria-label", "Lista de melhorias da expedição");
-
   const cards = document.createDocumentFragment();
 
   for (const upgrade of UPG) {
     const card = document.createElement("article");
     card.className = "card terminal-upgrade";
-
     const title = document.createElement("h3");
     title.className = "terminal-upgrade__title";
     title.textContent = upgrade.name;
-
     const desc = document.createElement("p");
     desc.className = "terminal-upgrade__desc";
     desc.textContent = upgrade.desc;
-
     const status = document.createElement("p");
     status.className = "terminal-upgrade__status";
     status.id = `terminal-upgrade-status-${upgrade.id}`;
-
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.buy = upgrade.id;
     button.setAttribute("aria-describedby", status.id);
-
     card.append(title, desc, status, button);
     cards.appendChild(card);
-    TERMINAL_CARD_REFS.set(upgrade.id, {
-      card, status, button, signature: null
-    });
+    TERMINAL_CARD_REFS.set(upgrade.id, { card, status, button, signature: null });
   }
-
-  // O clique delegado que já existe em buildUI() continua funcionando.
   list.replaceChildren(cards);
   list.dataset.shopReady = "true";
   return true;
@@ -2397,9 +2199,7 @@ function renderTerminal() {
   const info = $("term-info");
   const summary = `Materiais da expedição: ${mat} Mat • Diagramas: ${diag}`;
   if (info.textContent !== summary) info.textContent = summary;
-
-  const repair = $("b-repair");
-  repair.disabled = mat < 20;
+  $("b-repair").disabled = mat < 20;
 
   for (const upgrade of UPG) {
     const { id, name, max, cost } = upgrade;
@@ -2409,8 +2209,6 @@ function renderTerminal() {
     const price = cost * level;
     const missing = level > 0 && level < max ? Math.max(0, price - mat) : 0;
     const signature = `${level}|${parts}|${missing}`;
-
-    // Não recria os cards a cada atualização do HUD: preserva a rolagem.
     if (refs.signature === signature) continue;
     refs.signature = signature;
 
@@ -2421,33 +2219,25 @@ function renderTerminal() {
         : "Bloqueada • Encontre um diagrama";
       refs.button.hidden = true;
       refs.button.disabled = true;
-      continue;
-    }
-
-    if (level >= max) {
+    } else if (level >= max) {
       refs.card.dataset.state = "max";
       refs.status.textContent = `Nível ${level}/${max} • Nível máximo`;
       refs.button.hidden = true;
       refs.button.disabled = true;
-      continue;
+    } else {
+      refs.card.dataset.state = missing ? "unavailable" : "ready";
+      refs.status.textContent = missing ? `Nível ${level}/${max} • Faltam ${missing} Mat` : `Nível ${level}/${max}`;
+      refs.button.textContent = `Melhorar — ${price} Mat`;
+      refs.button.setAttribute("aria-label", `Melhorar ${name} por ${price} Mat`);
+      refs.button.hidden = false;
+      refs.button.disabled = missing > 0;
     }
-
-    refs.card.dataset.state = missing ? "unavailable" : "ready";
-    refs.status.textContent = missing
-      ? `Nível ${level}/${max} • Faltam ${missing} Mat`
-      : `Nível ${level}/${max}`;
-    refs.button.textContent = `Melhorar — ${price} Mat`;
-    refs.button.setAttribute("aria-label", `Melhorar ${name} por ${price} Mat`);
-    refs.button.hidden = false;
-    refs.button.disabled = missing > 0;
   }
 }
 
-
 // ===================== LOOP E INICIALIZAÇÃO =====================
 let last = performance.now();
-let sendT = 0;
-let broadcastT = 0;
+let sendT = 0, broadcastT = 0;
 
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -2456,22 +2246,16 @@ function frame(now) {
 
   if (MAP && !ended) {
     const input = readInput();
-
     if (S.isHost && G) {
       const me = G.players.find(player => player.id === S.myId);
-
       if (me) {
         const old = me.input || {};
         me.input = { ...input };
         for (const key of EDGES) me.input[key] = !!(input[key] || old[key]);
       }
-
       clearEdges();
-
       if (!(S.paused && !S.online) && !G.over) update(dt);
-
       VIEW = pack();
-
       if (S.online && (broadcastT += dt) > 0.05) {
         broadcastT = 0;
         Net.broadcast(VIEW);
@@ -2482,12 +2266,10 @@ function frame(now) {
       clearEdges();
     }
   }
-
   if (MAP) {
     render();
     updateHUD(dt);
   }
-
   requestAnimationFrame(frame);
 }
 
@@ -2502,7 +2284,6 @@ addEventListener("resize", resize);
 (async function boot() {
   resize();
   buildUI();
-
   try {
     BASE = await loadBase();
     const metrics = BASE.isoMetrics || {};
@@ -2513,6 +2294,5 @@ addEventListener("resize", resize);
   } catch (error) {
     alert(error.message);
   }
-
   requestAnimationFrame(frame);
 })();
