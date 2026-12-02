@@ -13,165 +13,7 @@ const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
-const PAINT_REGIONS = {
-  panels:  { label: "Painéis",    mask: [0, 255, 0], cost: 1000 },
-  frame:   { label: "Estrutura",  mask: [255, 0, 0], cost: 2500 },
-  details: { label: "Detalhes",   mask: [0, 0, 255], cost: 10000 },
-};
-
-
-const PAINT_COLORS = {
-  red:    [225, 55, 65],
-  blue:   [55, 120, 245],
-  green:  [65, 200, 95],
-  purple: [155, 85, 220],
-  cyan:   [45, 205, 220],
-  orange: [245, 135, 45],
-  white:  [245, 245, 245],
-  pink:   [235, 95, 170]
-};
-
-const PAINT_KEYS = Object.keys(PAINT_REGIONS);
-const PAINT_CACHE = new Map();
-const PAINT_CACHE_MAX = 24;
-let matchPaint = new Map();
-
-function normalizePaintColors(colors) {
-  return Object.fromEntries(PAINT_KEYS.map(region => {
-    const value = colors?.[region];
-    return [
-      region,
-      typeof value === "string" && Object.hasOwn(PAINT_COLORS, value)
-        ? value
-        : "original"
-    ];
-  }));
-}
-
-function readVaultPaint() {
-  const unlocked = Object.fromEntries(PAINT_KEYS.map(region => [
-    region, vault.paint?.unlocked?.[region] === true
-  ]));
-  const colors = normalizePaintColors(vault.paint?.colors);
-
-  for (const region of PAINT_KEYS) {
-    if (!unlocked[region]) colors[region] = "original";
-  }
-
-  return { unlocked, colors };
-}
-
-function bindPaintLobby() {
-  const panel = $("mech-paint");
-  if (!panel) return;
-
-  const status = $("mech-paint-status");
-  const formatMat = new Intl.NumberFormat("pt-BR");
-
-  function refresh(message = "A pintura usa os materiais do seu Cofre.") {
-    const paint = readVaultPaint();
-    $("v-mat").textContent = vault.mat;
-
-    for (const region of PAINT_KEYS) {
-      const select = panel.querySelector(`[data-paint-select="${region}"]`);
-      const button = panel.querySelector(`[data-paint-buy="${region}"]`);
-      const { cost } = PAINT_REGIONS[region];
-      const unlocked = paint.unlocked[region];
-
-      select.value = paint.colors[region];
-      select.disabled = !unlocked;
-
-      button.textContent = `Desbloquear — ${formatMat.format(cost)} Mat`;
-      button.hidden = unlocked;
-      button.disabled = unlocked || !Number.isFinite(vault.mat) || vault.mat < cost;
-      button.title = !unlocked && button.disabled ? "Materiais insuficientes no Cofre" : "";
-    }
-
-    status.textContent = message;
-  }
-
-  function commit(paint, cost, message, syncColor) {
-    const previousPaint = vault.paint;
-    const previousMat = vault.mat;
-
-    vault.paint = paint;
-    vault.mat -= cost;
-
-    try {
-      saveVault();
-    } catch (error) {
-      vault.mat = previousMat;
-      vault.paint = previousPaint;
-      refresh("Não foi possível salvar a pintura. Nenhum material foi gasto.");
-      console.warn("Falha ao salvar a pintura.", error);
-      return;
-    }
-
-    refresh(message);
-    if (syncColor && S.online && !S.isHost) sendMechChoice();
-  }
-
-  panel.addEventListener("click", event => {
-    const region = event.target.closest("button[data-paint-buy]")?.dataset.paintBuy;
-    if (!PAINT_KEYS.includes(region)) return;
-
-    const { cost, label } = PAINT_REGIONS[region];
-    const paint = readVaultPaint();
-    if (paint.unlocked[region]) return;
-
-    if (!Number.isFinite(vault.mat) || vault.mat < cost) {
-      refresh("Materiais insuficientes no Cofre.");
-      return;
-    }
-
-    paint.unlocked[region] = true;
-    commit(paint, cost, `${label}: pintura desbloqueada.`, false);
-  });
-
-  panel.addEventListener("change", event => {
-    const region = event.target.dataset.paintSelect;
-    if (!PAINT_KEYS.includes(region)) return;
-
-    const paint = readVaultPaint();
-    if (!paint.unlocked[region]) {
-      refresh();
-      return;
-    }
-
-    const color = event.target.value;
-    if (color !== "original" && !Object.hasOwn(PAINT_COLORS, color)) {
-      refresh();
-      return;
-    }
-
-    paint.colors[region] = color;
-    commit(paint, 0, `${PAINT_REGIONS[region].label}: cor salva.`, true);
-  });
-
-  refresh();
-}
-
-function getPaintedMechSprite(image, path, colors) {
-  if (!colors) return image;
-
-  const active = PAINT_KEYS.filter(region => colors[region] !== "original");
-  if (!active.length) return image;
-
-  const key = `${path}|${PAINT_KEYS.map(region => colors[region]).join("|")}`;
-
-  if (PAINT_CACHE.has(key)) {
-    const cached = PAINT_CACHE.get(key);
-    PAINT_CACHE.delete(key);
-    PAINT_CACHE.set(key, cached);
-    return cached;
-  }
-
-  // Ex.: "Assault Front.png" -> "Assault Front.mask.png".
-  // Painéis: verde puro. Estrutura: vermelho puro. Detalhes: azul puro.
-  const mask = img(path.replace(/\.png$/i, ".mask.png"));
-  if (!mask) return image;
-  if (mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
-    return image;
+const 
   }
 
   const painted = document.createElement("canvas");
@@ -497,6 +339,7 @@ function sendMechChoice() {
   }
 }
 
+
 const myName = () => ($("in-name").value.trim() || "Piloto").slice(0, 12);
 
 function genCode() {
@@ -738,6 +581,7 @@ function beginGame(seed, roster) {
     VIEW = pack();
   }
 }
+
 
 
 
@@ -2143,6 +1987,7 @@ function drawMech(player) {
   ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
 }
+
 
 function drawPilot(player) {
   if (player.respawn > 0) return;
