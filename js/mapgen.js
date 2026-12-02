@@ -1,8 +1,10 @@
 /* mapgen.js — gerador procedural: biomas, níveis, paredões, rampas, lagos, rios e cavernas */
+
+
 (function (root) {
   'use strict';
 
-  const MAX_LAYERS = 5, MAX_H = MAX_LAYERS - 1;
+  const MAX_LAYERS = 9, MAX_H = MAX_LAYERS - 1;
   // 0:+gx(↘) 1:+gy(↙) 2:-gx(↖) 3:-gy(↗)
   const OFF = [[1, 0], [0, 1], [-1, 0], [0, -1]];
   const opp = d => (d + 2) & 3, bit = d => 1 << d;
@@ -21,17 +23,60 @@
   const CONCAVE = { 12: 'N', 9: 'E', 3: 'S', 6: 'W' };     // terra em 2 lados ortogonais
   const CONVEX  = { '-1,-1': 'N', '1,-1': 'E', '1,1': 'S', '-1,1': 'W' }; // terra só na diagonal
 
+  // ===== Autotile de bordas (regra validada no Level Editor) =====
+  // dir = lado onde o terreno é mais baixo. Chave: "dy,dx"
+  const AT_DIR = { '-1,0': 'W', '1,0': 'E', '0,-1': 'S', '0,1': 'N', '-1,-1': 'S', '-1,1': 'W', '1,1': 'N', '1,-1': 'E' };
+  const EDGE_SETS = {
+    cliff: { edge: 'cliff_top',   outer: 'cliff_topCorner',   inner: 'cliff_topCornerInner' },
+    dirt:  { edge: 'cliff',       outer: 'cliff_corner',      inner: 'cliff_cornerInner' },
+    slope: { edge: 'grass_slope', outer: 'grass_slopeConvex', inner: 'grass_slopeConcave' },
+  };
+  function classify(hg, W, H, x, y) {
+    const v = hg[y * W + x];
+    const low = (dy, dx) => {
+      const nx = x + dx, ny = y + dy;
+      return nx >= 0 && ny >= 0 && nx < W && ny < H && hg[ny * W + nx] < v;
+    };
+    const ortho = [[-1, 0], [1, 0], [0, -1], [0, 1]].filter(([a, b]) => low(a, b));
+    const diag = [[-1, -1], [-1, 1], [1, 1], [1, -1]].filter(([a, b]) => low(a, b));
+    if (!ortho.length) {
+      if (!diag.length) return { kind: 'center' };
+      return diag.length === 1 ? { kind: 'inner', dir: AT_DIR[diag[0].join()] } : null;
+    }
+    if (ortho.length === 1) {
+      const [dr, dc] = ortho[0];
+      const ok = diag.every(([a, b]) => (dr && a === dr) || (dc && b === dc));
+      return ok ? { kind: 'edge', dir: AT_DIR[`${dr},${dc}`] } : null;
+    }
+    if (ortho.length === 2) {
+      const dr = ortho.find(o => o[0])?.[0], dc = ortho.find(o => o[1])?.[1];
+      if (!dr || !dc) return null; // lados opostos: sem tile
+      const ok = diag.every(([a, b]) => a === dr || b === dc);
+      return ok ? { kind: 'outer', dir: AT_DIR[`${dr},${dc}`] } : null;
+    }
+    return null;
+  }
+
+
   // ===== Biomas =====
   // levels: níveis possíveis do terreno | clamp: true = só rampas, false = permite paredões
   const BIOMES = {
-    planicie_lagos:     { nome: 'Planície de Lagos',    levels: [0,0,0,0,1],     scale: .035, clamp: true,  slope: .9,  lakes: 7,  lakeR: [3,7], rivers: 2, trib: .3, bridge: .10, caves: 0, pal: 'grass' },
-    colinas_rios:       { nome: 'Colinas e Rios',       levels: [0,0,1,1,2,3],   scale: .05,  clamp: true,  slope: .8,  lakes: 2,  lakeR: [3,5], rivers: 5, trib: .6, bridge: .12, caves: 0, pal: 'grass' },
-    pedregal:           { nome: 'Pedregal e Paredões',  levels: [0,1,1,2,3,3,4], scale: .07,  clamp: false, slope: .25, lakes: 1,  lakeR: [2,4], rivers: 1, trib: .2, bridge: .05, caves: 2, pal: 'rock'  },
-    canions_rios:       { nome: 'Cânions e Rios',       levels: [0,0,0,2,3,3],   scale: .045, clamp: false, slope: .15, lakes: 1,  lakeR: [3,5], rivers: 5, trib: .5, bridge: .15, caves: 1, pal: 'sand'  },
-    montanhas_cavernas: { nome: 'Montanhas e Cavernas', levels: [0,0,1,2,3,4,4], scale: .04,  clamp: true,  slope: .6,  lakes: 1,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .05, caves: 6, pal: 'rock'  },
-    pantano:            { nome: 'Pântano',              levels: [0],             scale: .06,  clamp: true,  slope: 0,   lakes: 14, lakeR: [2,4], rivers: 8, trib: .8, bridge: .20, caves: 0, pal: 'dirt'  },
-    planalto:           { nome: 'Planaltos',            levels: [0,0,2,2,2,3],   scale: .03,  clamp: false, slope: .5,  lakes: 4,  lakeR: [3,6], rivers: 3, trib: .4, bridge: .10, caves: 2, pal: 'grass' },
+    planicie_lagos:     { nome: 'Planície de Lagos',    levels: [0,0,0,0,1],       scale: .035, clamp: true,  edge: 'slope', slope: .9,  lakes: 7,  lakeR: [3,7], rivers: 2, trib: .3, bridge: .10, caves: 0, pal: 'grass' },
+    colinas_rios:       { nome: 'Colinas e Rios',       levels: [0,0,1,1,2,3],     scale: .05,  clamp: true,  edge: 'slope', slope: .8,  lakes: 2,  lakeR: [3,5], rivers: 5, trib: .6, bridge: .12, caves: 0, pal: 'grass' },
+    pedregal:           { nome: 'Pedregal e Paredões',  levels: [0,1,1,2,3,3,4],   scale: .07,  clamp: false, edge: 'cliff', slope: .25, lakes: 1,  lakeR: [2,4], rivers: 1, trib: .2, bridge: .05, caves: 2, pal: 'rock'  },
+    canions_rios:       { nome: 'Cânions e Rios',       levels: [0,0,0,2,3,3],     scale: .045, clamp: false, edge: 'dirt',  slope: .15, lakes: 1,  lakeR: [3,5], rivers: 5, trib: .5, bridge: .15, caves: 1, pal: 'sand'  },
+    montanhas_cavernas: { nome: 'Montanhas e Cavernas', levels: [0,0,1,2,3,4,4],   scale: .04,  clamp: true,  edge: 'mix',   slope: .6,  lakes: 1,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .05, caves: 6, pal: 'rock'  },
+    pantano:            { nome: 'Pântano',              levels: [0],               scale: .06,  clamp: true,  edge: 'slope', slope: 0,   lakes: 14, lakeR: [2,4], rivers: 8, trib: .8, bridge: .20, caves: 0, pal: 'dirt'  },
+    planalto:           { nome: 'Planaltos',            levels: [0,0,2,2,2,3],     scale: .03,  clamp: false, edge: 'cliff', slope: .5,  lakes: 4,  lakeR: [3,6], rivers: 3, trib: .4, bridge: .10, caves: 2, pal: 'grass' },
+    // ---- novos ----
+    arquipelago:        { nome: 'Arquipélago',          levels: [0,0,0,1,1,2],     scale: .05,  clamp: true,  edge: 'slope', slope: .7,  lakes: 18, lakeR: [4,8], rivers: 3, trib: .4, bridge: .25, caves: 0, pal: 'sand'  },
+    mesas:              { nome: 'Mesas do Deserto',     levels: [0,0,0,0,3,3],     scale: .04,  clamp: false, edge: 'dirt',  slope: .35, lakes: 0,  lakeR: [2,3], rivers: 1, trib: .1, bridge: .05, caves: 3, pal: 'sand'  },
+    dunas:              { nome: 'Dunas',                levels: [0,0,1,1,2],       scale: .08,  clamp: true,  edge: 'slope', slope: 1,   lakes: 1,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 0, pal: 'sand'  },
+    terracos:           { nome: 'Terraços',             levels: [0,1,2,3,4],       scale: .025, clamp: true,  edge: 'mix',   slope: .9,  lakes: 2,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'grass' },
+    labirinto:          { nome: 'Labirinto de Rocha',   levels: [0,0,3,3],         scale: .11,  clamp: false, edge: 'cliff', slope: .4,  lakes: 0,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 4, pal: 'rock'  },
+    tundra:             { nome: 'Tundra Gelada',        levels: [0,0,0,1,2,2],     scale: .045, clamp: true,  edge: 'mix',   slope: .6,  lakes: 6,  lakeR: [3,6], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'snow'  },
   };
+
 
   // Lista de candidatos: usa o 1º que existir em availableTiles; o último é o fallback
   const PALETTES = {
@@ -39,6 +84,8 @@
     rock:  { top: ['stone_block', 'grass_block'], fill: ['stone_block', 'grass_block'], slope: ['stone_slope', 'grass_slope'], cave: ['stone_center', 'grass_center'] },
     sand:  { top: ['sand_block', 'grass_block'], fill: ['sand_block', 'dirt_block', 'grass_block'], slope: ['sand_slope', 'grass_slope'], cave: ['sand_center', 'grass_center'] },
     dirt:  { top: ['dirt_block', 'grass_block'], fill: ['dirt_block', 'grass_block'], slope: ['dirt_slope', 'grass_slope'], cave: ['dirt_center', 'grass_center'] },
+    snow:  { top: ['snow_block', 'stone_block', 'grass_block'], fill: ['snow_block', 'stone_block', 'grass_block'], slope: ['snow_slope', 'stone_slope', 'grass_slope'], cave: ['stone_center', 'grass_center'] },
+
   };
 
   function mulberry32(a) {
@@ -118,17 +165,22 @@
       if (same < 2) { let best = hgt[c], bc = -1; for (const k in cnt) if (cnt[k] > bc) { bc = cnt[k]; best = +k; } hgt[c] = best; }
     }
     // biomas suaves: diferença máx. 1 entre vizinhos
-    if (B.clamp) {
-      let ch = true;
-      while (ch) {
-        ch = false;
-        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (const [ox, oy] of OFF) {
-          if (!inB(x + ox, y + oy)) continue;
-          const c = idx(x, y), n = idx(x + ox, y + oy);
-          if (hgt[c] > hgt[n] + 1) { hgt[c] = hgt[n] + 1; ch = true; }
-        }
+    // suaviza (clamp) + rebaixa células sem tile válido, até estabilizar
+    let ch = true;
+    while (ch) {
+      ch = false;
+      if (B.clamp) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (const [ox, oy] of OFF) {
+        if (!inB(x + ox, y + oy)) continue;
+        const c = idx(x, y), n = idx(x + ox, y + oy);
+        if (hgt[c] > hgt[n] + 1) { hgt[c] = hgt[n] + 1; ch = true; }
+      }
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const c = idx(x, y);
+        if (hgt[c] > 0 && !classify(hgt, W, H, x, y)) { hgt[c]--; ch = true; }
       }
     }
+    const edgeStyle = h => B.edge === 'mix' ? (h === 1 ? 'slope' : 'cliff') : (B.edge || 'cliff');
+
 
     // ---------- 2. Cavernas (chão em f, vazio em f+1, teto em f+2..h) ----------
     function tunnel(x, y, d, f) {
@@ -317,7 +369,8 @@
           if (hgt[n] === hgt[c] + 1 && !lake[n] && !riv[n] && cave[n] < 0) up = d;
         }
       }
-      if (higher === 1 && up >= 0 && rng() < B.slope) slope[c] = opp(up);
+      if (higher === 1 && up >= 0 && rng() < B.slope && edgeStyle(hgt[c] + 1) !== 'slope') slope[c] = opp(up);
+
     }
 
     // ---------- 6. Monta as camadas ----------
@@ -353,7 +406,12 @@
       } else if (slope[c] >= 0) {
         put(h, x, y, T.top);
         put(h + 1, x, y, T.slope, DIR4[slope[c]]);
-      } else put(h, x, y, T.top);
+      } else {
+        const t = h > 0 ? classify(hgt, W, H, x, y) : null;
+        if (!t || t.kind === 'center') put(h, x, y, T.top);
+        else put(h, x, y, EDGE_SETS[edgeStyle(h)][t.kind], t.dir);
+      }
+
     }
 
     return {

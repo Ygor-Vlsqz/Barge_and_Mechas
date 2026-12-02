@@ -130,14 +130,20 @@ function selectSites(map, requestedCount, seed) {
  * não está liberado.
  */
 export function createBargeDeployment(map, requestedCount, roster, seed) {
-  const sites = selectSites(map, requestedCount, seed);
+  const count = clampBargeCount(requestedCount);
+
+  // Usa as bases do mapgen (onde a torre foi carimbada) quando houver bases suficientes
+  const sites = (map.bases?.length >= count)
+    ? map.bases.slice(0, count).map(b => ({ x: b.barge.x, y: b.barge.y }))
+    : selectSites(map, count, seed);
+
   const barges = sites.map((site, index) => ({
     id: index,
     x: site.x,
     y: site.y,
     hp: 500,
     maxHp: 500,
-    size: 2,
+    size: 1.5,
     cd: 0
   }));
 
@@ -157,6 +163,7 @@ export function createBargeDeployment(map, requestedCount, roster, seed) {
 
   return { barges, players };
 }
+
 
 /**
  * Libera o mecha do jogador escolhido para fora da barcaça.

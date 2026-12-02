@@ -14,10 +14,16 @@ const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
 const MECHS = {
-  Juggler: { sprite: "sprites/actors/Juggler.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
-  Roamer:  { sprite: "sprites/actors/Roamer.png",  hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
-  Skipper: { sprite: "sprites/actors/Skipper.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
-  Watcher: { sprite: "sprites/actors/Watcher.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
+  Juggler: { sprite: "sprites/actors/Aegis Front.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
+  Roamer:  { sprite: "sprites/actors/Ace Front.png",  hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
+  Skipper: { sprite: "sprites/actors/sniper Front.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
+  Watcher: { sprite: "sprites/actors/Assault Front.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
+};
+
+const PAINT_REGIONS = {
+  panels:  { label: "Painéis",    mask: [0, 255, 0], cost: 1000 },
+  frame:   { label: "Estrutura",  mask: [255, 0, 0], cost: 2500 },
+  details: { label: "Detalhes",   mask: [0, 0, 255], cost: 10000 },
 };
 
 const UPG = [
@@ -1826,13 +1832,14 @@ function drawTile(tile, gx, gy, z, alpha) {
 
 function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
-  diamond(point.x, point.y, ISO.W * zoom * barge.size, ISO.H * zoom * barge.size, "#f59e0b55", "#f59e0b");
+  const lift = 2.5 * 114 * zoom; // ~2,5 camadas acima (altura da torre)
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("BARCAÇA", point.x, point.y + 4);
-  bar(point.x, point.y + 12, barge.hp / barge.maxHp, "#38bdf8");
+  ctx.fillText("BARCAÇA", point.x, point.y - lift);
+  bar(point.x, point.y - lift + 8, barge.hp / barge.maxHp, "#38bdf8");
 }
+
 
 function drawMech(player) {
   const point = ws(player.x, player.y, player.z);

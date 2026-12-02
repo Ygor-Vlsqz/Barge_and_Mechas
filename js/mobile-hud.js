@@ -4,8 +4,8 @@ const CFG = {
   move: { left: 140, bottom: 130, r: 70 },    // joystick de movimento
   orbit: 125,                                  // raio da órbita dos botões
   buttons: {
-    special1: { ang: -20,  shape: "bean", icon: "★" },
-    special2: { ang: 20,   shape: "bean", icon: "✦", hold: true },
+    special1: { ang: -25,  shape: "bean", icon: "★" },
+    special2: { ang: 25,   shape: "bean", icon: "✦", hold: true },
     pickup:   { ang: -90,  shape: "hex",  icon: "✋" },
     drop:     { ang: 90,   shape: "hex",  icon: "➜" },
     jump:     { ang: -140, shape: "hex",  icon: "⏫" }
