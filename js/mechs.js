@@ -46,7 +46,7 @@ export const MECHS = {
     name: "Roamer",
     sprite: "sprites/actors/mechs/Ace Front.png",
     sprites: {
-      Front: "sprites/actors/mechs/Ace Front.png",
+      front: "sprites/actors/mechs/Ace Front.png",
       back: "sprites/actors/mechs/Ace Back.png"
     },
     hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
