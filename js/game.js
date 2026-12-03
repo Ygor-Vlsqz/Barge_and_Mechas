@@ -1111,12 +1111,14 @@ function update(dt) {
   for (const player of G.players) updatePlayer(player, dt);
   Fish.update(dt, FishWorld);
   updateShots(dt);
+  updateImpacts(dt);
   updateMines(dt);
   updateLoot(dt);
   updateWaves(dt);
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
+
 
 function updatePlayer(player, dt) {
   const input = player.input || {};
@@ -1498,34 +1500,58 @@ function spawnEnemy(type = pickFish(), at = null) {
 }
 
 // ===================== TIROS E MINAS =====================
+// ===================== TIROS, IMPACTOS E MINAS =====================
+function spawnShotImpact(x, y, z = 0) {
+  if (!G.impacts) G.impacts = [];
+  G.impacts.push({ x, y, z, t: 0.16, maxT: 0.16 });
+}
+
+function updateImpacts(dt) {
+  if (!G.impacts) return;
+  for (let i = G.impacts.length - 1; i >= 0; i--) {
+    G.impacts[i].t -= dt;
+    if (G.impacts[i].t <= 0) G.impacts.splice(i, 1);
+  }
+}
+
 function updateShots(dt) {
   G.shots = G.shots.filter(shot => {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
     if ((shot.life -= dt) <= 0) return false;
+
+    // Colisão com terreno
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(shot);
+      spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
       return false;
     }
+
+    // Bomba do Watcher
     if (shot.f === "bomb") {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3);
       if (enemy) {
         splitBomb(shot);
+        spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
         return false;
       }
       return true;
     }
+
+    // Tiro do Mecha / Jogador
     if (shot.f === "p") {
       const block = G.blocks.find(item => item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8);
       if (block) {
         block.hp -= 1;
+        spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
         return false;
       }
       const enemy = G.enemies.find(item => !item.capturedBy && item.hp > 0
         && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
       if (enemy) {
         damageEnemy(enemy, shot.dmg, "#fde047", shot.by);
+        spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
         if (shot.pierce > 0) {
           shot.pierce--;
           return true;
@@ -1533,6 +1559,7 @@ function updateShots(dt) {
         return false;
       }
     } else if (shot.f === "e") {
+      // Tiro de Mobs
       const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
       if (target) {
         if (shot.aoe) {
@@ -1540,13 +1567,17 @@ function updateShots(dt) {
             if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(t, shot.dmg);
           }
           fx(shot.x, shot.y, "BOOM", "#ff8a2a");
-        } else hurt(target, shot.dmg);
+        } else {
+          hurt(target, shot.dmg);
+        }
+        spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
         return false;
       }
     }
     return true;
   });
 }
+
 
 function splitBomb(bomb) {
   for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
@@ -1819,7 +1850,20 @@ function pack() {
       x: r2(enemy.x), y: r2(enemy.y), w: enemy.w, hp: Math.round(enemy.hp),
       maxHp: Math.round(enemy.maxHp), capturedBy: enemy.capturedBy
     })),
-    shots: G.shots.map(shot => ({ x: r2(shot.x), y: r2(shot.y), f: shot.f, aoe: shot.aoe ? 1 : 0 })),
+    shots: G.shots.map(shot => ({
+      x: r2(shot.x),
+      y: r2(shot.y),
+      z0: shot.z0 ?? 0,
+      ang: Math.atan2(shot.vy, shot.vx),
+      f: shot.f,
+      aoe: shot.aoe ? 1 : 0
+    })),
+    impacts: (G.impacts || []).map(imp => ({
+      x: r2(imp.x),
+      y: r2(imp.y),
+      z: imp.z ?? 0,
+      stage: imp.t > imp.maxT * 0.5 ? 8 : 9
+    })),
     carcasses: G.carcasses.map(c => ({ id: c.id, type: c.type, elite: c.elite, x: r2(c.x), y: r2(c.y) })),
     pickups: G.pickups.map(p => ({ x: p.x, y: p.y })),
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
@@ -1828,6 +1872,7 @@ function pack() {
     fx: G.fx
   };
 }
+
 
 // ===================== DESENHO =====================
 function diamond(x, y, width, height, fill, stroke) {
@@ -2047,9 +2092,8 @@ function render() {
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => {
-    const point = ws(b.x, b.y, 1); // 1 camada acima
+    const point = ws(b.x, b.y, 1);
     const w = ISO.W * zoom * 0.9, h = ISO.H * zoom * 0.9;
-    // Desenha um "bloco" com topo e face lateral
     ctx.fillStyle = "#65a30d";
     ctx.fillRect(point.x - w/2, point.y - h/2 - ISO.Z * zoom * 0.5, w, ISO.Z * zoom * 0.5);
     ctx.fillStyle = "#84cc16";
@@ -2062,13 +2106,46 @@ function render() {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
+
+  // Tiros
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, shot.f === "bomb" || shot.aoe ? 7 : 4, 0, 6.29);
-    ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : shot.f === "bomb" ? "#fb923c" : "#fde047";
-    ctx.fill();
+    if (shot.f === "p") {
+      const image = img("sprites/effects/laserBlue02.png");
+      if (image) {
+        const w = (image.naturalWidth || 13) * zoom;
+        const h = (image.naturalHeight || 37) * zoom;
+        ctx.save();
+        ctx.translate(point.x, point.y);
+        ctx.rotate((shot.ang ?? 0) + Math.PI / 2);
+        ctx.drawImage(image, -w / 2, -h / 2, w, h);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 4, 0, 6.29);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fill();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, shot.f === "bomb" || shot.aoe ? 7 : 4, 0, 6.29);
+      ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : "#fb923c";
+      ctx.fill();
+    }
   }]));
+
+  // Impactos de tiros
+  VIEW.impacts?.forEach(imp => list.push([dk(imp.x, imp.y), () => {
+    const point = w2s(imp.x, imp.y, (imp.z ?? 0) + 0.35);
+    const spriteName = imp.stage === 8 ? "laserBlue08.png" : "laserBlue09.png";
+    const image = img(`sprites/effects/${spriteName}`);
+    if (image) {
+      const w = (image.naturalWidth || 48) * zoom;
+      const h = (image.naturalHeight || 46) * zoom;
+      ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
+    }
+  }]));
+
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
 
   if (S.dev.hitbox) {
@@ -2102,6 +2179,7 @@ function render() {
     );
   }
 }
+
 
 // ===================== HUD E TERMINAL =====================
 let hudT = 0;
