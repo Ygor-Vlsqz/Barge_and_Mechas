@@ -5,8 +5,8 @@ export const MECHS = {
     name: "Juggler",
         sprite: "sprites/actors/Aegis Front.png",
     sprites: {
-      front: "sprites/actors/Aegis front.png",
-      back: "sprites/actors/Aegis back.png",
+      front: "sprites/actors/Aegis Front.png",
+      back: "sprites/actors/Aegis Back.png",
     },
     hp: 220, speed: 4.6, damage: 20, rate: 0.11,
 
@@ -46,7 +46,7 @@ export const MECHS = {
     name: "Roamer",
     sprite: "sprites/actors/Ace Front.png",
     sprites: {
-      front: "sprites/actors/Ace Front.png",
+      Front: "sprites/actors/Ace Front.png",
       back: "sprites/actors/Ace Back.png"
     },
     hp: 200, speed: 6.2, damage: 18, rate: 0.22,
@@ -73,10 +73,10 @@ export const MECHS = {
   Skipper: {
     id: "Skipper",
     name: "Skipper",
-    sprite: "sprites/actors/sniper Front.png",
+    sprite: "sprites/actors/Sniper Front.png",
     sprites: {
-      front: "sprites/actors/sniper Front.png",
-      back: "sprites/actors/sniper Back.png",
+      front: "sprites/actors/Sniper Front.png",
+      back: "sprites/actors/Sniper Back.png",
     },
 
     hp: 210, speed: 4.8, damage: 22, rate: 0.22,
