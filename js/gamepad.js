@@ -24,9 +24,15 @@ export function pollGamepad(index = null) {
   if (dx || dy) { const n = Math.hypot(dx, dy); ax = dx / n; ay = dy / n; }
 
   const s1 = edge(MAP.special1), s2 = edge(MAP.special2);
+  const s1Hold = btn(MAP.special1), s2Hold = btn(MAP.special2);
   return {
     id: gp.index, moveX: ax, moveY: ay, fire: btn(MAP.fire),
-    toggleSuit: edge(MAP.toggleSuit), special: s1, special2: btn(MAP.special2),
+    toggleSuit: edge(MAP.toggleSuit),
+    special: s1 || s2,
+    special1: s1,
+    special1Hold: s1Hold,
+    special2: s2,
+    special2Hold: s2Hold,
     drop: edge(MAP.drop), pickup: edge(MAP.pickup),
     pause: edge(MAP.start), select: edge(MAP.select)
   };

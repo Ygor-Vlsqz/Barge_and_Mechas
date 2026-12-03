@@ -10,7 +10,7 @@ export const MECHS = {
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
 
-    corpseAttractionMultiplier: 2,
+    corpseAttractionMultiplier: 5,
     maxCarriedCorpses: 4,
     fireRateMultiplier(carriedCorpses = 0) {
       const count = Math.max(0, Math.min(4, carriedCorpses));

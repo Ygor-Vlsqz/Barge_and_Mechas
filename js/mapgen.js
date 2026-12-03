@@ -463,7 +463,10 @@ export function generateMap(base, players, seed, biome) {
       if (c && !(z + 1 < NL && Ls[z + 1][y][x])) { top = c; g = isSlope(c.base) ? z - 0.5 : z; break; }
     }
     ground[y * W + x] = g;
-    if (!top || isWater(top.base)) solid[y * W + x] = 1;
+    const difficult = new Uint8Array(W * H);
+    if (!top) solid[y * W + x] = 1;
+    else if (isWater(top.base)) difficult[y * W + x] = 1;
+
   }
   upper.sort((a, b) => a.d - b.d); // ordenado uma vez só
 
@@ -471,6 +474,10 @@ export function generateMap(base, players, seed, biome) {
   const isSolid = (x, y) => !inB(x, y) || solid[y * W + x] === 1;
   const gz = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); return inB(ix, iy) ? ground[iy * W + ix] : 0; };
   const rampWidth = (x, y) => { const ix = x | 0, iy = y | 0; return inB(ix, iy) ? rampW[iy * W + ix] : 0; };
+  const isDifficult = (x, y) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    return inB(ix, iy) && difficult[iy * W + ix] === 1;
+  };
 
   // Bases: área plana 11x11 sem água, o mais longe possível umas das outras
   let s = (m.seed >>> 0) || 1;
@@ -499,7 +506,7 @@ export function generateMap(base, players, seed, biome) {
   });
 
   return {
-    w: W, h: H, layers: Ls, upper, solid, ground, isSolid, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

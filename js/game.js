@@ -1926,11 +1926,11 @@ function drawMech(player) {
   const mech = MECHS[type];
   const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
   const flip = cx - cy < 0;
-  let path = cx + cy >= 0 ? mech.front : mech.back;
+  let path = cx + cy >= 0 ? mech.sprites.front : mech.sprites.back;
   let image = img(path);
 
-  if (!image && path !== mech.front) {
-    path = mech.front;
+  if (!image && path !== mech.sprites.front) {
+    path = mech.sprites.front;
     image = img(path);
   }
   if (image) image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
