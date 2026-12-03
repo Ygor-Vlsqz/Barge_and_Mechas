@@ -1219,6 +1219,7 @@ function updatePlayer(player, dt) {
       const angle = player.aim + (index - (count - 1) / 2) * 0.12;
       G.shots.push({
         x: activeActor.x + Math.cos(angle) * 0.8, y: activeActor.y + Math.sin(angle) * 0.8,
+        z0: MAP.gz(activeActor.x, activeActor.y), // <-- guardar altura inicial
         vx: Math.cos(angle) * 16, vy: Math.sin(angle) * 16,
         dmg: inMecha ? st.dmg : 6, f: "p", life: 0.9,
         ignoreTerrain: mechType === "Skipper" && inMecha, by: player.id
@@ -2045,7 +2046,16 @@ function render() {
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
-  VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => ell(b.x, b.y, 0.55, "#84cc16")]));
+  VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => {
+    const point = ws(b.x, b.y, 1); // 1 camada acima
+    const w = ISO.W * zoom * 0.9, h = ISO.H * zoom * 0.9;
+    // Desenha um "bloco" com topo e face lateral
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(point.x - w/2, point.y - h/2 - ISO.Z * zoom * 0.5, w, ISO.Z * zoom * 0.5);
+    ctx.fillStyle = "#84cc16";
+    diamond(point.x, point.y - ISO.Z * zoom * 0.5, w, h, "#84cc16", "#0003");
+  }]));
+
   VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
   VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
   VIEW.players.forEach(player => {
@@ -2053,7 +2063,7 @@ function render() {
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
-    const point = ws(shot.x, shot.y, 0.35);
+    const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
     ctx.beginPath();
     ctx.arc(point.x, point.y, shot.f === "bomb" || shot.aoe ? 7 : 4, 0, 6.29);
     ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : shot.f === "bomb" ? "#fb923c" : "#fde047";
