@@ -12,7 +12,7 @@ const SAVE_KEY = "mbarge_iso_v1";
 const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
 const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
-const FISH = "sprites/actors/menemies/fish_";
+const FISH = "sprites/actors/enemies/fish_";
 
 const PAINT_REGIONS = {
   panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },
@@ -2019,28 +2019,50 @@ function drawPilot(player) {
 }
 
 function drawCarcass(carcass) {
-  const image = carcass.type && img(`${FISH}${carcass.type}_skeleton${carcass.elite ? "_outline" : ""}.png`);
-  if (!image) return ell(carcass.x, carcass.y, 0.4, "#94a3b8");
+  const path = `${FISH}${carcass.type}_skeleton${carcass.elite ? "_outline" : ""}.png`;
+  const image = carcass.type && img(path);
+  if (!image || !image.complete || !image.naturalWidth) {
+    return ell(carcass.x, carcass.y, 0.4, "#94a3b8");
+  }
   const point = ws(carcass.x, carcass.y);
-  const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
+  const w = image.naturalWidth * zoom;
+  const h = image.naturalHeight * zoom;
   ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
 }
 
+
 function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
-  const image = img(`${FISH}${enemy.type}${enemy.elite ? "_outline" : ""}.png`);
+  
+  // Tenta carregar com _outline se for elite, ou direto
+  let path = `${FISH}${enemy.type}${enemy.elite ? "_outline" : ""}.png`;
+  let image = img(path);
+  
+  // Se for elite e não achar com outline, usa a versão normal
+  if (!image && enemy.elite) {
+    path = `${FISH}${enemy.type}.png`;
+    image = img(path);
+  }
+
   let top = point.y - 30;
-  if (image) {
-    const w = image.naturalWidth * zoom, h = image.naturalHeight * zoom;
+
+  if (image && image.complete && image.naturalWidth > 0) {
+    const w = image.naturalWidth * zoom;
+    const h = image.naturalHeight * zoom;
     ctx.save();
     ctx.translate(point.x, point.y - h / 2);
     if (enemy.face > 0) ctx.scale(-1, 1);
     ctx.drawImage(image, -w / 2, -h / 2, w, h);
     ctx.restore();
     top = point.y - h - 6;
-  } else ell(enemy.x, enemy.y, enemy.w / 2, "#ef4444");
+  } else {
+    ell(enemy.x, enemy.y, (enemy.w || 0.8) / 2, "#ef4444");
+  }
 
-  if (enemy.hp < enemy.maxHp) bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
+  if (enemy.hp < enemy.maxHp) {
+    bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
+  }
+  
   if (enemy.capturedBy) {
     ctx.fillStyle = "#7dd3fc";
     ctx.font = "bold 12px sans-serif";
@@ -2048,6 +2070,7 @@ function drawEnemy(enemy) {
     ctx.fillText("CAPTURADO", point.x, top - 6);
   }
 }
+
 
 function render() {
   ctx.fillStyle = "#0a0f1a";
