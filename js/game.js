@@ -20,11 +20,13 @@ const PAINT_REGIONS = {
   frame: { label: "Estrutura", mask: [255, 0, 0], cost: 2500 },
   details: { label: "Detalhes", mask: [0, 0, 255], cost: 10000 }
 };
+
 const PAINT_COLORS = {
   red: [225, 55, 65], blue: [55, 120, 245], green: [65, 200, 95],
   purple: [155, 85, 220], cyan: [45, 205, 220], orange: [245, 135, 45],
   white: [245, 245, 245], pink: [235, 95, 170]
 };
+
 const PAINT_KEYS = Object.keys(PAINT_REGIONS);
 const PAINT_CACHE = new Map();
 const PAINT_CACHE_MAX = 24;
@@ -49,6 +51,7 @@ const ctx = cv.getContext("2d");
 const $ = id => document.getElementById(id);
 
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
+
 const S = {
   myId: "host", online: false, isHost: true, code: null, roster: [],
   device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
@@ -926,14 +929,14 @@ function fireEquippedWeapon(player, inst, aimAngle) {
   const config = getPlayerConfig(player);
   const bonus = config.bonus || {};
 
-  // Tentativa de atirar em recarga de magazine: falha e reseta a tentativa
+  // Trava ao tentar atirar durante recarga de pente
   if (def.reloadType === "magazine" && inst.reloading) {
     fx(player.x, player.y, "TRAVADO", "#ef4444");
-    inst.reloadProgress = 0; // Reinicia a recarga por tentar atirar antes da hora
+    inst.reloadProgress = 0;
     return;
   }
 
-  // Se zerou munição, inicia recarga
+  // Se esgotou, inicia recarga
   if (inst.ammo <= 0) {
     if (def.reloadType === "magazine") {
       inst.reloading = true;
@@ -944,14 +947,16 @@ function fireEquippedWeapon(player, inst, aimAngle) {
 
   if (inst.cooldown > 0) return;
 
-  // Aplica bônus da config
+  // Cadência e consumo
   const fireRateMult = bonus.fireRate || 1.0;
   inst.cooldown = def.fireRate / fireRateMult;
   inst.ammo--;
 
-  const dmgMult = bonus.dmg || 1.0;
+  // Dano = Base da Arma * Bônus do Mecha * Melhoria de Plasma do Terminal
+  const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L("dmg"));
   const dmg = Math.round(def.dmg * dmgMult);
   const z0 = player.z || 0;
+  const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue02.png";
 
   if (def.type === "spread") {
     const half = (def.count - 1) / 2;
@@ -962,7 +967,8 @@ function fireEquippedWeapon(player, inst, aimAngle) {
         x: player.x, y: player.y, z0,
         vx: Math.cos(angle) * def.spd,
         vy: Math.sin(angle) * def.spd,
-        dmg, life: def.range, f: "p", by: player.id
+        dmg, life: def.range, f: "p", by: player.id,
+        sprite: bulletSprite
       });
     }
   } else if (def.type === "grenade") {
@@ -971,7 +977,8 @@ function fireEquippedWeapon(player, inst, aimAngle) {
       x: player.x, y: player.y, z0,
       vx: Math.cos(aimAngle) * def.spd,
       vy: Math.sin(aimAngle) * def.spd,
-      dmg, life: def.range, aoe: def.aoe * aoeBonus, f: "bomb", by: player.id
+      dmg, life: def.range, aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
+      sprite: bulletSprite
     });
   } else {
     // Projétil comum ou perfurante
@@ -979,16 +986,17 @@ function fireEquippedWeapon(player, inst, aimAngle) {
       x: player.x, y: player.y, z0,
       vx: Math.cos(aimAngle) * def.spd,
       vy: Math.sin(aimAngle) * def.spd,
-      dmg, life: def.range, pierce: def.pierce || 0, f: "p", by: player.id
+      dmg, life: def.range, pierce: def.pierce || 0, f: "p", by: player.id,
+      sprite: bulletSprite
     });
   }
 
-  // Se a munição acabou neste tiro e for pente (magazine), entra em recarga na hora
   if (inst.ammo <= 0 && def.reloadType === "magazine") {
     inst.reloading = true;
     inst.reloadProgress = 0;
   }
 }
+
 
 // ===================== CONTROLES =====================
 const keys = {};
@@ -1367,22 +1375,39 @@ function updatePlayer(player, dt) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L("regen") * dt);
   }
 
+  // --- DISPARO E RECARGA INTEGRADOS A WEAPONS.JS ---
   const carcassCount = towIds(player).length;
   const jugglerRateFactor = mechType === "Juggler" ? Math.max(0, 1 - carcassCount * 0.25) : 1;
-  player.cd -= dt;
-  if (input.fire && player.cd <= 0 && jugglerRateFactor > 0) {
-    const count = inMecha ? st.shots : 1;
-    for (let index = 0; index < count; index++) {
-      const angle = player.aim + (index - (count - 1) / 2) * 0.12;
-      G.shots.push({
-        x: activeActor.x + Math.cos(angle) * 0.8, y: activeActor.y + Math.sin(angle) * 0.8,
-        z0: MAP.gz(activeActor.x, activeActor.y), // <-- guardar altura inicial
-        vx: Math.cos(angle) * 16, vy: Math.sin(angle) * 16,
-        dmg: inMecha ? st.dmg : 6, f: "p", life: 0.9,
-        ignoreTerrain: mechType === "Skipper" && inMecha, by: player.id
-      });
+
+  if (player.equippedWeapons && player.equippedWeapons.length > 0) {
+    updatePlayerWeapons(player, dt, !!input.fire);
+
+    if (input.fire && jugglerRateFactor > 0) {
+      for (const inst of player.equippedWeapons) {
+        if (inst.active) {
+          fireEquippedWeapon(player, inst, player.aim);
+        }
+      }
     }
-    player.cd = inMecha ? st.rof / jugglerRateFactor : 0.35;
+  } else {
+    // Modo piloto / fallback sem arma equipada
+    player.cd -= dt;
+    if (input.fire && player.cd <= 0) {
+      const angle = player.aim;
+      G.shots.push({
+        x: activeActor.x + Math.cos(angle) * 0.8,
+        y: activeActor.y + Math.sin(angle) * 0.8,
+        z0: MAP.gz(activeActor.x, activeActor.y),
+        vx: Math.cos(angle) * 16,
+        vy: Math.sin(angle) * 16,
+        dmg: inMecha ? st.dmg : 6,
+        f: "p",
+        life: 0.9,
+        ignoreTerrain: mechType === "Skipper" && inMecha,
+        by: player.id
+      });
+      player.cd = inMecha ? st.rof / jugglerRateFactor : 0.35;
+    }
   }
 
   if (input.pickup && inMecha) {
@@ -1419,6 +1444,7 @@ function updatePlayer(player, dt) {
   }
   for (const key of EDGES) input[key] = 0;
 }
+
 
 function useSpecial1(player, input) {
   const type = player.mechType;
@@ -1625,7 +1651,6 @@ function spawnEnemy(type = null, at = null) {
   });
 }
 
-
 // ===================== TIROS, IMPACTOS E MINAS =====================
 function spawnShotImpact(x, y, z = 0) {
   if (!G.impacts) G.impacts = [];
@@ -1704,7 +1729,6 @@ function updateShots(dt) {
   });
 }
 
-
 function splitBomb(bomb) {
   for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
     G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
@@ -1769,6 +1793,25 @@ function updateLoot(dt) {
 }
 
 function onBlueprint() {
+  // 50% de chance de liberar diagrama de arma do arsenal (descentralizado)
+  const allWeaponKeys = Object.keys(Wep.WEAPONS);
+  const lockedWeapons = allWeaponKeys.filter(id => 
+    G.players.some(p => !p.unlockedBlueprints?.includes(id))
+  );
+
+  if (lockedWeapons.length && Math.random() < 0.5) {
+    const rolled = lockedWeapons[Math.random() * lockedWeapons.length | 0];
+    for (const player of G.players) {
+      if (!player.unlockedBlueprints.includes(rolled)) {
+        player.unlockedBlueprints.push(rolled);
+      }
+    }
+    const def = Wep.WEAPONS[rolled];
+    say(`📜 Diagrama de Arma: ${def?.name || rolled}!`, "#38bdf8");
+    return;
+  }
+
+  // Caso contrário, segue para o pool de melhorias da barcaça
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
     G.loot.mat += 25;
@@ -1969,8 +2012,16 @@ function pack() {
       hp: Math.round(player.hp), maxHp: player.maxHp, wreck: player.wreck, respawn: player.respawn,
       specialCd: player.specialCd, special2Cd: player.special2Cd, captured: player.captured,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
-      tow: towIds(player)
+      tow: towIds(player),
+      // --- SINCRONIZAÇÃO DE ARMAS ---
+      weapons: (player.equippedWeapons || []).map(w => ({
+        id: w.id,
+        ammo: w.ammo,
+        maxAmmo: w.maxAmmo,
+        reloading: w.reloading
+      }))
     })),
+
     enemies: G.enemies.map(enemy => ({
       id: enemy.id, type: enemy.type, elite: enemy.elite, face: enemy.face,
       x: r2(enemy.x), y: r2(enemy.y), w: enemy.w, hp: Math.round(enemy.hp),
@@ -1982,7 +2033,8 @@ function pack() {
       z0: shot.z0 ?? 0,
       ang: Math.atan2(shot.vy, shot.vx),
       f: shot.f,
-      aoe: shot.aoe ? 1 : 0
+      aoe: shot.aoe ? 1 : 0,
+      sprite: shot.sprite || null
     })),
     impacts: (G.impacts || []).map(imp => ({
       x: r2(imp.x),
@@ -2156,7 +2208,6 @@ function drawCarcass(carcass) {
   ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
 }
 
-
 function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
   
@@ -2196,7 +2247,6 @@ function drawEnemy(enemy) {
     ctx.fillText("CAPTURADO", point.x, top - 6);
   }
 }
-
 
 function render() {
   ctx.fillStyle = "#0a0f1a";
@@ -2261,16 +2311,14 @@ function render() {
     const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
 
     if (shot.f === "p") {
-      const image = img("sprites/effects/laserBlue02.png");
+      const spritePath = shot.sprite || "sprites/effects/laserBlue02.png";
+      const image = img(spritePath);
       if (image) {
-        // Projeta o vetor do tiro para a tela isométrica
         const worldAngle = shot.ang ?? 0;
         const wx = Math.cos(worldAngle);
         const wy = Math.sin(worldAngle);
         const sx = (wx - wy) * (ISO.W / 2);
         const sy = (wx + wy) * (ISO.H / 2);
-
-        // Ângulo visual exato na tela (laserBlue02 original aponta para cima: -90 graus / -PI/2)
         const screenAngle = Math.atan2(sy, sx) + Math.PI / 2;
 
         ctx.save();
@@ -2342,8 +2390,6 @@ function render() {
   }
 }
 
-
-
 // ===================== HUD E TERMINAL =====================
 let hudT = 0;
 
@@ -2365,9 +2411,21 @@ function updateHUD(dt) {
   if (me) {
     const barge = view.barges[me.base];
     const mechName = me.mechType || "Watcher";
+
+    // --- FORMATAÇÃO DA MUNIÇÃO E ARMAS ---
+    let weaponText = "";
+    if (me.weapons && me.weapons.length > 0) {
+      weaponText = " • " + me.weapons.map(w => {
+        const def = Wep.WEAPONS[w.id];
+        const label = def?.name || w.id;
+        if (w.reloading) return `⏳ ${label}: Recarregando...`;
+        return `🔫 ${label}: ${w.ammo}/${w.maxAmmo}`;
+      }).join(" | ");
+    }
+
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
-      : `${mechName} ${me.hp}/${me.maxHp} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
+      : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
 
     const active = actorV(me);
     let promptText = "";
@@ -2394,6 +2452,7 @@ function updateHUD(dt) {
   }
   if (!$("term").classList.contains("hide")) renderTerminal();
 }
+
 
 const TERMINAL_CARD_REFS = new Map();
 
