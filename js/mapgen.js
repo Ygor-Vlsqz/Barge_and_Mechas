@@ -467,7 +467,6 @@ export function generateMap(base, players, seed, biome) {
     else if (isWater(top.base)) difficult[y * W + x] = 1;
   }
 
-  }
   upper.sort((a, b) => a.d - b.d); // ordenado uma vez só
 
   const inB = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
