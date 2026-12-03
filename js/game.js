@@ -6,6 +6,7 @@ import { mobileHud } from "./mobile-hud.js";
 import { MECHS } from "./mechs.js";
 import * as Wep from "./weapons.js";
 
+
 // ===================== CONFIGURAÇÃO =====================
 const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
 const DEV_CODE = "09041994";
