@@ -476,11 +476,6 @@ export function generateMap(base, players, seed, biome) {
   const gz = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); return inB(ix, iy) ? ground[iy * W + ix] : 0; };
   const rampWidth = (x, y) => { const ix = x | 0, iy = y | 0; return inB(ix, iy) ? rampW[iy * W + ix] : 0; };
 
-  const isDifficult = (x, y) => {
-    const ix = Math.floor(x), iy = Math.floor(y);
-    return inB(ix, iy) && difficult[iy * W + ix] === 1;
-  };
-
   // Bases: área plana 11x11 sem água, o mais longe possível umas das outras
   let s = (m.seed >>> 0) || 1;
   const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
