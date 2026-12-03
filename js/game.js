@@ -15,12 +15,24 @@ const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
 const FISH = "sprites/actors/enemies/fish_";
 
+const DIAGRAM_SPRITES = {
+  upgrade: "sprites/effects/things_bronze.png", // Melhorias gerais da barcaça/mecha
+  weapon:  "sprites/effects/things_silver.png", // Diagrama específico de arma
+  wild:    "sprites/effects/things_gold.png"    // Diagrama curinga
+};
+
+const WEAPON_SIZE_COSTS = {
+  small: 2,
+  medium: 3,
+  large: 4,
+  giant: 5
+};
+
 const PAINT_REGIONS = {
   panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },
   frame: { label: "Estrutura", mask: [255, 0, 0], cost: 2500 },
   details: { label: "Detalhes", mask: [0, 0, 255], cost: 10000 }
 };
-
 const PAINT_COLORS = {
   red: [225, 55, 65], blue: [55, 120, 245], green: [65, 200, 95],
   purple: [155, 85, 220], cyan: [45, 205, 220], orange: [245, 135, 45],
@@ -997,6 +1009,38 @@ function fireEquippedWeapon(player, inst, aimAngle) {
   }
 }
 
+function craftWeapon(player, weaponId) {
+  const def = Wep.WEAPONS[weaponId];
+  if (!def) return false;
+
+  // Custo por porte (small=2, medium=3, large=4, giant=5)
+  const size = def.size || "medium";
+  const cost = WEAPON_SIZE_COSTS[size] ?? 3;
+
+  const weaponDiag = G.loot.weaponDiag || 0;
+  const wildDiag = G.loot.wildDiag || 0;
+  const totalAvailable = weaponDiag + wildDiag;
+
+  if (totalAvailable < cost) {
+    say(`❌ Diagramas insuficientes para ${def.name} (Porte ${size}): precisa de ${cost}`, "#f87171");
+    return false;
+  }
+
+  // Gasta primeiro os diagramas normais de arma; o que faltar, desconta dos curingas
+  const usedWeaponDiag = Math.min(weaponDiag, cost);
+  const usedWildDiag = cost - usedWeaponDiag;
+
+  G.loot.weaponDiag -= usedWeaponDiag;
+  G.loot.wildDiag -= usedWildDiag;
+
+  if (!player.unlockedBlueprints.includes(weaponId)) {
+    player.unlockedBlueprints.push(weaponId);
+  }
+
+  say(`🛠️ ${def.name} fabricada! (-${usedWeaponDiag} Prata, -${usedWildDiag} Curinga)`, "#38bdf8");
+  return true;
+}
+
 
 // ===================== CONTROLES =====================
 const keys = {};
@@ -1631,8 +1675,11 @@ const FishWorld = {
       id: G.nid++, x: e.x, y: e.y, by: null,
       type: e.type, elite: e.elite, food: 4, mat: Math.round(5 + e.drop * 2)
     });
-    if (Math.random() < (e.elite ? 0.25 : 0.07)) {
-      G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y });
+    if (Math.random() < (e.elite ? 0.35 : 0.08)) {
+      // Sorteia o tipo de diagrama do drop
+      const roll = Math.random();
+      const kind = roll < 0.10 ? "wild" : (roll < 0.55 ? "weapon" : "upgrade");
+      G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind });
     }
     for (const p of G.players) if (p.captured === e.id) p.captured = null;
   }
@@ -1764,8 +1811,7 @@ function updateLoot(dt) {
       return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
     if (collected) {
-      G.loot.diag++;
-      onBlueprint();
+      onBlueprint(pickup.kind || "upgrade");
     }
     return !collected;
   });
@@ -1792,26 +1838,25 @@ function updateLoot(dt) {
   });
 }
 
-function onBlueprint() {
-  // 50% de chance de liberar diagrama de arma do arsenal (descentralizado)
-  const allWeaponKeys = Object.keys(Wep.WEAPONS);
-  const lockedWeapons = allWeaponKeys.filter(id => 
-    G.players.some(p => !p.unlockedBlueprints?.includes(id))
-  );
 
-  if (lockedWeapons.length && Math.random() < 0.5) {
-    const rolled = lockedWeapons[Math.random() * lockedWeapons.length | 0];
-    for (const player of G.players) {
-      if (!player.unlockedBlueprints.includes(rolled)) {
-        player.unlockedBlueprints.push(rolled);
-      }
-    }
-    const def = Wep.WEAPONS[rolled];
-    say(`📜 Diagrama de Arma: ${def?.name || rolled}!`, "#38bdf8");
+function onBlueprint(kind = "upgrade") {
+  // Inicializa acumuladores se ainda não existirem
+  G.loot.weaponDiag = G.loot.weaponDiag || 0;
+  G.loot.wildDiag = G.loot.wildDiag || 0;
+
+  if (kind === "wild") {
+    G.loot.wildDiag++;
+    say("🌟 Diagrama Curinga obtido! (Pode substituir qualquer diagrama)", "#fbbf24");
     return;
   }
 
-  // Caso contrário, segue para o pool de melhorias da barcaça
+  if (kind === "weapon") {
+    G.loot.weaponDiag++;
+    say(`⚪ Diagrama de Arma coletado! Total: ${G.loot.weaponDiag}`, "#e2e8f0");
+    return;
+  }
+
+  // --- DIAGRAMA DE UPGRADE (BRONZE) ---
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
     G.loot.mat += 25;
@@ -1833,6 +1878,7 @@ function onBlueprint() {
     say(`📘 ${upgrade.name} desbloqueado!`, "#c084fc");
   }
 }
+
 
 function buy(id) {
   const upgrade = UPG.find(item => item.id === id);
@@ -2003,14 +2049,33 @@ const r2 = number => Math.round(number * 100) / 100;
 
 function pack() {
   return {
-    t: "state", wave: G.wave, phase: G.phase, timer: G.timer,
-    left: G.toSpawn + G.enemies.length, loot: G.loot, lvl: G.lvl, parts: G.parts, votes: G.votes,
+    t: "state",
+    wave: G.wave,
+    phase: G.phase,
+    timer: G.timer,
+    left: G.toSpawn + G.enemies.length,
+    loot: G.loot,
+    lvl: G.lvl,
+    parts: G.parts,
+    votes: G.votes,
     players: G.players.map(player => ({
-      id: player.id, name: player.name, color: player.color, base: player.base,
-      mechType: player.mechType, mode: player.mode,
-      x: r2(player.x), y: r2(player.y), z: r2(player.z), aim: r2(player.aim),
-      hp: Math.round(player.hp), maxHp: player.maxHp, wreck: player.wreck, respawn: player.respawn,
-      specialCd: player.specialCd, special2Cd: player.special2Cd, captured: player.captured,
+      id: player.id,
+      name: player.name,
+      color: player.color,
+      base: player.base,
+      mechType: player.mechType,
+      mode: player.mode,
+      x: r2(player.x),
+      y: r2(player.y),
+      z: r2(player.z),
+      aim: r2(player.aim),
+      hp: Math.round(player.hp),
+      maxHp: player.maxHp,
+      wreck: player.wreck,
+      respawn: player.respawn,
+      specialCd: player.specialCd,
+      special2Cd: player.special2Cd,
+      captured: player.captured,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
       tow: towIds(player),
       // --- SINCRONIZAÇÃO DE ARMAS ---
@@ -2023,10 +2088,18 @@ function pack() {
     })),
 
     enemies: G.enemies.map(enemy => ({
-      id: enemy.id, type: enemy.type, elite: enemy.elite, face: enemy.face,
-      x: r2(enemy.x), y: r2(enemy.y), w: enemy.w, hp: Math.round(enemy.hp),
-      maxHp: Math.round(enemy.maxHp), capturedBy: enemy.capturedBy
+      id: enemy.id,
+      type: enemy.type,
+      elite: enemy.elite,
+      face: enemy.face,
+      x: r2(enemy.x),
+      y: r2(enemy.y),
+      w: enemy.w,
+      hp: Math.round(enemy.hp),
+      maxHp: Math.round(enemy.maxHp),
+      capturedBy: enemy.capturedBy
     })),
+
     shots: G.shots.map(shot => ({
       x: r2(shot.x),
       y: r2(shot.y),
@@ -2036,20 +2109,36 @@ function pack() {
       aoe: shot.aoe ? 1 : 0,
       sprite: shot.sprite || null
     })),
+
     impacts: (G.impacts || []).map(imp => ({
       x: r2(imp.x),
       y: r2(imp.y),
       z: imp.z ?? 0,
       stage: imp.t > imp.maxT * 0.5 ? 8 : 9
     })),
-    carcasses: G.carcasses.map(c => ({ id: c.id, type: c.type, elite: c.elite, x: r2(c.x), y: r2(c.y) })),
-    pickups: G.pickups.map(p => ({ x: p.x, y: p.y })),
+
+    carcasses: G.carcasses.map(c => ({
+      id: c.id,
+      type: c.type,
+      elite: c.elite,
+      x: r2(c.x),
+      y: r2(c.y)
+    })),
+
+    // --- SINCRONIZAÇÃO DE DIAGRAMAS (BRONZE, PRATA, OURO) ---
+    pickups: G.pickups.map(p => ({
+      x: r2(p.x),
+      y: r2(p.y),
+      kind: p.kind || "upgrade"
+    })),
+
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),
     fx: G.fx
   };
 }
+
 
 
 // ===================== DESENHO =====================
@@ -2289,7 +2378,19 @@ function render() {
   }
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
-  VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => ell(p.x, p.y, 0.3, "#c084fc")]));
+  VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
+    const point = ws(p.x, p.y, 0.2);
+    const spritePath = DIAGRAM_SPRITES[p.kind] || DIAGRAM_SPRITES.upgrade;
+    const image = img(spritePath);
+    if (image) {
+      const size = 32 * zoom;
+      ctx.drawImage(image, point.x - size / 2, point.y - size / 2, size, size);
+    } else {
+      const fallbackColor = p.kind === "wild" ? "#eab308" : (p.kind === "weapon" ? "#e2e8f0" : "#d97706");
+      ell(p.x, p.y, 0.3, fallbackColor);
+    }
+  }]));
+
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => {
     const point = ws(b.x, b.y, 1);
     const w = ISO.W * zoom * 0.9, h = ISO.H * zoom * 0.9;
