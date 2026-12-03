@@ -1421,7 +1421,8 @@ function updatePlayer(player, dt) {
 
   // --- DISPARO E RECARGA INTEGRADOS A WEAPONS.JS ---
   const carcassCount = towIds(player).length;
-  const jugglerRateFactor = mechType === "Juggler" ? Math.max(0, 1 - carcassCount * 0.25) : 1;
+  // Com limite de 20 carcaças, diminui 4% por carcaça (máx 80% de penalidade)
+  const jugglerRateFactor = mechType === "Juggler" ? Math.max(0.2, 1 - carcassCount * 0.04) : 1;
 
   if (player.equippedWeapons && player.equippedWeapons.length > 0) {
     updatePlayerWeapons(player, dt, !!input.fire);
@@ -1454,12 +1455,13 @@ function updatePlayer(player, dt) {
     }
   }
 
+  // --- LIMITE DE REBOQUE: 20 PARA JUGGLER, 10 PARA OS OUTROS ---
   if (input.pickup && inMecha) {
-    const limit = mechType === "Juggler" ? 4 : 1;
+    const limit = mechType === "Juggler" ? 20 : 10;
     const ids = towIds(player);
     if (ids.length < limit) {
       const carcass = G.carcasses.find(item =>
-        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2);
+        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5);
       if (carcass) {
         carcass.by = player.id;
         ids.push(carcass.id);
@@ -1469,14 +1471,15 @@ function updatePlayer(player, dt) {
   }
   if (input.drop) dropTow(player);
 
+  // Espaçamento em fila para suportar até 20 carcaças
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
   ids.forEach((id, index) => {
     const carcass = G.carcasses.find(item => item.id === id);
     const angle = activeActor.ang || player.aim;
-    const distance = 1.3 + index * 0.55;
+    const distance = 1.3 + index * 0.45;
     const targetX = activeActor.x - Math.cos(angle) * distance;
     const targetY = activeActor.y - Math.sin(angle) * distance;
-    const blend = Math.min(1, 8 * dt);
+    const blend = Math.min(1, 10 * dt);
     carcass.x += (targetX - carcass.x) * blend;
     carcass.y += (targetY - carcass.y) * blend;
   });
@@ -1488,6 +1491,7 @@ function updatePlayer(player, dt) {
   }
   for (const key of EDGES) input[key] = 0;
 }
+
 
 
 function useSpecial1(player, input) {
