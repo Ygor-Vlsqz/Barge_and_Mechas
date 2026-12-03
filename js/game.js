@@ -2107,17 +2107,29 @@ function render() {
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
 
-  // Tiros
+  // ===================== TIROS =====================
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
+
     if (shot.f === "p") {
       const image = img("sprites/effects/laserBlue02.png");
       if (image) {
-        const w = (image.naturalWidth || 13) * zoom;
-        const h = (image.naturalHeight || 37) * zoom;
+        // Projeta o vetor do tiro para a tela isométrica
+        const worldAngle = shot.ang ?? 0;
+        const wx = Math.cos(worldAngle);
+        const wy = Math.sin(worldAngle);
+        const sx = (wx - wy) * (ISO.W / 2);
+        const sy = (wx + wy) * (ISO.H / 2);
+
+        // Ângulo visual exato na tela (laserBlue02 original aponta para cima: -90 graus / -PI/2)
+        const screenAngle = Math.atan2(sy, sx) + Math.PI / 2;
+
         ctx.save();
         ctx.translate(point.x, point.y);
-        ctx.rotate((shot.ang ?? 0) + Math.PI / 2);
+        ctx.rotate(screenAngle);
+
+        const w = (image.naturalWidth || 13) * zoom * 0.8;
+        const h = (image.naturalHeight || 37) * zoom * 0.9;
         ctx.drawImage(image, -w / 2, -h / 2, w, h);
         ctx.restore();
       } else {
@@ -2134,14 +2146,15 @@ function render() {
     }
   }]));
 
-  // Impactos de tiros
+  // ===================== IMPACTOS =====================
   VIEW.impacts?.forEach(imp => list.push([dk(imp.x, imp.y), () => {
     const point = w2s(imp.x, imp.y, (imp.z ?? 0) + 0.35);
     const spriteName = imp.stage === 8 ? "laserBlue08.png" : "laserBlue09.png";
     const image = img(`sprites/effects/${spriteName}`);
     if (image) {
-      const w = (image.naturalWidth || 48) * zoom;
-      const h = (image.naturalHeight || 46) * zoom;
+      // Leve achatamento vertical para casar com a perspectiva do chão
+      const w = (image.naturalWidth || 48) * zoom * 0.85;
+      const h = (image.naturalHeight || 46) * zoom * 0.6;
       ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
     }
   }]));
@@ -2179,6 +2192,7 @@ function render() {
     );
   }
 }
+
 
 
 // ===================== HUD E TERMINAL =====================
