@@ -3,12 +3,12 @@ export const MECHS = {
   Juggler: {
     id: "Juggler",
     name: "Juggler",
-        sprite: "sprites/actors/Aegis Front.png",
+        sprite: "sprites/actors/mechs/Aegis Front.png",
     sprites: {
-      front: "sprites/actors/Aegis Front.png",
-      back: "sprites/actors/Aegis Back.png",
+      front: "sprites/actors/mechs/Aegis Front.png",
+      back: "sprites/actors/mechs/Aegis Back.png",
     },
-    hp: 220, speed: 4.6, damage: 20, rate: 0.11,
+    hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
 
     corpseAttractionMultiplier: 2,
     maxCarriedCorpses: 4,
@@ -44,12 +44,12 @@ export const MECHS = {
   Roamer: {
     id: "Roamer",
     name: "Roamer",
-    sprite: "sprites/actors/Ace Front.png",
+    sprite: "sprites/actors/mechs/Ace Front.png",
     sprites: {
-      Front: "sprites/actors/Ace Front.png",
-      back: "sprites/actors/Ace Back.png"
+      Front: "sprites/actors/mechsAce Front.png",
+      back: "sprites/actors/mechs/Ace Back.png"
     },
-    hp: 200, speed: 6.2, damage: 18, rate: 0.22,
+    hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
 
     movement: { flies: true, fastInStraightLines: true, slowInTurns: true },
 
@@ -73,13 +73,13 @@ export const MECHS = {
   Skipper: {
     id: "Skipper",
     name: "Skipper",
-    sprite: "sprites/actors/Sniper Front.png",
+    sprite: "sprites/actors/mechs/Sniper Front.png",
     sprites: {
-      front: "sprites/actors/Sniper Front.png",
-      back: "sprites/actors/Sniper Back.png",
+      front: "sprites/actors/mechs/Sniper Front.png",
+      back: "sprites/actors/mechs/Sniper Back.png",
     },
 
-    hp: 210, speed: 4.8, damage: 22, rate: 0.22,
+    hp: 2100, speed: 5.8, damage: 22, rate: 0.22,
 
     weapon: { ignoresCover: true },
 
@@ -92,10 +92,10 @@ export const MECHS = {
   Watcher: {
     id: "Watcher",
     name: "Watcher",
-        sprite: "sprites/actors/Assault Front.png",
+        sprite: "sprites/actors/mechs/Assault Front.png",
     sprites: {
-      front: "sprites/actors/Assault Front.png",
-      back: "sprites/actors/Assault Back.png",
+      front: "sprites/actors/mechs/Assault Front.png",
+      back: "sprites/actors/mechs/Assault Back.png",
     },
     hp: 240, speed: 4.2, damage: 20, rate: 0.22,
 

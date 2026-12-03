@@ -3,6 +3,7 @@ import { pollGamepad } from "./gamepad.js";
 import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import { mobileHud } from "./mobile-hud.js";
+import { MECHS } from "./mechs.js";
 
 // ===================== CONFIGURAÇÃO =====================
 const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
@@ -11,14 +12,7 @@ const SAVE_KEY = "mbarge_iso_v1";
 const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
 const PMAX = 60, MW = 1.6, PW = 0.5;
 const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
-const FISH = "sprites/actors/enemies/fish_";
-
-const MECHS = {
-  Juggler: { front: "sprites/actors/Aegis front.png", back: "sprites/actors/Aegis back.png", hp: 220, speed: 4.6, damage: 20, rate: 0.11 },
-  Roamer: { front: "sprites/actors/Ace Front.png", back: "sprites/actors/Ace Back.png", hp: 200, speed: 6.2, damage: 18, rate: 0.22 },
-  Skipper: { front: "sprites/actors/sniper Front.png", back: "sprites/actors/sniper Back.png", hp: 210, speed: 4.8, damage: 22, rate: 0.22 },
-  Watcher: { front: "sprites/actors/Assault Front.png", back: "sprites/actors/Assault Back.png", hp: 240, speed: 4.2, damage: 20, rate: 0.22 }
-};
+const FISH = "sprites/actors/menemies/fish_";
 
 const PAINT_REGIONS = {
   panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },
