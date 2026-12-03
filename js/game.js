@@ -4,6 +4,7 @@ import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import { mobileHud } from "./mobile-hud.js";
 import { MECHS } from "./mechs.js";
+import * as Wep from "./weapons.js";
 
 // ===================== CONFIGURAÇÃO =====================
 const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
@@ -808,6 +809,13 @@ function beginGame(seed, roster) {
 }
 
 function newGame(roster) {
+
+  player.weaponConfigIndex = 0; // Config 0 ou 1
+  player.unlockedBlueprints = ["blaster-a", "blaster-b"]; // Armas que o jogador possui o diagrama
+  player.equippedWeapons = [
+    Wep.createWeaponInstance("blaster-a") // Arma inicial
+  ];
+
   Fish.enemies.length = 0;
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
@@ -833,6 +841,127 @@ function newGame(roster) {
     };
   });
   return game;
+}
+// ===================== SISTEMA DE ARMAS =====================
+function getPlayerConfig(player) {
+  if (player.mode === "pilot") return Wep.PILOT_CONFIG;
+  const mechConfigs = Wep.MECH_CONFIGS[player.mechType] || Wep.MECH_CONFIGS["Watcher"];
+  return mechConfigs[player.weaponConfigIndex || 0];
+}
+
+function updatePlayerWeapons(player, dt, isShooting) {
+  const config = getPlayerConfig(player);
+  const bonus = config.bonus || {};
+  const reloadMultiplier = bonus.reloadSpd || 1.0;
+
+  for (const inst of player.equippedWeapons) {
+    const def = Wep.WEAPONS[inst.id];
+    if (!def) continue;
+
+    inst.cooldown = Math.max(0, inst.cooldown - dt);
+
+    // Lógica por tipo de recarga
+    if (def.reloadType === "magazine") {
+      if (inst.reloading) {
+        inst.reloadProgress += dt * reloadMultiplier;
+        if (inst.reloadProgress >= def.reloadTime) {
+          inst.ammo = def.magSize;
+          inst.reloading = false;
+          inst.reloadProgress = 0;
+        }
+      }
+    } else if (def.reloadType === "bullet") {
+      if (inst.ammo < def.magSize) {
+        inst.reloadProgress += dt * reloadMultiplier;
+        if (inst.reloadProgress >= def.reloadTime) {
+          inst.ammo++;
+          inst.reloadProgress = 0;
+        }
+      }
+    } else if (def.reloadType === "belt") {
+      if (isShooting) {
+        inst.idleTimer = 0;
+      } else {
+        inst.idleTimer += dt;
+        if (inst.idleTimer >= 0.3 && inst.ammo < def.magSize) {
+          inst.reloadProgress += dt * reloadMultiplier;
+          if (inst.reloadProgress >= def.reloadTime) {
+            inst.ammo++;
+            inst.reloadProgress = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+function fireEquippedWeapon(player, inst, aimAngle) {
+  const def = Wep.WEAPONS[inst.id];
+  const config = getPlayerConfig(player);
+  const bonus = config.bonus || {};
+
+  // Tentativa de atirar em recarga de magazine: falha e reseta a tentativa
+  if (def.reloadType === "magazine" && inst.reloading) {
+    fx(player.x, player.y, "TRAVADO", "#ef4444");
+    inst.reloadProgress = 0; // Reinicia a recarga por tentar atirar antes da hora
+    return;
+  }
+
+  // Se zerou munição, inicia recarga
+  if (inst.ammo <= 0) {
+    if (def.reloadType === "magazine") {
+      inst.reloading = true;
+      inst.reloadProgress = 0;
+    }
+    return;
+  }
+
+  if (inst.cooldown > 0) return;
+
+  // Aplica bônus da config
+  const fireRateMult = bonus.fireRate || 1.0;
+  inst.cooldown = def.fireRate / fireRateMult;
+  inst.ammo--;
+
+  const dmgMult = bonus.dmg || 1.0;
+  const dmg = Math.round(def.dmg * dmgMult);
+  const z0 = player.z || 0;
+
+  if (def.type === "spread") {
+    const half = (def.count - 1) / 2;
+    for (let i = 0; i < def.count; i++) {
+      const offset = (i - half) * (def.spreadAngle / half);
+      const angle = aimAngle + offset;
+      G.shots.push({
+        x: player.x, y: player.y, z0,
+        vx: Math.cos(angle) * def.spd,
+        vy: Math.sin(angle) * def.spd,
+        dmg, life: def.range, f: "p", by: player.id
+      });
+    }
+  } else if (def.type === "grenade") {
+    const aoeBonus = bonus.aoeRadius || 1.0;
+    G.shots.push({
+      x: player.x, y: player.y, z0,
+      vx: Math.cos(aimAngle) * def.spd,
+      vy: Math.sin(aimAngle) * def.spd,
+      dmg, life: def.range, aoe: def.aoe * aoeBonus, f: "bomb", by: player.id
+    });
+  } else {
+    // Projétil comum ou perfurante
+    G.shots.push({
+      x: player.x, y: player.y, z0,
+      vx: Math.cos(aimAngle) * def.spd,
+      vy: Math.sin(aimAngle) * def.spd,
+      dmg, life: def.range, pierce: def.pierce || 0, f: "p", by: player.id
+    });
+  }
+
+  // Se a munição acabou neste tiro e for pente (magazine), entra em recarga na hora
+  if (inst.ammo <= 0 && def.reloadType === "magazine") {
+    inst.reloading = true;
+    inst.reloadProgress = 0;
+  }
 }
 
 // ===================== CONTROLES =====================
@@ -1457,49 +1586,20 @@ const FishWorld = {
   }
 };
 
-const FISH_POOL = [
-  { type: "pink", w: 4, from: 1 }, { type: "blue", w: 3, from: 2 },
-  { type: "orange", w: 3, from: 2 }, { type: "green", w: 2, from: 3 },
-  { type: "red", w: 1, from: 4 }
-];
-
-function pickFish() {
-  const pool = FISH_POOL.filter(f => G.wave >= f.from);
-  let roll = Math.random() * pool.reduce((sum, f) => sum + f.w, 0);
-  return (pool.find(f => (roll -= f.w) < 0) || pool[0]).type;
-}
-
-function spawnEnemy(type = pickFish(), at = null) {
-  if (!Fish.TYPES[type]) return;
+function spawnEnemy(type = null, at = null) {
   const barge = G.barges[Math.random() * G.barges.length | 0];
-  const elite = Math.random() < Math.min(0.4, 0.03 + G.wave * 0.02);
-  const maxMul = Math.min(10, 1 + Math.floor(G.wave / 2));
-
-  for (let attempt = 0; attempt < 20; attempt++) {
-    let x, y;
-    if (at) {
-      x = at.x;
-      y = at.y;
-    } else {
-      const angle = Math.random() * 6.283;
-      const distance = 18 + Math.random() * 8;
-      x = Math.max(1.5, Math.min(MAP.w - 1.5, barge.x + Math.cos(angle) * distance));
-      y = Math.max(1.5, Math.min(MAP.h - 1.5, barge.y + Math.sin(angle) * distance));
-      if (blocked(x, y, 1, false, MAP.gz(barge.x, barge.y))) continue;
-    }
-    if (type === "pink") {
-      const n = 3 + Math.min(5, G.wave >> 1);
-      Fish.spawnPinkGroup(x, y, n, elite, maxMul);
-      Fish.enemies.slice(-n).forEach(e => fixPos(e, e.w));
-    } else {
-      const e = Fish.spawn(type, x, y, elite, maxMul);
-      fixPos(e, e.w);
-    }
-    return;
-  }
+  Fish.spawnWaveEnemy({
+    wave: G.wave,
+    at,
+    anchor: barge,
+    map: MAP,
+    isBlocked: blocked,
+    fixPos,
+    forcedType: type
+  });
 }
 
-// ===================== TIROS E MINAS =====================
+
 // ===================== TIROS, IMPACTOS E MINAS =====================
 function spawnShotImpact(x, y, z = 0) {
   if (!G.impacts) G.impacts = [];

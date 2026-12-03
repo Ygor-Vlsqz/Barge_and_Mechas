@@ -242,3 +242,66 @@ export function update(dt, W) {
     }
   }
 }
+
+// ===================== POOL DE ONDAS E GERENCIAMENTO =====================
+
+export const FISH_POOL = [
+  { type: "pink",   w: 4, from: 1 },
+  { type: "blue",   w: 3, from: 2 },
+  { type: "orange", w: 3, from: 2 },
+  { type: "green",  w: 2, from: 3 },
+  { type: "red",    w: 1, from: 4 }
+];
+
+export function pickTypeForWave(wave = 1) {
+  const pool = FISH_POOL.filter(f => wave >= f.from);
+  let roll = Math.random() * pool.reduce((sum, f) => sum + f.w, 0);
+  return (pool.find(f => (roll -= f.w) < 0) || pool[0]).type;
+}
+
+/**
+ * Spawna um inimigo ou bando decentralizado, lidando com tentativas de mapa e posicionamento.
+ */
+export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isBlocked = null, fixPos = null, forcedType = null }) {
+  const type = forcedType || pickTypeForWave(wave);
+  if (!TYPES[type]) return null;
+
+  const elite = Math.random() < Math.min(0.4, 0.03 + wave * 0.02);
+  const maxMul = Math.min(MAX_MULTIPLIER, 1 + Math.floor(wave / 2));
+
+  // Se já tiver posição fixa definida (ex: clique do mouse em modo dev)
+  if (at) {
+    if (type === "pink") {
+      const n = 3 + Math.min(5, wave >> 1);
+      spawnPinkGroup(at.x, at.y, n, elite, maxMul);
+      if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
+    } else {
+      const e = spawn(type, at.x, at.y, elite, maxMul);
+      if (fixPos) fixPos(e, e.w);
+    }
+    return;
+  }
+
+  // Posição procedural ao redor da barcaça (anchor)
+  if (!anchor || !map) return;
+  const targetZ = map.gz ? map.gz(anchor.x, anchor.y) : 0;
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const angle = Math.random() * Math.PI * 2;
+    const distance = 18 + Math.random() * 8;
+    const x = Math.max(1.5, Math.min(map.w - 1.5, anchor.x + Math.cos(angle) * distance));
+    const y = Math.max(1.5, Math.min(map.h - 1.5, anchor.y + Math.sin(angle) * distance));
+
+    if (isBlocked && isBlocked(x, y, 1, false, targetZ)) continue;
+
+    if (type === "pink") {
+      const n = 3 + Math.min(5, wave >> 1);
+      spawnPinkGroup(x, y, n, elite, maxMul);
+      if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
+    } else {
+      const e = spawn(type, x, y, elite, maxMul);
+      if (fixPos) fixPos(e, e.w);
+    }
+    return;
+  }
+}
