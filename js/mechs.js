@@ -3,10 +3,11 @@ export const MECHS = {
   Juggler: {
     id: "Juggler",
     name: "Juggler",
-        sprite: "sprites/actors/mechs/Aegis Front.png",
     sprites: {
       front: "sprites/actors/mechs/Aegis Front.png",
       back: "sprites/actors/mechs/Aegis Back.png",
+      frontMask: "sprites/actors/mechs/Aegis Front.mask.png",
+      backMask: "sprites/actors/mechs/Aegis Back.mask.png"
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
 
@@ -44,10 +45,11 @@ export const MECHS = {
   Roamer: {
     id: "Roamer",
     name: "Roamer",
-    sprite: "sprites/actors/mechs/Ace Front.png",
     sprites: {
       front: "sprites/actors/mechs/Ace Front.png",
-      back: "sprites/actors/mechs/Ace Back.png"
+      back: "sprites/actors/mechs/Ace Back.png",
+      frontMask: "sprites/actors/mechs/Ace Front.mask.png",
+      backMask: "sprites/actors/mechs/Ace Back.mask.png"
     },
     hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
 
@@ -73,10 +75,11 @@ export const MECHS = {
   Skipper: {
     id: "Skipper",
     name: "Skipper",
-    sprite: "sprites/actors/mechs/Sniper Front.png",
     sprites: {
       front: "sprites/actors/mechs/Sniper Front.png",
       back: "sprites/actors/mechs/Sniper Back.png",
+      frontMask: "sprites/actors/mechs/Sniper Front.mask.png",
+      backMask: "sprites/actors/mechs/Sniper Back.mask.png"
     },
 
     hp: 2100, speed: 5.8, damage: 22, rate: 0.22,
@@ -92,11 +95,13 @@ export const MECHS = {
   Watcher: {
     id: "Watcher",
     name: "Watcher",
-        sprite: "sprites/actors/mechs/Assault Front.png",
     sprites: {
       front: "sprites/actors/mechs/Assault Front.png",
       back: "sprites/actors/mechs/Assault Back.png",
-    },
+      frontMask: "sprites/actors/mechs/Assault Front.mask.png",
+      backMask: "sprites/actors/mechs/Assault Back.mask.png"
+    }
+,
     hp: 2400, speed: 4.2, damage: 20, rate: 0.22,
 
     movement: { type: "normal" },
