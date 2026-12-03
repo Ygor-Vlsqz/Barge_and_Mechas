@@ -274,9 +274,9 @@ function setupPaintPreview(panel) {
       if (caption.textContent !== title) caption.textContent = title;
 
       // Carrega as duas faces antes de precisar delas na sequência.
-      img(mech.front);
-      img(mech.back);
-      const path = mech[pose.side];
+      img(mech.sprites.front);
+      img(mech.sprites.back);
+      const path = mech.sprites[pose.side];
       const image = img(path);
       previewCtx.clearRect(0, 0, canvas.width, canvas.height);
       if (image) {

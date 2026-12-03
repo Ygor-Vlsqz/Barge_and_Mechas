@@ -452,7 +452,7 @@ export function generateMap(base, players, seed, biome) {
   const t = base?.tiles, avail = Array.isArray(t) ? t : t ? Object.keys(t) : undefined;
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
   const W = m.gridW, H = m.gridH, Ls = m.layers, NL = Ls.length;
-  const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), upper = [];
+  const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), difficult = new Uint8Array(W * H), upper = [];
   const rampW = m.rampW || new Uint8Array(W * H);
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -463,17 +463,19 @@ export function generateMap(base, players, seed, biome) {
       if (c && !(z + 1 < NL && Ls[z + 1][y][x])) { top = c; g = isSlope(c.base) ? z - 0.5 : z; break; }
     }
     ground[y * W + x] = g;
-    const difficult = new Uint8Array(W * H);
     if (!top) solid[y * W + x] = 1;
     else if (isWater(top.base)) difficult[y * W + x] = 1;
+  }
 
   }
   upper.sort((a, b) => a.d - b.d); // ordenado uma vez só
 
   const inB = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
   const isSolid = (x, y) => !inB(x, y) || solid[y * W + x] === 1;
+  const isDifficult = (x, y) => inB(x, y) && difficult[y * W + x] === 1;
   const gz = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); return inB(ix, iy) ? ground[iy * W + ix] : 0; };
   const rampWidth = (x, y) => { const ix = x | 0, iy = y | 0; return inB(ix, iy) ? rampW[iy * W + ix] : 0; };
+
   const isDifficult = (x, y) => {
     const ix = Math.floor(x), iy = Math.floor(y);
     return inB(ix, iy) && difficult[iy * W + ix] === 1;
