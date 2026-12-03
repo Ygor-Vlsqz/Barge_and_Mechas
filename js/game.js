@@ -809,39 +809,65 @@ function beginGame(seed, roster) {
 }
 
 function newGame(roster) {
-
-  player.weaponConfigIndex = 0; // Config 0 ou 1
-  player.unlockedBlueprints = ["blaster-a", "blaster-b"]; // Armas que o jogador possui o diagrama
-  player.equippedWeapons = [
-    Wep.createWeaponInstance("blaster-a") // Arma inicial
-  ];
-
   Fish.enemies.length = 0;
+
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
     loot: { mat: 15, diag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     nid: 1, _t: []
   };
+
   game.barges = MAP.bases.map(base => ({
     x: base.barge.x, y: base.barge.y, hp: 500, maxHp: 500, size: 2, cd: 0
   }));
+
   game.players = roster.map((entry, index) => {
     const baseIndex = Math.floor(index / 4) % MAP.bases.length;
     const spawn = MAP.bases[baseIndex].spawns[index % 4] || MAP.bases[baseIndex].spawns[0];
     const mechType = Object.hasOwn(MECHS, entry.mechType) ? entry.mechType : "Watcher";
     const baseStats = MECHS[mechType];
+
     return {
-      id: entry.id, name: entry.name, color: COLORS[index], base: baseIndex,
-      mechType, mode: "mecha",
-      x: spawn.x, y: spawn.y, z: 0, vz: 0, ang: -Math.PI / 2, aim: 0,
-      hp: baseStats.hp, maxHp: baseStats.hp, wreck: 0, respawn: 0,
+      id: entry.id,
+      name: entry.name,
+      color: COLORS[index],
+      base: baseIndex,
+      mechType,
+      mode: "mecha",
+      x: spawn.x,
+      y: spawn.y,
+      z: 0,
+      vz: 0,
+      ang: -Math.PI / 2,
+      aim: 0,
+      hp: baseStats.hp,
+      maxHp: baseStats.hp,
+      wreck: 0,
+      respawn: 0,
       pilot: { x: spawn.x, y: spawn.y, hp: PMAX, ang: 0 },
-      cd: 0, specialCd: 0, special2Cd: 0, tow: [], captured: null, dash: 0, input: {}
+      cd: 0,
+      specialCd: 0,
+      special2Cd: 0,
+      tow: [],
+      captured: null,
+      dash: 0,
+      input: {},
+
+      // --- SISTEMA DE ARMAS DESCENTRALIZADO ---
+      weaponConfigIndex: 0,
+      unlockedBlueprints: ["blaster-a", "blaster-b"],
+      equippedWeapons: [
+        Wep.createWeaponInstance("blaster-a")
+      ]
     };
   });
+
   return game;
 }
+
+
+
 // ===================== SISTEMA DE ARMAS =====================
 function getPlayerConfig(player) {
   if (player.mode === "pilot") return Wep.PILOT_CONFIG;
