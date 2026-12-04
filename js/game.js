@@ -3,7 +3,7 @@ import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
 import { MECHS } from "./mechs.js";
-import { setupMobile, mobileHud } from "./mobile-hud.js";
+import { mobileHud } from "./mobile-hud.js";
 import { createInputManager } from "./input-manager.js";
 import { ISO, DEV_CODE, SAVE_KEY, COLORS, PMAX, MW, PW, FISH, PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG, EDGES } from "./config.js";
 
