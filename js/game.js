@@ -262,6 +262,269 @@ function setupPaintPreview(panel) {
 
       img(mech.sprites.front);
       img(mech.sprites.back);
+import { Net } from "./net.js";
+import { loadBase, generateMap } from "./mapgen.js";
+import * as Fish from "./enemies.js";
+import * as Wep from "./weapons.js";
+import { MECHS } from "./mechs.js";
+import { setupMobile, mobileHud } from "./mobile-hud.js";
+import { createInputManager } from "./input-manager.js";
+import { ISO, DEV_CODE, SAVE_KEY, COLORS, PMAX, MW, PW, FISH, PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG, EDGES } from "./config.js";
+
+// Câmera e zoom precisam ser acessíveis ao input manager
+window.__mbarge_cam = { x: 30, y: 30 };
+window.__mbarge_zoom = 0.45;
+const cam = window.__mbarge_cam;
+let zoom = window.__mbarge_zoom;
+
+const cv = document.getElementById("game");
+if (!cv) throw new Error('Não encontrei <canvas id="game"> no HTML.');
+const ctx = cv.getContext("2d");
+const $ = id => document.getElementById(id);
+
+let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
+let matchPaint = new Map();
+const PAINT_CACHE = new Map();
+
+const S = {
+  myId: "host", online: false, isHost: true, code: null, roster: [],
+  device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
+  dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false }
+};
+
+let fps = 60;
+let vault;
+try {
+  vault = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"mat":0,"diag":0}');
+} catch {
+  vault = { mat: 0, diag: 0 };
+}
+const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
+
+// Rastreamento simples do mouse para o painel dev
+const mouse = { x: 0, y: 0 };
+cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+
+const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
+const DIAGRAM_SPRITES = {
+  upgrade: "sprites/effects/things_bronze.png",
+  weapon:  "sprites/effects/things_silver.png",
+  wild:    "sprites/effects/things_gold.png"
+};
+
+// Sprite da barcaça — ajuste o caminho se o arquivo tiver outro nome
+const BARGE_SPRITE = "sprites/actors/barge.png";
+
+// ===================== IMAGENS E PINTURA =====================
+const IMG = new Map();
+
+function img(file) {
+  if (!IMG.has(file)) {
+    const image = new Image();
+    image.src = encodeURI(file);
+    IMG.set(file, image);
+  }
+  const image = IMG.get(file);
+  return image.complete && image.naturalWidth ? image : null;
+}
+
+function normalizePaintColors(colors) {
+  return Object.fromEntries(PAINT_KEYS.map(region => {
+    const value = colors?.[region];
+    return [region, typeof value === "string" && Object.hasOwn(PAINT_COLORS, value) ? value : "original"];
+  }));
+}
+
+function readVaultPaint() {
+  const unlocked = Object.fromEntries(PAINT_KEYS.map(region => [
+    region, vault.paint?.unlocked?.[region] === true
+  ]));
+  const colors = normalizePaintColors(vault.paint?.colors);
+  for (const region of PAINT_KEYS) {
+    if (!unlocked[region]) colors[region] = "original";
+  }
+  return { unlocked, colors };
+}
+
+function getPaintedMechSprite(image, path, colors, report) {
+  const active = PAINT_KEYS.filter(region => Object.hasOwn(PAINT_COLORS, colors?.[region]));
+  if (!active.length) {
+    report?.("");
+    return image;
+  }
+
+  const key = `${path}|${PAINT_KEYS.map(region => colors[region]).join("|")}`;
+  if (PAINT_CACHE.has(key)) {
+    const cached = PAINT_CACHE.get(key);
+    PAINT_CACHE.delete(key);
+    PAINT_CACHE.set(key, cached);
+    report?.(cached.issue);
+    return cached.sprite;
+  }
+
+  const maskPath = path.replace(/\.png$/i, ".mask.png");
+  const maskName = maskPath.split("/").pop();
+  const mask = img(maskPath);
+  if (!mask) {
+    report?.(IMG.get(maskPath)?.complete
+      ? `Máscara não carregada: ${maskName}.`
+      : `Carregando máscara: ${maskName}…`);
+    return image;
+  }
+  if (mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
+    report?.(`A máscara ${maskName} precisa ter as mesmas dimensões do sprite.`);
+    return image;
+  }
+
+  const painted = document.createElement("canvas");
+  const maskCanvas = document.createElement("canvas");
+  painted.width = maskCanvas.width = image.naturalWidth;
+  painted.height = maskCanvas.height = image.naturalHeight;
+
+  const paintCtx = painted.getContext("2d", { willReadFrequently: true });
+  const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+  if (!paintCtx || !maskCtx) {
+    report?.("Não foi possível preparar a pintura no navegador.");
+    return image;
+  }
+
+  const palette = Array(3).fill(null);
+  for (const region of active) {
+    const channel = PAINT_REGIONS[region].mask.indexOf(255);
+    palette[channel] = { region, color: PAINT_COLORS[colors[region]] };
+  }
+
+  const found = new Set();
+  let sprite = image;
+  let issue = "";
+  try {
+    paintCtx.drawImage(image, 0, 0);
+    maskCtx.drawImage(mask, 0, 0);
+    const pixels = paintCtx.getImageData(0, 0, painted.width, painted.height);
+    const maskData = maskCtx.getImageData(0, 0, painted.width, painted.height).data;
+    const data = pixels.data;
+
+    for (let i = 0; i < data.length; i += 4) {
+      if (!data[i + 3] || !maskData[i + 3]) continue;
+      const r = maskData[i], g = maskData[i + 1], b = maskData[i + 2];
+      const channel = r >= 32 && r >= 2 * Math.max(g, b) ? 0
+        : g >= 32 && g >= 2 * Math.max(r, b) ? 1
+        : b >= 32 && b >= 2 * Math.max(r, g) ? 2 : -1;
+      const paint = palette[channel];
+      if (!paint) continue;
+      found.add(paint.region);
+
+      const brightness = Math.max(data[i], data[i + 1], data[i + 2]) / 255;
+      const strength = maskData[i + 3] / 255;
+      for (let c = 0; c < 3; c++) {
+        const tinted = paint.color[c] * brightness;
+        data[i + c] += (tinted - data[i + c]) * strength;
+      }
+    }
+    if (found.size) {
+      paintCtx.putImageData(pixels, 0, 0);
+      sprite = painted;
+    }
+    const missing = active.filter(region => !found.has(region));
+    if (missing.length) {
+      const labels = missing.map(region => PAINT_REGIONS[region].label).join(", ");
+      issue = `Sem marcação sobre o mecha em ${maskName}: ${labels}.`;
+    }
+  } catch (error) {
+    issue = `Não foi possível ler a máscara ${maskName}.`;
+    console.warn("Não foi possível aplicar a máscara:", path, error);
+  }
+
+  PAINT_CACHE.set(key, { sprite, issue });
+  if (PAINT_CACHE.size > PAINT_CACHE_MAX) PAINT_CACHE.delete(PAINT_CACHE.keys().next().value);
+  report?.(issue);
+  return sprite;
+}
+
+function setupPaintPreview(panel) {
+  const style = document.createElement("style");
+  style.textContent = `
+    #lobby > .box:has(#mech-paint-layout) { width: min(720px, 92vw); min-width: 0; }
+    #mech-paint { min-inline-size: 0; }
+    #mech-paint-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+    #mech-paint-controls { display: grid; gap: 8px; min-width: 0; }
+    #mech-paint-controls .paint-region { display: grid; gap: 6px; min-width: 0; }
+    #mech-paint-controls select { width: 100%; min-width: 0; }
+    #mech-paint-controls button { white-space: normal; }
+    #mech-paint-controls button[hidden] { display: none; }
+    #mech-paint-preview {
+      display: grid; gap: 6px; min-width: 0; margin: 0; padding: 10px;
+      border: 1px solid #334155; border-radius: 10px;
+      background: radial-gradient(ellipse at center, #1e3a50, #0b1220 75%);
+      text-align: center;
+    }
+    #mech-paint-preview figcaption { color: #bae6fd; font-weight: 700; }
+    #mech-paint-preview canvas { display: block; width: 100%; height: auto; max-width: 280px; margin: 0 auto; touch-action: auto; }
+    #mech-paint-preview-note { margin: 0; color: #fde68a; font-size: 12px; overflow-wrap: anywhere; }
+    #mech-paint-preview-note[hidden] { display: none; }
+    @media (max-width: 540px) {
+      #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
+      #mech-paint-preview { grid-row: 1; }
+      #mech-paint-preview canvas { max-width: 190px; }
+    }
+  `;
+  document.head.appendChild(style);
+
+  const layout = document.createElement("div");
+  layout.id = "mech-paint-layout";
+  const controls = document.createElement("div");
+  controls.id = "mech-paint-controls";
+  const figure = document.createElement("figure");
+  figure.id = "mech-paint-preview";
+  const caption = document.createElement("figcaption");
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 240;
+  canvas.setAttribute("aria-hidden", "true");
+  const previewCtx = canvas.getContext("2d");
+
+  const note = document.createElement("p");
+  note.id = "mech-paint-preview-note";
+  note.hidden = true;
+  function report(message) {
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = !message;
+  }
+
+  figure.append(caption, canvas, note);
+  layout.append(controls, figure);
+  for (const card of panel.querySelectorAll("[data-paint-region]")) controls.appendChild(card);
+  panel.insertBefore(layout, $("mech-paint-status"));
+
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const poses = [
+    { label: "Nordeste", side: "back", flip: false },
+    { label: "Sudeste", side: "front", flip: false },
+    { label: "Sudoeste", side: "front", flip: true },
+    { label: "Noroeste", side: "back", flip: true }
+  ];
+  const poseMs = 1000;
+  const spriteSize = 214;
+  let colors = normalizePaintColors();
+  let raf = 0, visible = false, startedAt = null, lastDraw = -Infinity;
+  caption.textContent = "Prévia do mecha";
+
+  function draw(now) {
+    raf = 0;
+    if (!visible) return;
+    if (now - lastDraw >= 32) {
+      startedAt ??= now;
+      lastDraw = now;
+      const selected = $("sel-mech")?.value;
+      const type = Object.hasOwn(MECHS, selected) ? selected : "Watcher";
+      const mech = MECHS[type];
+      const index = reducedMotion.matches ? 1 : Math.floor((now - startedAt) / poseMs) % poses.length;
+      const pose = poses[index];
+      const title = `${type} · ${pose.label}`;
+      if (caption.textContent !== title) caption.textContent = title;
+
+      img(mech.sprites.front);
+      img(mech.sprites.back);
       const path = mech.sprites[pose.side];
       const image = img(path);
       previewCtx.clearRect(0, 0, canvas.width, canvas.height);
@@ -388,8 +651,8 @@ function w2s(x, y, z = 0) {
     y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - z * ISO.Z * zoom + cv.height / 2
   };
 }
-const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
-const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + (MAP.gz(x, y) + 0.5) * 0.01;
+const ws = (x, y, z = 0) => w2s(x, y, z + (MAP?.gz ? MAP.gz(x, y) : 0));
+const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + ((MAP?.gz ? MAP.gz(x, y) : 0) + 0.5) * 0.01;
 
 function s2w(sx, sy) {
   const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
@@ -557,8 +820,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors });
-  } catch (error) {
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
 }
