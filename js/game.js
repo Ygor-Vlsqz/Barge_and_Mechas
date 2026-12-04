@@ -1,61 +1,17 @@
 import { Net } from "./net.js";
-import { pollGamepad } from "./gamepad.js";
 import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
-import { mobileHud } from "./mobile-hud.js";
 import { MECHS } from "./mechs.js";
+import { setupMobile, mobileHud } from "./mobile-hud.js";
+import { createInputManager } from "./input-manager.js";
+import { ISO, DEV_CODE, SAVE_KEY, COLORS, PMAX, MW, PW, FISH, PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG } from "./config.js";
 
-// ===================== CONFIGURAÇÃO =====================
-const ISO = { W: 220, H: 110, Z: 114, OFF: 118 };
-const DEV_CODE = "09041994";
-const SAVE_KEY = "mbarge_iso_v1";
-const COLORS = ["#38bdf8", "#f43f5e", "#22c55e", "#eab308", "#a855f7", "#f97316", "#14b8a6", "#ec4899"];
-const PMAX = 60, MW = 1.6, PW = 0.5;
-const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
-const FISH = "sprites/actors/enemies/fish_";
-
-const DIAGRAM_SPRITES = {
-  upgrade: "sprites/effects/things_bronze.png", // Melhorias gerais da barcaça/mecha
-  weapon:  "sprites/effects/things_silver.png", // Diagrama específico de arma
-  wild:    "sprites/effects/things_gold.png"    // Diagrama curinga
-};
-
-const WEAPON_SIZE_COSTS = {
-  small: 2,
-  medium: 3,
-  large: 4,
-  giant: 5
-};
-
-const PAINT_REGIONS = {
-  panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },
-  frame: { label: "Estrutura", mask: [255, 0, 0], cost: 2500 },
-  details: { label: "Detalhes", mask: [0, 0, 255], cost: 10000 }
-};
-const PAINT_COLORS = {
-  red: [225, 55, 65], blue: [55, 120, 245], green: [65, 200, 95],
-  purple: [155, 85, 220], cyan: [45, 205, 220], orange: [245, 135, 45],
-  white: [245, 245, 245], pink: [235, 95, 170]
-};
-
-const PAINT_KEYS = Object.keys(PAINT_REGIONS);
-const PAINT_CACHE = new Map();
-const PAINT_CACHE_MAX = 24;
-let matchPaint = new Map();
-
-const UPG = [
-  { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
-  { id: "rof", name: "Capacitor Rápido", desc: "+12% cadência", max: 5, cost: 20, w: 3 },
-  { id: "hull", name: "Chapas de Titânio", desc: "+40 HP do mecha", max: 6, cost: 22, w: 3 },
-  { id: "speed", name: "Propulsores", desc: "+8% velocidade", max: 5, cost: 18, w: 3 },
-  { id: "barge", name: "Anteparas", desc: "+100 HP da barcaça", max: 6, cost: 25, w: 3 },
-  { id: "regen", name: "Nanorreparo", desc: "Mecha regenera HP", max: 4, cost: 30, w: 2 },
-  { id: "turret", name: "Torreta da Barcaça", desc: "Barcaça atira sozinha", max: 4, cost: 35, w: 2 },
-  { id: "multi", name: "Canhão Múltiplo", desc: "+1 projétil", max: 3, cost: 40, w: 2 },
-  { id: "magnet", name: "Ímã de Sucata", desc: "Barcaça coleta carcaças", max: 5, cost: 30, w: 1, parts: 2 },
-  { id: "jump", name: "Saltadores Hidráulicos", desc: "Pulo mais alto", max: 3, cost: 30, w: 1, parts: 3 }
-];
+// Câmera e zoom precisam ser acessíveis ao input manager
+window.__mbarge_cam = { x: 30, y: 30 };
+window.__mbarge_zoom = 0.45;
+const cam = window.__mbarge_cam;
+let zoom = window.__mbarge_zoom;
 
 const cv = document.getElementById("game");
 if (!cv) throw new Error('Não encontrei <canvas id="game"> no HTML.');
@@ -63,6 +19,8 @@ const ctx = cv.getContext("2d");
 const $ = id => document.getElementById(id);
 
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
+let matchPaint = new Map();
+const PAINT_CACHE = new Map();
 
 const S = {
   myId: "host", online: false, isHost: true, code: null, roster: [],
@@ -70,8 +28,7 @@ const S = {
   dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false }
 };
 
-const cam = { x: 30, y: 30 };
-let zoom = 0.45, fps = 60;
+let fps = 60;
 let vault;
 try {
   vault = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"mat":0,"diag":0}');
@@ -79,6 +36,17 @@ try {
   vault = { mat: 0, diag: 0 };
 }
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
+
+// Rastreamento simples do mouse para o painel dev
+const mouse = { x: 0, y: 0 };
+cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+
+const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
+const DIAGRAM_SPRITES = {
+  upgrade: "sprites/items/diagram_bronze.png",
+  weapon: "sprites/items/diagram_silver.png",
+  wild: "sprites/items/diagram_gold.png"
+};
 
 // ===================== IMAGENS E PINTURA =====================
 const IMG = new Map();
@@ -172,7 +140,6 @@ function getPaintedMechSprite(image, path, colors, report) {
     for (let i = 0; i < data.length; i += 4) {
       if (!data[i + 3] || !maskData[i + 3]) continue;
       const r = maskData[i], g = maskData[i + 1], b = maskData[i + 2];
-      // Aceita pequenas variações do RGB, mas ignora cinza, preto e cores misturadas.
       const channel = r >= 32 && r >= 2 * Math.max(g, b) ? 0
         : g >= 32 && g >= 2 * Math.max(r, b) ? 1
         : b >= 32 && b >= 2 * Math.max(r, g) ? 2 : -1;
@@ -289,7 +256,6 @@ function setupPaintPreview(panel) {
       const title = `${type} · ${pose.label}`;
       if (caption.textContent !== title) caption.textContent = title;
 
-      // Carrega as duas faces antes de precisar delas na sequência.
       img(mech.sprites.front);
       img(mech.sprites.back);
       const path = mech.sprites[pose.side];
@@ -425,15 +391,6 @@ function s2w(sx, sy) {
   const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
   const b = (sy - cv.height / 2) / (ISO.H / 2 * zoom) + (cam.x + cam.y);
   return { x: (a + b) / 2, y: (b - a) / 2 };
-}
-
-function screenDirToWorld(sx, sy) {
-  const magnitude = Math.min(1, Math.hypot(sx, sy));
-  if (magnitude < 0.05) return { x: 0, y: 0 };
-  const a = sx / (ISO.W / 2), b = sy / (ISO.H / 2);
-  const x = (a + b) / 2, y = (b - a) / 2;
-  const length = Math.hypot(x, y) || 1;
-  return { x: x / length * magnitude, y: y / length * magnitude };
 }
 
 // ===================== INTERFACE =====================
@@ -828,8 +785,9 @@ function newGame(roster) {
 
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
-    loot: { mat: 15, diag: 0 }, lvl: {}, parts: {},
+    loot: { mat: 15, diag: 0, weaponDiag: 0, wildDiag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
+    impacts: [],
     nid: 1, _t: []
   };
 
@@ -869,7 +827,6 @@ function newGame(roster) {
       dash: 0,
       input: {},
 
-      // --- SISTEMA DE ARMAS DESCENTRALIZADO ---
       weaponConfigIndex: 0,
       unlockedBlueprints: ["blaster-a", "blaster-b"],
       equippedWeapons: [
@@ -880,8 +837,6 @@ function newGame(roster) {
 
   return game;
 }
-
-
 
 // ===================== SISTEMA DE ARMAS =====================
 function getPlayerConfig(player) {
@@ -901,7 +856,6 @@ function updatePlayerWeapons(player, dt, isShooting) {
 
     inst.cooldown = Math.max(0, inst.cooldown - dt);
 
-    // Lógica por tipo de recarga
     if (def.reloadType === "magazine") {
       if (inst.reloading) {
         inst.reloadProgress += dt * reloadMultiplier;
@@ -941,14 +895,12 @@ function fireEquippedWeapon(player, inst, aimAngle) {
   const config = getPlayerConfig(player);
   const bonus = config.bonus || {};
 
-  // Trava ao tentar atirar durante recarga de pente
   if (def.reloadType === "magazine" && inst.reloading) {
     fx(player.x, player.y, "TRAVADO", "#ef4444");
     inst.reloadProgress = 0;
     return;
   }
 
-  // Se esgotou, inicia recarga
   if (inst.ammo <= 0) {
     if (def.reloadType === "magazine") {
       inst.reloading = true;
@@ -959,12 +911,10 @@ function fireEquippedWeapon(player, inst, aimAngle) {
 
   if (inst.cooldown > 0) return;
 
-  // Cadência e consumo
   const fireRateMult = bonus.fireRate || 1.0;
   inst.cooldown = def.fireRate / fireRateMult;
   inst.ammo--;
 
-  // Dano = Base da Arma * Bônus do Mecha * Melhoria de Plasma do Terminal
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L("dmg"));
   const dmg = Math.round(def.dmg * dmgMult);
   const z0 = player.z || 0;
@@ -973,7 +923,7 @@ function fireEquippedWeapon(player, inst, aimAngle) {
   if (def.type === "spread") {
     const half = (def.count - 1) / 2;
     for (let i = 0; i < def.count; i++) {
-      const offset = (i - half) * (def.spreadAngle / half);
+      const offset = half === 0 ? 0 : (i - half) * (def.spreadAngle / half);
       const angle = aimAngle + offset;
       G.shots.push({
         x: player.x, y: player.y, z0,
@@ -993,7 +943,6 @@ function fireEquippedWeapon(player, inst, aimAngle) {
       sprite: bulletSprite
     });
   } else {
-    // Projétil comum ou perfurante
     G.shots.push({
       x: player.x, y: player.y, z0,
       vx: Math.cos(aimAngle) * def.spd,
@@ -1013,7 +962,6 @@ function craftWeapon(player, weaponId) {
   const def = Wep.WEAPONS[weaponId];
   if (!def) return false;
 
-  // Custo por porte (small=2, medium=3, large=4, giant=5)
   const size = def.size || "medium";
   const cost = WEAPON_SIZE_COSTS[size] ?? 3;
 
@@ -1026,7 +974,6 @@ function craftWeapon(player, weaponId) {
     return false;
   }
 
-  // Gasta primeiro os diagramas normais de arma; o que faltar, desconta dos curingas
   const usedWeaponDiag = Math.min(weaponDiag, cost);
   const usedWildDiag = cost - usedWeaponDiag;
 
@@ -1041,144 +988,24 @@ function craftWeapon(player, weaponId) {
   return true;
 }
 
-
 // ===================== CONTROLES =====================
-const keys = {};
-const mouse = { x: 0, y: 0, down: false, t: 0 };
-const edges = { toggle: 0, pickup: 0, drop: 0, special1: 0, jump: 0 };
-let mobFire = false, mobSpecial2 = false;
-
-function K() {
-  if (S.device === "mobile") return { toggle: "", pickup: "", drop: "", interact: "", stay: "", leave: "" };
-  if (S.inputMode === "gamepad") return { toggle: "(A)", pickup: "(Y)", drop: "(X)", interact: "(Y)", stay: "Y", leave: "X" };
-  return { toggle: "[F]", pickup: "[Q]", drop: "[E]", interact: "[Q]", stay: "Y", leave: "N" };
-}
-
-addEventListener("keydown", event => {
-  if (typeof event.key !== "string") return;
-  if (event.target?.tagName === "INPUT" || event.target?.tagName === "SELECT") return;
-  const key = event.key.toLowerCase();
-  if (!keys[key]) {
-    if (key === "f") edges.toggle = 1;
-    if (key === "q") edges.pickup = 1;
-    if (key === "e") edges.drop = 1;
-    if (key === "1") edges.special1 = 1;
-    if (key === " ") edges.jump = 1;
-    if (key === "escape") togglePause();
-    if (key === "y") vote("stay");
-    if (key === "n") vote("leave");
-    if (key === "+" || key === "=") zoom = Math.min(1.2, zoom * 1.1);
-    if (key === "-") zoom = Math.max(0.18, zoom * 0.9);
-  }
-  keys[key] = true;
-  if (key === " ") event.preventDefault();
-});
-
-addEventListener("keyup", event => {
-  if (typeof event.key === "string") keys[event.key.toLowerCase()] = false;
-});
-cv.addEventListener("mousemove", event => {
-  mouse.x = event.clientX;
-  mouse.y = event.clientY;
-  mouse.t = performance.now();
-});
-cv.addEventListener("mousedown", event => {
-  if (event.button === 0) mouse.down = true;
-  mouse.t = performance.now();
-});
-addEventListener("mouseup", () => mouse.down = false);
-cv.addEventListener("contextmenu", event => event.preventDefault());
-cv.addEventListener("wheel", event => {
-  event.preventDefault();
-  zoom = Math.min(1.2, Math.max(0.18, zoom * (event.deltaY < 0 ? 1.1 : 0.9)));
-}, { passive: false });
-
-function setupMobile() {
-  mobileHud.enable();
-}
-
 const myP = () => VIEW?.players.find(player => player.id === S.myId);
 const actorV = player => player.mode === "mecha" ? player : player.pilot;
 
-function readInput() {
-  const gamepad = S.inputMode === "gamepad" ? pollGamepad() : null;
-  const me = myP();
-  let hud = null;
+const inputManager = createInputManager({
+  state: S,
+  getView: () => VIEW,
+  myP,
+  actorV,
+  onTerminal: toggleTerminal,
+  onVoteStay: () => vote("stay"),
+  onVoteLeave: () => vote("leave"),
+  onPause: togglePause
+});
 
-  if (S.device === "mobile") {
-    mobileHud.setCarrying(me ? towIds(me).length : 0);
-    hud = mobileHud.read();
-    for (const key of EDGES) if (hud[key]) edges[key] = 1;
-    mobFire = hud.fire;
-    mobSpecial2 = hud.special2;
-  }
-
-  if (gamepad) {
-    if (gamepad.toggleSuit) edges.toggle = 1;
-    if (gamepad.special) edges.special1 = 1;
-    if (gamepad.jump) edges.jump = 1;
-    mobSpecial2 = !!gamepad.special2;
-    if (gamepad.pickup) {
-      if (VIEW?.phase === "vote") vote("stay");
-      else edges.pickup = 1;
-    }
-    if (gamepad.drop) {
-      if (VIEW?.phase === "vote") vote("leave");
-      else edges.drop = 1;
-    }
-    if (gamepad.pause) togglePause();
-    if (gamepad.select) toggleTerminal();
-  }
-
-  const sx = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0)
-    + (hud?.moveX || 0) + (gamepad?.moveX || 0);
-  const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
-    + (hud?.moveY || 0) + (gamepad?.moveY || 0);
-  const movement = screenDirToWorld(sx, sy);
-  let ax = null, ay = null;
-
-  if (me && S.device === "pc" && performance.now() - mouse.t < 3000) {
-    const actor = actorV(me);
-    const target = s2w(mouse.x, mouse.y);
-    ax = target.x - actor.x;
-    ay = target.y - actor.y;
-  }
-  if (hud?.fire) {
-    const aim = screenDirToWorld(hud.aimX, hud.aimY);
-    ax = aim.x * 4;
-    ay = aim.y * 4;
-  }
-
-  if (edges.pickup && me && VIEW) {
-    const actor = actorV(me);
-    const barge = VIEW.barges[me.base];
-    const nearB = barge && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
-      && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
-    const nearCarcass = VIEW.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
-    if (nearB && !nearCarcass && !me.tow?.length) {
-      edges.pickup = 0;
-      toggleTerminal();
-    }
-  }
-
-  let targetX = null, targetY = null;
-  if (me && ax != null) {
-    const actor = actorV(me);
-    targetX = actor.x + ax;
-    targetY = actor.y + ay;
-  }
-  return {
-    mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
-    fire: !!((mouse.down && S.device === "pc") || mobFire || gamepad?.fire),
-    toggle: !!edges.toggle, pickup: !!edges.pickup, drop: !!edges.drop,
-    special1: !!edges.special1, jump: !!edges.jump,
-    special2: !!(mobSpecial2 || keys["2"] || gamepad?.special2)
-  };
-}
-
-const clearEdges = () => {
-  for (const key of EDGES) edges[key] = 0;
-};
+const K = () => inputManager.hints();
+const readInput = () => inputManager.read();
+const clearEdges = () => inputManager.clear();
 
 // ===================== SIMULAÇÃO DO HOST =====================
 const L = id => G.lvl[id] || 0;
@@ -1326,7 +1153,6 @@ function update(dt) {
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
 
-
 function updatePlayer(player, dt) {
   const input = player.input || {};
   const st = stats(player);
@@ -1419,9 +1245,7 @@ function updatePlayer(player, dt) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L("regen") * dt);
   }
 
-  // --- DISPARO E RECARGA INTEGRADOS A WEAPONS.JS ---
   const carcassCount = towIds(player).length;
-  // Com limite de 20 carcaças, diminui 4% por carcaça (máx 80% de penalidade)
   const jugglerRateFactor = mechType === "Juggler" ? Math.max(0.2, 1 - carcassCount * 0.04) : 1;
 
   if (player.equippedWeapons && player.equippedWeapons.length > 0) {
@@ -1435,14 +1259,13 @@ function updatePlayer(player, dt) {
       }
     }
   } else {
-    // Modo piloto / fallback sem arma equipada
     player.cd -= dt;
     if (input.fire && player.cd <= 0) {
       const angle = player.aim;
       G.shots.push({
         x: activeActor.x + Math.cos(angle) * 0.8,
         y: activeActor.y + Math.sin(angle) * 0.8,
-        z0: MAP.gz(activeActor.x, activeActor.y),
+        z0: (MAP.gz ? MAP.gz(activeActor.x, activeActor.y) : (player.layer ?? 0)) + (inMecha ? (player.z || 0) + 0.5 : 0.2),
         vx: Math.cos(angle) * 16,
         vy: Math.sin(angle) * 16,
         dmg: inMecha ? st.dmg : 6,
@@ -1455,7 +1278,6 @@ function updatePlayer(player, dt) {
     }
   }
 
-  // --- LIMITE DE REBOQUE: 20 PARA JUGGLER, 10 PARA OS OUTROS ---
   if (input.pickup && inMecha) {
     const limit = mechType === "Juggler" ? 20 : 10;
     const ids = towIds(player);
@@ -1471,7 +1293,6 @@ function updatePlayer(player, dt) {
   }
   if (input.drop) dropTow(player);
 
-  // Espaçamento em fila para suportar até 20 carcaças
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
   ids.forEach((id, index) => {
     const carcass = G.carcasses.find(item => item.id === id);
@@ -1491,8 +1312,6 @@ function updatePlayer(player, dt) {
   }
   for (const key of EDGES) input[key] = 0;
 }
-
-
 
 function useSpecial1(player, input) {
   const type = player.mechType;
@@ -1680,7 +1499,6 @@ const FishWorld = {
       type: e.type, elite: e.elite, food: 4, mat: Math.round(5 + e.drop * 2)
     });
     if (Math.random() < (e.elite ? 0.35 : 0.08)) {
-      // Sorteia o tipo de diagrama do drop
       const roll = Math.random();
       const kind = roll < 0.10 ? "wild" : (roll < 0.55 ? "weapon" : "upgrade");
       G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind });
@@ -1722,14 +1540,12 @@ function updateShots(dt) {
     shot.y += shot.vy * dt;
     if ((shot.life -= dt) <= 0) return false;
 
-    // Colisão com terreno
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(shot);
       spawnShotImpact(shot.x, shot.y, shot.z0 ?? 0);
       return false;
     }
 
-    // Bomba do Watcher
     if (shot.f === "bomb") {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.3);
@@ -1741,7 +1557,6 @@ function updateShots(dt) {
       return true;
     }
 
-    // Tiro do Mecha / Jogador
     if (shot.f === "p") {
       const block = G.blocks.find(item => item.hp > 0 && Math.hypot(item.x - shot.x, item.y - shot.y) < 0.8);
       if (block) {
@@ -1761,7 +1576,6 @@ function updateShots(dt) {
         return false;
       }
     } else if (shot.f === "e") {
-      // Tiro de Mobs
       const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
       if (target) {
         if (shot.aoe) {
@@ -1842,9 +1656,7 @@ function updateLoot(dt) {
   });
 }
 
-
 function onBlueprint(kind = "upgrade") {
-  // Inicializa acumuladores se ainda não existirem
   G.loot.weaponDiag = G.loot.weaponDiag || 0;
   G.loot.wildDiag = G.loot.wildDiag || 0;
 
@@ -1860,7 +1672,6 @@ function onBlueprint(kind = "upgrade") {
     return;
   }
 
-  // --- DIAGRAMA DE UPGRADE (BRONZE) ---
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
     G.loot.mat += 25;
@@ -1882,7 +1693,6 @@ function onBlueprint(kind = "upgrade") {
     say(`📘 ${upgrade.name} desbloqueado!`, "#c084fc");
   }
 }
-
 
 function buy(id) {
   const upgrade = UPG.find(item => item.id === id);
@@ -1981,53 +1791,144 @@ function gameOver() {
 function buildDev() {
   const panel = $("devp");
   panel.classList.remove("hide");
-  panel.innerHTML = "<b style='color:#fbbf24'>🛠️ DEV</b>";
+  panel.replaceChildren();
+
+  const style = document.createElement("style");
+  style.textContent = `
+    #devp {
+      position: fixed; top: 10px; right: 10px; z-index: 9999;
+      max-height: 85vh; width: 280px; overflow-y: auto;
+      background: rgba(15, 23, 42, 0.95); border: 2px solid #fbbf24;
+      border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11px;
+      color: #f1f5f9; box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    }
+    #devp h4 { margin: 8px 0 4px; color: #38bdf8; border-bottom: 1px solid #334155; padding-bottom: 2px; }
+    #devp .dev-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px; }
+    #devp label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+    #devp button {
+      background: #1e293b; color: #f8fafc; border: 1px solid #475569;
+      padding: 4px 6px; border-radius: 4px; font-size: 10px; text-align: left;
+      cursor: pointer;
+    }
+    #devp button:hover { background: #334155; border-color: #fbbf24; }
+  `;
+  panel.appendChild(style);
+
+  const title = document.createElement("div");
+  title.innerHTML = "<b style='color:#fbbf24;font-size:13px;'>🛠️ PAINEL DEV (Expedição)</b>";
+  panel.appendChild(title);
+
+  const flagsHeader = document.createElement("h4");
+  flagsHeader.textContent = "⚡ Modos & Visores";
+  panel.appendChild(flagsHeader);
+
+  const flagsGrid = document.createElement("div");
+  flagsGrid.className = "dev-grid";
   [
-    ["freeze", "Pausar mobs", 1], ["god", "Invencível", 1], ["oneshot", "One-shot kill", 1],
-    ["nums", "Números de dano"], ["hitbox", "Mostrar hitboxes"], ["fps", "FPS / entidades"]
+    ["god", "Invencível", 1],
+    ["freeze", "Pausar Mobs", 1],
+    ["oneshot", "1-Hit Kill", 1],
+    ["nums", "Dano Flutuante"],
+    ["hitbox", "Hitboxes"],
+    ["fps", "Info / FPS"]
   ].forEach(([key, label, net]) => {
     const item = document.createElement("label");
-    item.innerHTML = `<input type="checkbox"> ${label}`;
-    item.firstChild.onchange = event => {
-      S.dev[key] = event.target.checked;
-      if (net && !S.isHost) Net.send({ t: "devflag", k: key, v: event.target.checked });
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = !!S.dev[key];
+    check.onchange = e => {
+      S.dev[key] = e.target.checked;
+      if (net && !S.isHost) Net.send({ t: "devflag", k: key, v: e.target.checked });
     };
-    panel.appendChild(item);
+    item.append(check, label);
+    flagsGrid.appendChild(item);
   });
+  panel.appendChild(flagsGrid);
+
+  const resHeader = document.createElement("h4");
+  resHeader.textContent = "📦 Diagramas & Armamento";
+  panel.appendChild(resHeader);
+
+  const resGrid = document.createElement("div");
+  resGrid.className = "dev-grid";
   [
-    ["spawn5", "Spawnar 5 mobs"], ["fish_pink", "🐟 Rosa (mouse)"],
-    ["fish_red", "🐟 Vermelho (mouse)"], ["fish_blue", "🐟 Azul (mouse)"],
-    ["fish_green", "🐟 Verde (mouse)"], ["fish_orange", "🐟 Laranja (mouse)"],
-    ["heal", "Curar barcaça"], ["healme", "Curar meu mecha"], ["mat", "+100 Mat"],
-    ["diag", "+1 Diagrama"], ["kill", "Matar todos"], ["skip", "Pular onda"],
-    ["vote", "Forçar votação"], ["unlock", "Liberar todos upgrades"], ["tp", "Teleporte p/ mouse"]
+    ["mat100", "+500 Mat"],
+    ["diag_bronze", "🥉 Drop Bronze (Up)"],
+    ["diag_silver", "🥈 Drop Prata (Arma)"],
+    ["diag_gold", "🌟 Drop Curinga"],
+    ["unlock_wep", "🔓 Todas Armas"],
+    ["refill_ammo", "🔄 Recarregar Pente"],
+    ["spawn_carcass", "🥩 Spawn Carcaça"],
+    ["unlock_upg", "⬆️ Máx Upgrades"]
   ].forEach(([action, label]) => {
-    const button = document.createElement("button");
-    button.textContent = label;
-    button.onclick = () => {
-      const point = s2w(mouse.x, mouse.y);
-      act({ t: "dev", a: action, x: point.x, y: point.y });
+    const btn = document.createElement("button");
+    btn.textContent = label;
+    btn.onclick = () => {
+      const pt = s2w(mouse.x, mouse.y);
+      act({ t: "dev", a: action, x: pt.x, y: pt.y });
     };
-    panel.appendChild(button);
+    resGrid.appendChild(btn);
   });
+  panel.appendChild(resGrid);
+
+  const playHeader = document.createElement("h4");
+  playHeader.textContent = "🚀 Jogador & Barcaça";
+  panel.appendChild(playHeader);
+
+  const playGrid = document.createElement("div");
+  playGrid.className = "dev-grid";
+  [
+    ["healme", "💚 Curar Meu Mecha"],
+    ["heal", "🚢 Curar Barcaça"],
+    ["tp", "🌀 TP p/ Mouse"],
+    ["kill", "💀 Matar Inimigos"],
+    ["skip", "⏭️ Pular Onda"],
+    ["vote", "🗳️ Forçar Votação"]
+  ].forEach(([action, label]) => {
+    const btn = document.createElement("button");
+    btn.textContent = label;
+    btn.onclick = () => {
+      const pt = s2w(mouse.x, mouse.y);
+      act({ t: "dev", a: action, x: pt.x, y: pt.y });
+    };
+    playGrid.appendChild(btn);
+  });
+  panel.appendChild(playGrid);
+
+  const spawnHeader = document.createElement("h4");
+  spawnHeader.textContent = "🐟 Inimigos (no cursor)";
+  panel.appendChild(spawnHeader);
+
+  const spawnGrid = document.createElement("div");
+  spawnGrid.className = "dev-grid";
+  [
+    ["fish_pink", "🐟 Rosa"],
+    ["fish_red", "🐟 Vermelho"],
+    ["fish_blue", "🐟 Azul"],
+    ["fish_green", "🐟 Verde"],
+    ["fish_orange", "🐟 Laranja"],
+    ["spawn5", "🌊 Onda +5 Mobs"]
+  ].forEach(([action, label]) => {
+    const btn = document.createElement("button");
+    btn.textContent = label;
+    btn.onclick = () => {
+      const pt = s2w(mouse.x, mouse.y);
+      act({ t: "dev", a: action, x: pt.x, y: pt.y });
+    };
+    spawnGrid.appendChild(btn);
+  });
+  panel.appendChild(spawnGrid);
 }
 
 function devAction(data) {
   if (!G) return;
-  if (data.a.startsWith("fish_")) return spawnEnemy(data.a.slice(5), { x: data.x, y: data.y });
+  if (data.a.startsWith("fish_")) {
+    return spawnEnemy(data.a.slice(5), { x: data.x, y: data.y });
+  }
+
   const player = G.players.find(item => item.id === data.id);
   const actions = {
     spawn5: () => { for (let i = 0; i < 5; i++) spawnEnemy(); },
-    heal: () => G.barges.forEach(barge => barge.hp = barge.maxHp),
-    healme: () => {
-      if (player) {
-        player.hp = player.maxHp;
-        player.wreck = 0;
-        player.pilot.hp = PMAX;
-      }
-    },
-    mat: () => G.loot.mat += 100,
-    diag: () => { G.loot.diag++; onBlueprint(); },
     kill: () => G.enemies.forEach(enemy => enemy.hp = 0),
     skip: () => { G.enemies.length = 0; G.toSpawn = 0; },
     vote: () => {
@@ -2036,15 +1937,73 @@ function devAction(data) {
       G.enemies.length = 0;
       G.toSpawn = 0;
     },
-    unlock: () => UPG.forEach(upgrade => G.lvl[upgrade.id] = Math.max(1, G.lvl[upgrade.id] || 0)),
+
+    heal: () => G.barges.forEach(barge => barge.hp = barge.maxHp),
+    healme: () => {
+      if (player) {
+        player.hp = player.maxHp;
+        player.wreck = 0;
+        player.pilot.hp = PMAX;
+      }
+    },
     tp: () => {
       if (player) {
         const actor = actorV(player);
         actor.x = data.x;
         actor.y = data.y;
       }
+    },
+
+    mat100: () => { G.loot.mat += 500; say("🛠️ DEV: +500 Mat adicionados", "#38bdf8"); },
+    spawn_carcass: () => {
+      G.carcasses.push({
+        id: G.nid++,
+        x: data.x,
+        y: data.y,
+        by: null,
+        type: "pink",
+        elite: false,
+        food: 4,
+        mat: 20
+      });
+      say("🥩 DEV: Carcaça gerada no mouse", "#6ee7b7");
+    },
+
+    diag_bronze: () => {
+      G.pickups.push({ id: G.nid++, x: data.x, y: data.y, kind: "upgrade" });
+      say("🥉 DEV: Diagrama Bronze (Upgrades) no cursor", "#d97706");
+    },
+    diag_silver: () => {
+      G.pickups.push({ id: G.nid++, x: data.x, y: data.y, kind: "weapon" });
+      say("🥈 DEV: Diagrama Prata (Arma) no cursor", "#e2e8f0");
+    },
+    diag_gold: () => {
+      G.pickups.push({ id: G.nid++, x: data.x, y: data.y, kind: "wild" });
+      say("🌟 DEV: Diagrama Curinga (Ouro) no cursor", "#fbbf24");
+    },
+
+    unlock_wep: () => {
+      if (player && Wep?.WEAPONS) {
+        player.unlockedBlueprints = Object.keys(Wep.WEAPONS);
+        say("🔓 DEV: Todos os blueprints de armas liberados!", "#38bdf8");
+      }
+    },
+    refill_ammo: () => {
+      if (player?.equippedWeapons) {
+        player.equippedWeapons.forEach(w => {
+          w.ammo = w.maxAmmo ?? w.ammo;
+          w.reloading = false;
+          w.reloadProgress = 0;
+        });
+        say("🔄 DEV: Munição de todas as armas recarregada!", "#38bdf8");
+      }
+    },
+    unlock_upg: () => {
+      UPG.forEach(upgrade => G.lvl[upgrade.id] = upgrade.max);
+      say("⬆️ DEV: Todos upgrades no nível máximo!", "#c084fc");
     }
   };
+
   actions[data.a]?.();
 }
 
@@ -2082,7 +2041,6 @@ function pack() {
       captured: player.captured,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
       tow: towIds(player),
-      // --- SINCRONIZAÇÃO DE ARMAS ---
       weapons: (player.equippedWeapons || []).map(w => ({
         id: w.id,
         ammo: w.ammo,
@@ -2129,7 +2087,6 @@ function pack() {
       y: r2(c.y)
     })),
 
-    // --- SINCRONIZAÇÃO DE DIAGRAMAS (BRONZE, PRATA, OURO) ---
     pickups: G.pickups.map(p => ({
       x: r2(p.x),
       y: r2(p.y),
@@ -2142,8 +2099,6 @@ function pack() {
     fx: G.fx
   };
 }
-
-
 
 // ===================== DESENHO =====================
 function diamond(x, y, width, height, fill, stroke) {
@@ -2303,12 +2258,10 @@ function drawCarcass(carcass) {
 
 function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
-  
-  // Tenta carregar com _outline se for elite, ou direto
+
   let path = `${FISH}${enemy.type}${enemy.elite ? "_outline" : ""}.png`;
   let image = img(path);
-  
-  // Se for elite e não achar com outline, usa a versão normal
+
   if (!image && enemy.elite) {
     path = `${FISH}${enemy.type}.png`;
     image = img(path);
@@ -2332,7 +2285,7 @@ function drawEnemy(enemy) {
   if (enemy.hp < enemy.maxHp) {
     bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
   }
-  
+
   if (enemy.capturedBy) {
     ctx.fillStyle = "#7dd3fc";
     ctx.font = "bold 12px sans-serif";
@@ -2411,7 +2364,6 @@ function render() {
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
 
-  // ===================== TIROS =====================
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
 
@@ -2448,13 +2400,11 @@ function render() {
     }
   }]));
 
-  // ===================== IMPACTOS =====================
   VIEW.impacts?.forEach(imp => list.push([dk(imp.x, imp.y), () => {
     const point = w2s(imp.x, imp.y, (imp.z ?? 0) + 0.35);
     const spriteName = imp.stage === 8 ? "laserBlue08.png" : "laserBlue09.png";
     const image = img(`sprites/effects/${spriteName}`);
     if (image) {
-      // Leve achatamento vertical para casar com a perspectiva do chão
       const w = (image.naturalWidth || 48) * zoom * 0.85;
       const h = (image.naturalHeight || 46) * zoom * 0.6;
       ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
@@ -2517,7 +2467,6 @@ function updateHUD(dt) {
     const barge = view.barges[me.base];
     const mechName = me.mechType || "Watcher";
 
-    // --- FORMATAÇÃO DA MUNIÇÃO E ARMAS ---
     let weaponText = "";
     if (me.weapons && me.weapons.length > 0) {
       weaponText = " • " + me.weapons.map(w => {
@@ -2557,7 +2506,6 @@ function updateHUD(dt) {
   }
   if (!$("term").classList.contains("hide")) renderTerminal();
 }
-
 
 const TERMINAL_CARD_REFS = new Map();
 
@@ -2735,6 +2683,7 @@ function resize() {
   cv.width = innerWidth;
   cv.height = innerHeight;
   zoom = Math.max(0.25, Math.min(0.6, Math.min(cv.width, cv.height) / 1500));
+  window.__mbarge_zoom = zoom;
 }
 
 addEventListener("resize", resize);
