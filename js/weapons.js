@@ -1,5 +1,3 @@
-// weapons.js — Arsenal, Tamanhos, Perfis de A a R e Configurações de Slots
-
 export const SIZES = {
   S: { id: "S", name: "Pequena", cap: 1 },
   M: { id: "M", name: "Média",   cap: 2 },
@@ -7,67 +5,25 @@ export const SIZES = {
   X: { id: "X", name: "Gigante", cap: 4 }
 };
 
-// Configurações de slots por mecha (capacidade máxima de pontos e bônus aplicados)
 export const MECH_CONFIGS = {
   Watcher: [
-    {
-      name: "Tático Duplo",
-      maxCapacity: 4, // Ex: 2 M (2+2) ou 2 S + 1 M, etc.
-      maxWeaponSize: "M",
-      bonus: { dmg: 1.0, fireRate: 1.15, reloadSpd: 1.1 }
-    },
-    {
-      name: "Atirador Pesado",
-      maxCapacity: 3, // Permite 1 L (3) ou combinações menores
-      maxWeaponSize: "L",
-      bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 }
-    }
+    { name: "Tático Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, fireRate: 1.15, reloadSpd: 1.1 } },
+    { name: "Atirador Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 } }
   ],
   Juggler: [
-    {
-      name: "Baluarte Defensivo",
-      maxCapacity: 4,
-      maxWeaponSize: "M",
-      bonus: { dmg: 1.0, reloadSpd: 1.25 }
-    },
-    {
-      name: "Artilharia Brutal",
-      maxCapacity: 4,
-      maxWeaponSize: "L",
-      bonus: { dmg: 1.2, aoeRadius: 1.25 }
-    }
+    { name: "Baluarte Defensivo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, reloadSpd: 1.25 } },
+    { name: "Artilharia Brutal", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.2, aoeRadius: 1.25 } }
   ],
   Roamer: [
-    {
-      name: "Interceptor Veloz",
-      maxCapacity: 3,
-      maxWeaponSize: "M",
-      bonus: { spd: 1.1, fireRate: 1.25 }
-    },
-    {
-      name: "Assalto Leve",
-      maxCapacity: 2,
-      maxWeaponSize: "S",
-      bonus: { fireRate: 1.4, reloadSpd: 1.3 }
-    }
+    { name: "Interceptor Veloz", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.1, fireRate: 1.25 } },
+    { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.4, reloadSpd: 1.3 } }
   ],
   Skipper: [
-    {
-      name: "Cerco Pesado",
-      maxCapacity: 4,
-      maxWeaponSize: "L",
-      bonus: { dmg: 1.3, knockback: 1.5 }
-    },
-    {
-      name: "Titã Demolidor",
-      maxCapacity: 4,
-      maxWeaponSize: "X",
-      bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 }
-    }
+    { name: "Cerco Pesado", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.3, knockback: 1.5 } },
+    { name: "Titã Demolidor", maxCapacity: 4, maxWeaponSize: "X", bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 } }
   ]
 };
 
-// Slot do piloto a pé: apenas 1 arma Pequena (S)
 export const PILOT_CONFIG = {
   name: "Piloto",
   maxCapacity: 1,
@@ -75,122 +31,27 @@ export const PILOT_CONFIG = {
   bonus: { dmg: 0.8, fireRate: 0.9, reloadSpd: 0.9 }
 };
 
-// reloadType:
-// - "magazine": recarga total em bloco; se tentar atirar antes do fim falha e reinicia o tempo.
-// - "bullet": bala a bala; cada ciclo insere 1 bala e você pode atirar quando quiser.
-// - "belt": corrente; mantém uma reserva pronta, e quando para de atirar regenera continuamente.
 export const WEAPONS = {
-  "blaster-a": {
-    id: "blaster-a", name: "Blaster Alpha", size: "S",
-    sprite: "sprites/gun/blaster-a.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 14, fireRate: 0.22, range: 1.2, spd: 16,
-    magSize: 12, reloadTime: 1.2, reloadType: "magazine"
-  },
-  "blaster-b": {
-    id: "blaster-b", name: "Blaster Beta (Shotgun)", size: "S",
-    sprite: "sprites/gun/blaster-b.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "spread", count: 4, spreadAngle: 0.26, dmg: 8, fireRate: 0.55, range: 0.7, spd: 14,
-    magSize: 6, reloadTime: 0.45, reloadType: "bullet"
-  },
-  "blaster-c": {
-    id: "blaster-c", name: "Blaster Corrente", size: "S",
-    sprite: "sprites/gun/blaster-c.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 9, fireRate: 0.12, range: 1.0, spd: 18,
-    magSize: 20, reloadTime: 0.08, reloadType: "belt"
-  },
-  "blaster-d": {
-    id: "blaster-d", name: "Rifle Delta", size: "M",
-    sprite: "sprites/gun/blaster-d.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 26, fireRate: 0.28, range: 1.6, spd: 20,
-    magSize: 18, reloadTime: 1.6, reloadType: "magazine"
-  },
-  "blaster-e": {
-    id: "blaster-e", name: "Dispersor Eco", size: "M",
-    sprite: "sprites/gun/blaster-e.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "spread", count: 6, spreadAngle: 0.35, dmg: 12, fireRate: 0.65, range: 0.9, spd: 15,
-    magSize: 8, reloadTime: 0.4, reloadType: "bullet"
-  },
-  "blaster-f": {
-    id: "blaster-f", name: "Lança-Granada Flak", size: "M",
-    sprite: "sprites/gun/blaster-f.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "grenade", dmg: 48, aoe: 2.2, fireRate: 0.85, range: 1.3, spd: 11,
-    magSize: 4, reloadTime: 0.55, reloadType: "bullet"
-  },
-  "blaster-g": {
-    id: "blaster-g", name: "Metralhadora Gatling", size: "M",
-    sprite: "sprites/gun/blaster-g.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 13, fireRate: 0.09, range: 1.3, spd: 20,
-    magSize: 45, reloadTime: 0.07, reloadType: "belt"
-  },
-  "blaster-h": {
-    id: "blaster-h", name: "Canhão Pesado H", size: "L",
-    sprite: "sprites/gun/blaster-h.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 65, fireRate: 0.5, range: 2.0, spd: 24, pierce: 1,
-    magSize: 10, reloadTime: 2.4, reloadType: "magazine"
-  },
-  "blaster-i": {
-    id: "blaster-i", name: "Impactador Triplo", size: "L",
-    sprite: "sprites/gun/blaster-i.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "spread", count: 8, spreadAngle: 0.4, dmg: 18, fireRate: 0.75, range: 1.1, spd: 16,
-    magSize: 10, reloadTime: 0.35, reloadType: "bullet"
-  },
-  "blaster-j": {
-    id: "blaster-j", name: "Morteiro Júpiter", size: "L",
-    sprite: "sprites/gun/blaster-j.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "grenade", dmg: 95, aoe: 3.2, fireRate: 1.2, range: 1.6, spd: 9,
-    magSize: 5, reloadTime: 2.8, reloadType: "magazine"
-  },
-  "blaster-k": {
-    id: "blaster-k", name: "Autocanhao Kinetic", size: "L",
-    sprite: "sprites/gun/blaster-k.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 22, fireRate: 0.11, range: 1.5, spd: 22,
-    magSize: 60, reloadTime: 0.06, reloadType: "belt"
-  },
-  "blaster-l": {
-    id: "blaster-l", name: "Laser Lance L", size: "L",
-    sprite: "sprites/gun/blaster-l.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 85, fireRate: 0.9, range: 2.4, spd: 28, pierce: 3,
-    magSize: 6, reloadTime: 0.6, reloadType: "bullet"
-  },
-  "blaster-m": {
-    id: "blaster-m", name: "Magnum M", size: "M",
-    sprite: "sprites/gun/blaster-m.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 38, fireRate: 0.4, range: 1.4, spd: 20,
-    magSize: 8, reloadTime: 1.4, reloadType: "magazine"
-  },
-  "blaster-n": {
-    id: "blaster-n", name: "Nova Cannon", size: "X",
-    sprite: "sprites/gun/blaster-n.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "grenade", dmg: 180, aoe: 4.5, fireRate: 1.8, range: 2.2, spd: 10,
-    magSize: 4, reloadTime: 3.5, reloadType: "magazine"
-  },
-  "blaster-o": {
-    id: "blaster-o", name: "Obliterador Flak", size: "X",
-    sprite: "sprites/gun/blaster-o.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "spread", count: 14, spreadAngle: 0.55, dmg: 24, fireRate: 1.1, range: 1.3, spd: 16,
-    magSize: 8, reloadTime: 0.5, reloadType: "bullet"
-  },
-  "blaster-p": {
-    id: "blaster-p", name: "Pulverizador Titan", size: "X",
-    sprite: "sprites/gun/blaster-p.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 28, fireRate: 0.08, range: 1.8, spd: 24,
-    magSize: 100, reloadTime: 0.05, reloadType: "belt"
-  },
-  "blaster-q": {
-    id: "blaster-q", name: "Quasar Sniper", size: "L",
-    sprite: "sprites/gun/blaster-q.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 110, fireRate: 1.3, range: 2.8, spd: 32, pierce: 2,
-    magSize: 5, reloadTime: 2.2, reloadType: "magazine"
-  },
-  "blaster-r": {
-    id: "blaster-r", name: "Railgun Ruína", size: "X",
-    sprite: "sprites/gun/blaster-r.png", bulletSprite: "sprites/effects/laserBlue02.png",
-    type: "projectile", dmg: 240, fireRate: 2.2, range: 3.2, spd: 36, pierce: 5,
-    magSize: 3, reloadTime: 4.0, reloadType: "magazine"
-  }
+  "blaster-a": { id: "blaster-a", name: "Blaster Alpha", size: "S", sprite: "sprites/gun/blaster-a.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 14, fireRate: 0.22, range: 1.2, spd: 16, magSize: 12, reloadTime: 1.2, reloadType: "magazine" },
+  "blaster-b": { id: "blaster-b", name: "Blaster Beta (Shotgun)", size: "S", sprite: "sprites/gun/blaster-b.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "spread", count: 4, spreadAngle: 0.26, dmg: 8, fireRate: 0.55, range: 0.7, spd: 14, magSize: 6, reloadTime: 0.45, reloadType: "bullet" },
+  "blaster-c": { id: "blaster-c", name: "Blaster Corrente", size: "S", sprite: "sprites/gun/blaster-c.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 9, fireRate: 0.12, range: 1.0, spd: 18, magSize: 20, reloadTime: 0.08, reloadType: "belt" },
+  "blaster-d": { id: "blaster-d", name: "Rifle Delta", size: "M", sprite: "sprites/gun/blaster-d.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 26, fireRate: 0.28, range: 1.6, spd: 20, magSize: 18, reloadTime: 1.6, reloadType: "magazine" },
+  "blaster-e": { id: "blaster-e", name: "Dispersor Eco", size: "M", sprite: "sprites/gun/blaster-e.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "spread", count: 6, spreadAngle: 0.35, dmg: 12, fireRate: 0.65, range: 0.9, spd: 15, magSize: 8, reloadTime: 0.4, reloadType: "bullet" },
+  "blaster-f": { id: "blaster-f", name: "Lança-Granada Flak", size: "M", sprite: "sprites/gun/blaster-f.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "grenade", dmg: 48, aoe: 2.2, fireRate: 0.85, range: 1.3, spd: 11, magSize: 4, reloadTime: 0.55, reloadType: "bullet" },
+  "blaster-g": { id: "blaster-g", name: "Metralhadora Gatling", size: "M", sprite: "sprites/gun/blaster-g.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 13, fireRate: 0.09, range: 1.3, spd: 20, magSize: 45, reloadTime: 0.07, reloadType: "belt" },
+  "blaster-h": { id: "blaster-h", name: "Canhão Pesado H", size: "L", sprite: "sprites/gun/blaster-h.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 65, fireRate: 0.5, range: 2.0, spd: 24, pierce: 1, magSize: 10, reloadTime: 2.4, reloadType: "magazine" },
+  "blaster-i": { id: "blaster-i", name: "Impactador Triplo", size: "L", sprite: "sprites/gun/blaster-i.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "spread", count: 8, spreadAngle: 0.4, dmg: 18, fireRate: 0.75, range: 1.1, spd: 16, magSize: 10, reloadTime: 0.35, reloadType: "bullet" },
+  "blaster-j": { id: "blaster-j", name: "Morteiro Júpiter", size: "L", sprite: "sprites/gun/blaster-j.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "grenade", dmg: 95, aoe: 3.2, fireRate: 1.2, range: 1.6, spd: 9, magSize: 5, reloadTime: 2.8, reloadType: "magazine" },
+  "blaster-k": { id: "blaster-k", name: "Autocanhao Kinetic", size: "L", sprite: "sprites/gun/blaster-k.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 22, fireRate: 0.11, range: 1.5, spd: 22, magSize: 60, reloadTime: 0.06, reloadType: "belt" },
+  "blaster-l": { id: "blaster-l", name: "Laser Lance L", size: "L", sprite: "sprites/gun/blaster-l.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 85, fireRate: 0.9, range: 2.4, spd: 28, pierce: 3, magSize: 6, reloadTime: 0.6, reloadType: "bullet" },
+  "blaster-m": { id: "blaster-m", name: "Magnum M", size: "M", sprite: "sprites/gun/blaster-m.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 38, fireRate: 0.4, range: 1.4, spd: 20, magSize: 8, reloadTime: 1.4, reloadType: "magazine" },
+  "blaster-n": { id: "blaster-n", name: "Nova Cannon", size: "X", sprite: "sprites/gun/blaster-n.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "grenade", dmg: 180, aoe: 4.5, fireRate: 1.8, range: 2.2, spd: 10, magSize: 4, reloadTime: 3.5, reloadType: "magazine" },
+  "blaster-o": { id: "blaster-o", name: "Obliterador Flak", size: "X", sprite: "sprites/gun/blaster-o.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "spread", count: 14, spreadAngle: 0.55, dmg: 24, fireRate: 1.1, range: 1.3, spd: 16, magSize: 8, reloadTime: 0.5, reloadType: "bullet" },
+  "blaster-p": { id: "blaster-p", name: "Pulverizador Titan", size: "X", sprite: "sprites/gun/blaster-p.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 28, fireRate: 0.08, range: 1.8, spd: 24, magSize: 100, reloadTime: 0.05, reloadType: "belt" },
+  "blaster-q": { id: "blaster-q", name: "Quasar Sniper", size: "L", sprite: "sprites/gun/blaster-q.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 110, fireRate: 1.3, range: 2.8, spd: 32, pierce: 2, magSize: 5, reloadTime: 2.2, reloadType: "magazine" },
+  "blaster-r": { id: "blaster-r", name: "Railgun Ruína", size: "X", sprite: "sprites/gun/blaster-r.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 240, fireRate: 2.2, range: 3.2, spd: 36, pierce: 5, magSize: 3, reloadTime: 4.0, reloadType: "magazine" }
 };
 
-// Cria uma instância de arma com estado próprio de munição e recarga
 export function createWeaponInstance(weaponId) {
   const base = WEAPONS[weaponId] || WEAPONS["blaster-a"];
   return {
@@ -205,7 +66,6 @@ export function createWeaponInstance(weaponId) {
   };
 }
 
-// Checa se a lista de armas cabe na configuração de slots do mecha
 export function canFitWeapons(weaponIds, config) {
   let usedPoints = 0;
   const maxCap = config.maxCapacity;

@@ -48,6 +48,9 @@ const DIAGRAM_SPRITES = {
   wild: "sprites/items/diagram_gold.png"
 };
 
+// Sprite da barcaça — ajuste o caminho se o arquivo tiver outro nome
+const BARGE_SPRITE = "sprites/actors/barge.png";
+
 // ===================== IMAGENS E PINTURA =====================
 const IMG = new Map();
 
@@ -917,7 +920,8 @@ function fireEquippedWeapon(player, inst, aimAngle) {
 
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L("dmg"));
   const dmg = Math.round(def.dmg * dmgMult);
-  const z0 = player.z || 0;
+  // altura absoluta do projétil = chão + altura do mecha
+  const z0 = (MAP.gz ? MAP.gz(player.x, player.y) : 0) + (player.z || 0) + 0.5;
   const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue02.png";
 
   if (def.type === "spread") {
@@ -1316,6 +1320,7 @@ function updatePlayer(player, dt) {
 function useSpecial1(player, input) {
   const type = player.mechType;
   const st = stats(player);
+  const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
   if (type === "Juggler") {
     const target = getTargetPoint(player, input);
     const bx = Math.floor(target.x) + 0.5, by = Math.floor(target.y) + 0.5;
@@ -1339,7 +1344,8 @@ function useSpecial1(player, input) {
   } else if (type === "Watcher") {
     const direction = player.aim;
     G.shots.push({
-      x: player.x, y: player.y, vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
+      x: player.x, y: player.y, z0: groundZ + 0.5,
+      vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
       f: "bomb", dmg: st.dmg * 1.2, life: 1.2, by: player.id
     });
     player.specialCd = 7;
@@ -1349,6 +1355,7 @@ function useSpecial1(player, input) {
 function useSpecial2(player, input) {
   const type = player.mechType;
   const st = stats(player);
+  const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
   if (type === "Juggler") {
     player.special2Cd = 0.25;
     jugglerAttract(player, input);
@@ -1379,6 +1386,7 @@ function useSpecial2(player, input) {
   } else if (type === "Skipper") {
     G.shots.push({
       x: player.x + Math.cos(player.aim) * 0.8, y: player.y + Math.sin(player.aim) * 0.8,
+      z0: groundZ + (player.z || 0) + 0.5,
       vx: Math.cos(player.aim) * 24, vy: Math.sin(player.aim) * 24,
       f: "p", dmg: st.dmg * 5, life: 1.2, ignoreTerrain: true, pierce: 3, by: player.id
     });
@@ -1471,7 +1479,9 @@ function updateBarges(dt) {
       if (enemy) {
         const angle = Math.atan2(enemy.y - barge.y, enemy.x - barge.x);
         G.shots.push({
-          x: barge.x, y: barge.y, vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
+          x: barge.x, y: barge.y,
+          z0: (MAP.gz ? MAP.gz(barge.x, barge.y) : 0) + 1,
+          vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
           dmg: 8 * L("turret"), f: "p", life: 0.8
         });
         barge.cd = 0.7;
@@ -1523,7 +1533,9 @@ function spawnEnemy(type = null, at = null) {
 // ===================== TIROS, IMPACTOS E MINAS =====================
 function spawnShotImpact(x, y, z = 0) {
   if (!G.impacts) G.impacts = [];
-  G.impacts.push({ x, y, z, t: 0.16, maxT: 0.16 });
+  // garante que o impacto nunca fique abaixo do chão
+  const groundZ = MAP.gz ? MAP.gz(x, y) : 0;
+  G.impacts.push({ x, y, z: Math.max(z, groundZ), t: 0.16, maxT: 0.16 });
 }
 
 function updateImpacts(dt) {
@@ -2183,6 +2195,22 @@ function drawTile(tile, gx, gy, z, alpha) {
 function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
   const lift = 2.5 * 114 * zoom;
+
+  // desenha o sprite da barcaça (ou um placeholder se ainda não carregou)
+  const image = img(BARGE_SPRITE);
+  if (image) {
+    const scale = Math.max(1, barge.size / 2);
+    const size = 256 * zoom * scale;
+    ctx.save();
+    ctx.translate(point.x, point.y - size * 0.25);
+    ctx.drawImage(image, -size / 2, -size / 2, size, size);
+    ctx.restore();
+  } else {
+    const w = ISO.W * zoom * barge.size;
+    const h = ISO.H * zoom * barge.size;
+    diamond(point.x, point.y - ISO.Z * zoom * 0.3, w, h, "#475569", "#bae6fd");
+  }
+
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
@@ -2365,7 +2393,9 @@ function render() {
   });
 
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
-    const point = w2s(shot.x, shot.y, (shot.z0 ?? 0) + 0.35);
+    // garante que o tiro fique na altura do chão, mesmo se z0 não incluísse terreno
+    const groundZ = MAP.gz ? MAP.gz(shot.x, shot.y) : 0;
+    const point = w2s(shot.x, shot.y, Math.max(shot.z0 ?? 0, groundZ) + 0.35);
 
     if (shot.f === "p") {
       const spritePath = shot.sprite || "sprites/effects/laserBlue02.png";

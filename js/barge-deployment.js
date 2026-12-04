@@ -141,8 +141,8 @@ export function createBargeDeployment(map, requestedCount, roster, seed) {
     id: index,
     x: site.x,
     y: site.y,
-    hp: 500,
-    maxHp: 500,
+    hp: 5000,
+    maxHp: 5000,
     size: 1.5,
     cd: 0
   }));
