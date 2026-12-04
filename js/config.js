@@ -158,3 +158,6 @@ function s2w(sx, sy) {
   const b = (sy - cv.height / 2) / (ISO.H / 2 * zoom) + (cam.x + cam.y);
   return { x: (a + b) / 2, y: (b - a) / 2 };
 }
+
+export const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
+export const FISH = "sprites/actors/menemies/fish_";
