@@ -930,15 +930,15 @@ function spawnShotImpact(ctx, x, y, z = 0) {
 
 
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
-  const { Fish } = ctx;
+  const { Fish, fx, S } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
     enemy.pacified = false;
     enemy.pacifiedBy = null;
   }
-  const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
+  const damage = S.dev.oneshot ? enemy.hp : amount;
   Fish.hurt(enemy, damage, by);
-  ctx.fx(enemy.x, enemy.y, Math.round(damage), color);
+  fx(enemy.x, enemy.y, Math.round(damage), color);
 }
 
 
