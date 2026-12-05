@@ -76,9 +76,10 @@ export function createPlayer(entry, index, bases, MECHS, Wep, COLORS, PMAX) {
     furyHive: 0,
     grown: false,
     grownTimer: 0,
-    skipperLanding: false
+    skipperLanding: false,
 
     storedDrones: [],    // drones guardados no mecha
+
     special1Recalled: false,
 
   };
