@@ -169,11 +169,15 @@ export const MECHS = {
       frontMask: "sprites/actors/mechs/Hornet Front.mask.png",
       backMask: "sprites/actors/mechs/Hornet Back.mask.png"
     },
+    cloneSprites: {
+      front: "sprites/actors/mechs/Hornet Front.png",
+      back: "sprites/actors/mechs/Hornet Back.png"
+    },
     hp: 1300, speed: 4.7, damage: 23, rate: 0.26,
     size: { w: 1, h: 1 },
-
+    
     tags: ["light", "fast", "biologic", "melee"],
-
+    
     movement: { flies: true },
 
     specials: {
