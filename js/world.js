@@ -456,7 +456,8 @@ function useSpecial1(ctx, player, input) {
           speed: 2 + i * 0.5,
           life: 20,
           dmg: st.dmg * 0.35,
-          color: player.color
+          color: player.color,
+          sprite: "sprites/actors/enemies/fish_grey.png"
         });
       }
       player.specialCd = 3;
@@ -928,14 +929,15 @@ function spawnShotImpact(ctx, x, y, z = 0) {
 }
 
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
+  const { Fish } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
     enemy.pacified = false;
     enemy.pacifiedBy = null;
   }
   const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
-  ctx.Fish.hurt(enemy, damage, by);
-  ctx.fx(enemy.x, enemy.y, Math.round(damage), color);
+  Fish.hurt(enemy, damage, by);
+  fx(ctx, enemy.x, enemy.y, Math.round(damage), color);
 }
 
 function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
