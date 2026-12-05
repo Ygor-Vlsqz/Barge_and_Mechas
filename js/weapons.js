@@ -94,6 +94,8 @@ export function canFitWeapons(weaponIds, config) {
   return usedPoints <= maxCap;
 }
 
+import { MECHS } from "./mechs.js";
+
 // ========== HELPERS DE TAGS PARA UPGRADES ==========
 export function getWeaponTags(weaponIds) {
   const tags = new Set();
@@ -105,13 +107,11 @@ export function getWeaponTags(weaponIds) {
 }
 
 export function getAllTags(mechType, weaponIds) {
-  const { MECHS } = await import("./mechs.js");
   const mechTags = MECHS[mechType]?.tags || [];
   return new Set([...mechTags, ...getWeaponTags(weaponIds)]);
 }
 
 export function upgradeCompatible(upgrade, mechType, weaponIds) {
-  const { MECHS } = await import("./mechs.js");
   const all = new Set([
     ...(MECHS[mechType]?.tags || []),
     ...getWeaponTags(weaponIds)
