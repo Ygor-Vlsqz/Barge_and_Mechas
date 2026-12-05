@@ -352,7 +352,7 @@ function getPlayerConfig(ctx, player) {
 }
 
 function fireEquippedWeapon(ctx, player, inst, aimAngle) {
-  const { G, MAP, Wep, UPG } = ctx;
+  const { G, MAP, Wep, UPG, fx } = ctx;
   const def = Wep.WEAPONS[inst.id];
   const config = getPlayerConfig(ctx, player);
   const bonus = config.bonus || {};
@@ -421,7 +421,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
 }
 
 function useSpecial1(ctx, player, input) {
-  const { G, MAP, MECHS, UPG } = ctx;
+  const { G, MAP, MECHS, UPG, fx } = ctx;
   const type = player.mechType;
   const st = stats(ctx, player);
   const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
@@ -536,7 +536,7 @@ function useSpecial1(ctx, player, input) {
 }
 
 function useSpecial2(ctx, player, input) {
-  const { G, MAP, MECHS, UPG } = ctx;
+  const { G, MAP, MECHS, UPG, fx } = ctx;
   const type = player.mechType;
   const st = stats(ctx, player);
   const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
@@ -771,7 +771,7 @@ function updateDrones(ctx, dt) {
 }
 
 function updateClones(ctx, dt) {
-  const { G, MAP } = ctx;
+  const { G, MAP, fx } = ctx;
   if (!G.clones) return;
   for (let i = G.clones.length - 1; i >= 0; i--) {
     const clone = G.clones[i];
@@ -823,7 +823,7 @@ function updateClones(ctx, dt) {
 }
 
 function updateShots(ctx, dt) {
-  const { G, MAP, fx } = ctx; // <-- fx vem do ctx
+  const { G, MAP } = ctx;
   G.shots = G.shots.filter(shot => {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
@@ -871,7 +871,7 @@ function updateShots(ctx, dt) {
           for (const t of G._t) {
             if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(ctx, t, shot.dmg);
           }
-          fx(shot.x, shot.y, "BOOM", "#ff8a2a"); // <-- sem ctx no início
+          fx(ctx, shot.x, shot.y, "BOOM", "#ff8a2a");
         } else {
           hurt(ctx, target, shot.dmg);
         }
@@ -883,11 +883,8 @@ function updateShots(ctx, dt) {
   });
 }
 
-
-
-
 function splitBomb(ctx, bomb) {
-  const { G } = ctx;
+  const { G, fx } = ctx;
   for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
     G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
   }
@@ -930,19 +927,17 @@ function spawnShotImpact(ctx, x, y, z = 0) {
   G.impacts.push({ x, y, z: Math.max(z, groundZ), t: 0.16, maxT: 0.16 });
 }
 
-// Também corrija damageEnemy na linha 939:
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
-  const { G, S, fx } = ctx; // <-- fx vem do ctx
+  const { Fish } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
     enemy.pacified = false;
     enemy.pacifiedBy = null;
   }
-  const damage = S.dev.oneshot ? enemy.hp : amount;
-  ctx.Fish.hurt(enemy, damage, by);
-  fx(enemy.x, enemy.y, Math.round(damage), color); // <-- sem ctx no início
+  const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
+  Fish.hurt(enemy, damage, by);
+  fx(ctx, enemy.x, enemy.y, Math.round(damage), color);
 }
-
 
 function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
   for (const enemy of ctx.G.enemies) {
@@ -958,7 +953,7 @@ function pushEnemiesFrom(ctx, x, y, radius, force, damage = 0, by = null) {
     const dx = enemy.x - x, dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
     if (distance > radius) continue;
-    if (damage > 0) damageEnemy(ctx, enemy, amount, "#fde047", by);
+    if (damage > 0) damageEnemy(ctx, enemy, damage, "#fde047", by);
     const amount = force * (1 - distance / radius);
     enemy.x += dx / distance * amount;
     enemy.y += dy / distance * amount;
@@ -1194,7 +1189,7 @@ export function gameOver(ctx) {
 // ============== Utilidades internas ==============
 
 function hurt(ctx, target, amount) {
-  const { G, S } = ctx;
+  const { G, S, fx, say } = ctx;
   if (target.k !== "barge" && S.dev.god) return;
   fx(ctx, target.x, target.y, Math.round(amount), "#fca5a5");
   if (target.k === "barge") {
@@ -1213,14 +1208,14 @@ function hurt(ctx, target, amount) {
       dropTow(ctx, player);
       Object.assign(player.pilot, { x: player.x, y: player.y + 1.2 });
       ctx.fixPos(player.pilot, ctx.PW);
-      ctx.say(`💥 Mecha de ${player.name} destruído! Reinicia em 12s`, "#f87171");
+      say(`💥 Mecha de ${player.name} destruído! Reinicia em 12s`, "#f87171");
     }
   } else {
     if (player.respawn > 0) return;
     player.pilot.hp -= amount;
     if (player.pilot.hp <= 0) {
       player.respawn = 8;
-      ctx.say(`☠️ ${player.name} caiu. Renasce na barcaça em 8s`, "#f87171");
+      say(`☠️ ${player.name} caiu. Renasce na barcaça em 8s`, "#f87171");
     }
   }
 }
