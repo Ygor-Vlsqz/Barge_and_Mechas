@@ -6,7 +6,8 @@ import { MECHS } from "./mechs.js";
 import { mobileHud } from "./mobile-hud.js";
 import { createInputManager } from "./input-manager.js";
 import { ISO, DEV_CODE, SAVE_KEY, EDGES, COLORS, PMAX, MW, PW, FISH, PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG } from "./config.js";
-
+import { createFactory, spawnMech, enterMech, updateFactory } from "./factory.js";
+const factory = createFactory();
 
 // Câmera e zoom precisam ser acessíveis ao input manager
 window.__mbarge_cam = { x: 30, y: 30 };
