@@ -234,7 +234,10 @@ export function update(dt, W) {
     e.T.ai(e, W);
     W.move(e, e.vx * dt, e.vy * dt);
 
-    if (Math.abs(e.vx) > 0.05) e.face = e.vx > 0 ? 1 : -1;
+    // CORREÇÃO DE DIREÇÃO:
+    // O renderer flipa quando enemy.face > 0. Se o sprite aponta para a direita,
+    // precisamos flipar apenas quando o inimigo se move para a esquerda (vx < 0).
+    if (Math.abs(e.vx) > 0.05) e.face = e.vx > 0 ? -1 : 1;
 
     if (e.state === "gone" && W.players.length
       && Math.min(...W.players.map(p => dist(e, p))) > 25) {
