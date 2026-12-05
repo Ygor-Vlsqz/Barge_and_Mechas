@@ -928,6 +928,7 @@ function spawnShotImpact(ctx, x, y, z = 0) {
   G.impacts.push({ x, y, z: Math.max(z, groundZ), t: 0.16, maxT: 0.16 });
 }
 
+
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
   const { Fish } = ctx;
   if (!enemy || enemy.hp <= 0) return;
@@ -937,8 +938,9 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
   }
   const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
   Fish.hurt(enemy, damage, by);
-  fx(ctx, enemy.x, enemy.y, Math.round(damage), color);
+  ctx.fx(enemy.x, enemy.y, Math.round(damage), color);
 }
+
 
 function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
   for (const enemy of ctx.G.enemies) {
