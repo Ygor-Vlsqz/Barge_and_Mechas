@@ -984,7 +984,7 @@ export function onBlueprint(ctx, kind = "upgrade") {
     }
   } else {
     ctx.G.lvl[upgrade.id] = 1;
-    ctx.say(`📘 ${upgrade.name} desbloqueado!`, "#c084fc");
+    ctx.say(`📘 ${name} desbloqueado!`, "#c084fc");
   }
 }
 
@@ -1092,4 +1092,3 @@ export function updateEntities(ctx, dt) {
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
-
