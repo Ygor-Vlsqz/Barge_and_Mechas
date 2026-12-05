@@ -10,7 +10,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Aegis Back.mask.png"
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
-    size: { w: 2, h: 2 },
+    size: { w: 3, h: 3 },
 
     tags: ["heavy", "tank", "armor"],
 
@@ -89,7 +89,7 @@ export const MECHS = {
     },
 
     hp: 2100, speed: 5.8, damage: 22, rate: 0.22,
-    size: { w: 1, h: 1 },
+    size: { w: 2, h: 2 },
 
     tags: ["ranged", "tech", "energy"],
 
