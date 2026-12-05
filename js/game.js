@@ -799,7 +799,7 @@ function newGame(roster) {
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 500, maxHp: 500, size: 2, cd: 0
+    x: base.barge.x, y: base.barge.y, hp: 50000, maxHp: 50000, size: 2, cd: 0
   }));
 
   game.players = roster.map((entry, index) => {
