@@ -137,59 +137,69 @@ export function createRenderer({ canvas, ctx, getCam, getZoom, img }) {
   }
 
   function drawMech(player, MECHS, matchPaint, getPaintedMechSprite) {
-    const point = ws(player.x, player.y, player.z);
-    const zoom = getZoom();
-    const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
-    const mech = MECHS[type];
-    const grown = type === "Islander" && player.grown && mech.sprites.grownFront;
-    const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
-    const flip = cx - cy < 0;
-    let path = cx + cy >= 0
-      ? (grown ? mech.sprites.grownFront : mech.sprites.front)
-      : (grown ? mech.sprites.grownBack : mech.sprites.back);
-    let image = img(path);
+      const point = ws(player.x, player.y, player.z);
+      const zoom = getZoom();
+      const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
+      const mech = MECHS[type];
+      const grown = type === "Islander" && player.grown && mech.sprites.grownFront;
 
-    if (!image && path !== (grown ? mech.sprites.grownFront : mech.sprites.front)) {
-      path = grown ? mech.sprites.grownFront : mech.sprites.front;
-      image = img(path);
-    }
-    if (!image && path !== mech.sprites.front) {
-      path = mech.sprites.front;
-      image = img(path);
-    }
-    if (image && getPaintedMechSprite) {
-      image = getPaintedMechSprite(image, path, matchPaint?.get(player.id));
-    }
+      // Tamanho real ocupado no grid (ex: 3x3 usa 3 como base)
+      const tileFoot = Math.max(mech.size?.w || 1, mech.size?.h || 1);
 
-    ell(player.x, player.y, 0.85, player.color + "44");
-    ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
-    const size = 256 * zoom * (player.grown ? 1.6 : 1);
-    if (image) {
-      ctx.save();
-      ctx.translate(point.x, point.y - size * 0.25);
-      if (flip) ctx.scale(-1, 1);
-      ctx.drawImage(image, -size / 2, -size / 2, size, size);
-      ctx.restore();
-    } else {
-      diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
-    }
-    ctx.globalAlpha = 1;
+      const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
+      const flip = cx - cy < 0;
+      let path = cx + cy >= 0
+        ? (grown ? mech.sprites.grownFront : mech.sprites.front)
+        : (grown ? mech.sprites.grownBack : mech.sprites.back);
+      let image = img(path);
 
-    const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
-    ctx.strokeStyle = player.color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(point.x, point.y - ISO.Z * zoom * 0.3);
-    ctx.lineTo(target.x, target.y);
-    ctx.stroke();
-    ctx.lineWidth = 1;
+      if (!image && path !== (grown ? mech.sprites.grownFront : mech.sprites.front)) {
+        path = grown ? mech.sprites.grownFront : mech.sprites.front;
+        image = img(path);
+      }
+      if (!image && path !== mech.sprites.front) {
+        path = mech.sprites.front;
+        image = img(path);
+      }
+      if (image && getPaintedMechSprite) {
+        image = getPaintedMechSprite(image, path, matchPaint?.get(player.id));
+      }
 
-    ctx.fillStyle = player.color;
-    ctx.font = "bold 11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
-    bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
+      // Sombra proporcional ao tamanho ocupado no chão
+      ell(player.x, player.y, 0.85 * tileFoot, player.color + "44");
+
+      ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
+
+      // Sprite escala com tileFoot e com o grown do Islander
+      const size = 256 * zoom * tileFoot * (player.grown ? 1.6 : 1);
+
+      if (image) {
+        ctx.save();
+        ctx.translate(point.x, point.y - size * 0.25);
+        if (flip) ctx.scale(-1, 1);
+        ctx.drawImage(image, -size / 2, -size / 2, size, size);
+        ctx.restore();
+      } else {
+        diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
+      }
+      ctx.globalAlpha = 1;
+
+      const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
+      ctx.strokeStyle = player.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(point.x, point.y - ISO.Z * zoom * 0.3);
+      ctx.lineTo(target.x, target.y);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+
+      ctx.fillStyle = player.color;
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
+      bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
   }
+
 
   function drawPilot(player) {
     if (player.respawn > 0) return;
@@ -259,6 +269,28 @@ export function createRenderer({ canvas, ctx, getCam, getZoom, img }) {
 
     if (inWater) ctx.globalAlpha = prevAlpha;
   }
+
+  function drawDrone(drone) {
+    const point = ws(drone.x, drone.y);
+    const path = drone.sprite || "sprites/actors/enemies/fish_green.png";
+    const image = img(path);
+
+    if (image && image.complete && image.naturalWidth > 0) {
+      const w = image.naturalWidth * zoom;
+      const h = image.naturalHeight * zoom;
+      ctx.save();
+      ctx.translate(point.x, point.y - h / 2);
+      ctx.drawImage(image, -w / 2, -h / 2, w, h);
+      ctx.restore();
+
+      if (drone.hp < drone.maxHp) {
+        bar(point.x, point.y - h - 6, drone.hp / drone.maxHp, "#fbbf24");
+      }
+    } else {
+      ell(drone.x, drone.y, 0.35, drone.color || "#fbbf24");
+    }
+  }
+
 
   // ===================== render principal =====================
   function renderFrame({ view, map, me, actor, dev, fps, getPaintedMechSprite, matchPaint, MECHS, DIAGRAM_SPRITES }) {
@@ -344,7 +376,8 @@ export function createRenderer({ canvas, ctx, getCam, getZoom, img }) {
       }
     });
 
-    view.drones?.forEach(d => list.push([dk(d.x, d.y), () => ell(d.x, d.y, 0.35, d.color)]));
+    VIEW.drones?.forEach(d => list.push([dk(d.x, d.y), () => drawDrone(d)]));
+
     view.clones?.forEach(c => list.push([dk(c.x, c.y), () => ell(c.x, c.y, 0.45, c.color + "aa")]));
 
     view.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {

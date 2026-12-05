@@ -235,7 +235,7 @@ export const MECHS = {
   }
 };
 
-export const DEFAULT_MECH = "Watcher";
+export const DEFAULT_MECH = "Teacher";
 export const MECH_IDS = Object.keys(MECHS);
 
 // Aceita "juggler", "Juggler", "JUGGLER"...

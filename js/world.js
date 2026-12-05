@@ -1293,6 +1293,16 @@ export function pack(ctx) {
       capturedBy: enemy.capturedBy
     })),
 
+    drones: G.drones.map(d => ({
+      id: d.id,
+      owner: d.owner,
+      x: d.x, y: d.y,
+      hp: d.hp, maxHp: d.maxHp,
+      color: d.color,
+      sprite: d.sprite,
+      fury: d.fury
+    })),
+
     shots: G.shots.map(shot => ({
       x: r2(shot.x),
       y: r2(shot.y),

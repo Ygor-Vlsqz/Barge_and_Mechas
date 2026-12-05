@@ -77,6 +77,10 @@ export function createPlayer(entry, index, bases, MECHS, Wep, COLORS, PMAX) {
     grown: false,
     grownTimer: 0,
     skipperLanding: false
+
+    storedDrones: [],    // drones guardados no mecha
+    special1Recalled: false,
+
   };
 }
 
@@ -119,14 +123,22 @@ export function stats(player, ctx) {
   const mech = ctx.MECHS[player.mechType] || ctx.MECHS.Watcher;
   const fireRateMult = player.furyHive > 0 ? 2.0 : 1.0;
   const speedMult = player.furyHive > 0 ? 1.5 : 1.0;
+
+  let droneBonus = 1.0;
+  if (player.mechType === "Teacher" && ctx.G?.drones) {
+    const activeDrones = ctx.G.drones.filter(d => d.owner === player.id && d.active).length;
+    droneBonus += activeDrones * 0.10;
+  }
+
   return {
-    dmg: mech.damage * (1 + 0.15 * L(ctx, "dmg")),
-    rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
+    dmg: mech.damage * (1 + 0.15 * L(ctx, "dmg")) * droneBonus,
+    rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult / droneBonus,
     hp: mech.hp + 40 * L(ctx, "hull"),
-    spd: mech.speed * (1 + 0.08 * L(ctx, "speed")) * speedMult,
+    spd: mech.speed * (1 + 0.08 * L(ctx, "speed")) * speedMult * droneBonus,
     shots: 1 + L(ctx, "multi")
   };
 }
+
 
 export function nearestEnemy(G, actor, radius) {
   let best = null, bestDistance = radius;
@@ -383,13 +395,37 @@ export function useSpecial1(ctx, player, input) {
         toConsume.push(id);
         if (consumedValue >= 50) break;
       }
+
       if (consumedValue < 50) {
-        ctx.fx(player.x, player.y, "MATERIAL INSUFICIENTE", "#f87171");
+        ctx.fx(player.x, player.y, "FALTA CARCAÇAS", "#f87171");
         return;
       }
+
       ctx.G.carcasses = ctx.G.carcasses.filter(c => !toConsume.includes(c.id));
       player.tow = ids.filter(id => !toConsume.includes(id));
-      for (let i = 0; i < 2; i++) {
+
+      // Reactiva drones escondidos primeiro
+      let spawned = 0;
+      player.storedDrones = player.storedDrones || [];
+      for (const stored of player.storedDrones) {
+        const angle = Math.random() * Math.PI * 2;
+        ctx.G.drones.push({
+          ...stored,
+          x: player.x + Math.cos(angle) * 1.5,
+          y: player.y + Math.sin(angle) * 1.5,
+          angle,
+          radius: 1.8 + spawned * 0.6,
+          speed: 2 + spawned * 0.5,
+          active: true,
+          stored: false
+        });
+        spawned++;
+      }
+      player.storedDrones = [];
+
+      // Spawna novos drones até o máximo de 2
+      const maxDrones = 6;
+      for (let i = spawned; i < maxDrones; i++) {
         const angle = Math.random() * Math.PI * 2;
         ctx.G.drones.push({
           id: ctx.G.nid++,
@@ -399,15 +435,23 @@ export function useSpecial1(ctx, player, input) {
           angle,
           radius: 1.8 + i * 0.6,
           speed: 2 + i * 0.5,
+          hp: 80,
+          maxHp: 80,
           life: 20,
           dmg: st.dmg * 0.35,
-          color: player.color
+          color: player.color,
+          sprite: "sprites/actors/enemies/fish_green.png",
+          fury: false,
+          active: true,
+          stored: false
         });
       }
+
       player.specialCd = 3;
       ctx.fx(player.x, player.y, "PROLE", "#c084fc");
       return;
     }
+
     case "Stinger": {
       const fleeAngle = player.aim + Math.PI;
       ctx.G.clones.push({
@@ -490,8 +534,23 @@ export function useSpecial2(ctx, player, input) {
       player.furyHive = 5;
       player.special2Cd = 10;
       ctx.fx(player.x, player.y, "FÚRIA DA COLMEIA", "#c084fc");
+
+      // Promove 1 drone aleatório para versão fury
+      const myDrones = ctx.G.drones.filter(d => d.owner === player.id && d.active && !d.fury);
+      if (myDrones.length > 0) {
+        const chosen = myDrones[Math.floor(Math.random() * myDrones.length)];
+        chosen.fury = true;
+        chosen.sprite = "sprites/actors/enemies/fish_grey_outline.png";
+        chosen.maxHp = Math.round(chosen.maxHp * 1.5);
+        chosen.hp = chosen.maxHp;
+        chosen.dmg *= 1.5;
+        chosen.speed *= 1.3;
+        chosen.radius = Math.max(2.2, chosen.radius);
+        ctx.fx(chosen.x, chosen.y, "DRONE FURY", "#fbbf24");
+      }
       return;
     }
+
     case "Stinger": {
       for (let i = 0; i < 3; i++) {
         const angle = player.aim + (i - 1) * 0.8;
@@ -623,7 +682,17 @@ export function updatePlayer(ctx, player, dt) {
   const actorWidth = inMecha ? mechWidth(mechType, ctx.MECHS) : 0.5; // PW
   const ignoreHeight = inMecha && (mechType === "Juggler" || mechType === "Teacher");
 
-  if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(ctx, player, input);
+  if (inMecha && input.special1) {
+  if (player.specialCd <= 0) {
+    useSpecial1(ctx, player, input);
+  } else if (player.mechType === "Teacher") {
+    // Segurar especial 1 com cooldown ativo = recall
+    player.special1Recalled = true;
+  }
+} else {
+  player.special1Recalled = false;
+}
+
   if (inMecha && input.special2 && player.special2Cd <= 0) useSpecial2(ctx, player, input);
   if (inMecha && input.special2 && mechType === "Juggler") jugglerRepel(ctx, player, input, dt);
   player.specialCd = Math.max(0, player.specialCd - dt);
@@ -763,33 +832,82 @@ export function updatePlayer(ctx, player, dt) {
 
 export function updateDrones(ctx, dt) {
   if (!ctx.G.drones) return;
+
   for (let i = ctx.G.drones.length - 1; i >= 0; i--) {
     const drone = ctx.G.drones[i];
-    drone.life -= dt;
-    if (drone.life <= 0) {
+    const owner = ctx.G.players.find(p => p.id === drone.owner);
+
+    if (!owner || owner.mode !== "mecha") {
       ctx.G.drones.splice(i, 1);
       continue;
     }
-    const owner = ctx.G.players.find(p => p.id === drone.owner);
-    if (owner && owner.mode === "mecha") {
-      drone.angle += drone.speed * dt;
-      drone.x = owner.x + Math.cos(drone.angle) * drone.radius;
-      drone.y = owner.y + Math.sin(drone.angle) * drone.radius;
-      const target = nearestEnemy(ctx.G, drone, 6);
-      if (target && (drone.shootCd || 0) <= 0) {
-        drone.shootCd = 0.4;
-        ctx.G.shots.push({
-          x: drone.x, y: drone.y,
-          z0: (ctx.MAP.gz ? ctx.MAP.gz(drone.x, drone.y) : 0) + 0.5,
-          vx: Math.cos(drone.angle) * 12,
-          vy: Math.sin(drone.angle) * 12,
-          dmg: drone.dmg, f: "p", life: 0.7, by: owner.id
-        });
-      }
+
+    // Destruído
+    if (drone.hp <= 0) {
+      ctx.G.drones.splice(i, 1);
+      ctx.fx(drone.x, drone.y, "DRONE DESTRUÍDO", "#ef4444");
+      continue;
     }
+
+    // Recall manual ao segurar especial 1
+    if (owner.special1Recalled) {
+      owner.storedDrones = owner.storedDrones || [];
+      owner.storedDrones.push({
+        id: drone.id,
+        owner: drone.owner,
+        hp: drone.hp,
+        maxHp: drone.maxHp,
+        dmg: drone.dmg,
+        color: drone.color,
+        sprite: drone.fury ? "sprites/actors/enemies/fish_green.png" : drone.sprite,
+        fury: false
+      });
+      ctx.G.drones.splice(i, 1);
+      continue;
+    }
+
+    // Tempo acabou: volta pro mecha e cura
+    drone.life -= dt;
+    if (drone.life <= 0) {
+      owner.storedDrones = owner.storedDrones || [];
+      owner.storedDrones.push({
+        id: drone.id,
+        owner: drone.owner,
+        hp: Math.min(drone.maxHp, drone.hp + 30),
+        maxHp: drone.maxHp,
+        dmg: drone.dmg,
+        color: drone.color,
+        sprite: "sprites/actors/enemies/fish_green.png",
+        fury: false
+      });
+      ctx.G.drones.splice(i, 1);
+      continue;
+    }
+
+    // Bônus da Fúria da Colmeia nos drones
+    const furyMult = owner.furyHive > 0 ? 2.0 : 1.0;
+
+    drone.angle += drone.speed * furyMult * dt;
+    drone.x = owner.x + Math.cos(drone.angle) * drone.radius;
+    drone.y = owner.y + Math.sin(drone.angle) * drone.radius;
+
+    const target = nearestEnemy(ctx.G, drone, 6);
+    if (target && (drone.shootCd || 0) <= 0) {
+      drone.shootCd = 0.4 / furyMult;
+      ctx.G.shots.push({
+        x: drone.x, y: drone.y,
+        z0: (ctx.MAP.gz ? ctx.MAP.gz(drone.x, drone.y) : 0) + 0.5,
+        vx: Math.cos(drone.angle) * 12,
+        vy: Math.sin(drone.angle) * 12,
+        dmg: drone.dmg * (drone.fury ? 1.5 : 1),
+        f: "p", life: 0.7, by: owner.id
+      });
+    }
+
     drone.shootCd = Math.max(0, (drone.shootCd || 0) - dt);
   }
 }
+
 
 export function updateClones(ctx, dt) {
   if (!ctx.G.clones) return;
