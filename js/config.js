@@ -19,7 +19,7 @@ export const MW = 1.6;   // largura do mecha
 export const PW = 0.5;   // largura do piloto
 
 export const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
-export const FISH = "sprites/actors/menemies/fish_";
+export const FISH = "sprites/actors/enemies/fish_";
 
 export const PAINT_REGIONS = {
   panels: { label: "Painéis", mask: [0, 255, 0], cost: 1000 },

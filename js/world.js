@@ -935,7 +935,7 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
     enemy.pacifiedBy = null;
   }
   const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
-  Fish.hurt(enemy, damage, by);
+  Fish.hurt(ctx, enemy, damage, by);
   fx(ctx, enemy.x, enemy.y, Math.round(damage), color);
 }
 
