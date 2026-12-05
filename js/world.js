@@ -823,7 +823,7 @@ function updateClones(ctx, dt) {
 }
 
 function updateShots(ctx, dt) {
-  const { G, MAP } = ctx;
+  const { G, MAP, fx } = ctx; // <-- fx vem do ctx
   G.shots = G.shots.filter(shot => {
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
@@ -871,7 +871,7 @@ function updateShots(ctx, dt) {
           for (const t of G._t) {
             if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(ctx, t, shot.dmg);
           }
-          fx(ctx, shot.x, shot.y, "BOOM", "#ff8a2a");
+          fx(shot.x, shot.y, "BOOM", "#ff8a2a"); // <-- sem ctx no início
         } else {
           hurt(ctx, target, shot.dmg);
         }
@@ -882,6 +882,9 @@ function updateShots(ctx, dt) {
     return true;
   });
 }
+
+
+
 
 function splitBomb(ctx, bomb) {
   const { G } = ctx;
@@ -927,17 +930,19 @@ function spawnShotImpact(ctx, x, y, z = 0) {
   G.impacts.push({ x, y, z: Math.max(z, groundZ), t: 0.16, maxT: 0.16 });
 }
 
+// Também corrija damageEnemy na linha 939:
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
-  const { Fish } = ctx;
+  const { G, S, fx } = ctx; // <-- fx vem do ctx
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
     enemy.pacified = false;
     enemy.pacifiedBy = null;
   }
-  const damage = ctx.S.dev.oneshot ? enemy.hp : amount;
-  Fish.hurt(ctx, enemy, damage, by);
-  fx(ctx, enemy.x, enemy.y, Math.round(damage), color);
+  const damage = S.dev.oneshot ? enemy.hp : amount;
+  ctx.Fish.hurt(enemy, damage, by);
+  fx(enemy.x, enemy.y, Math.round(damage), color); // <-- sem ctx no início
 }
+
 
 function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
   for (const enemy of ctx.G.enemies) {
@@ -953,7 +958,7 @@ function pushEnemiesFrom(ctx, x, y, radius, force, damage = 0, by = null) {
     const dx = enemy.x - x, dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
     if (distance > radius) continue;
-    if (damage > 0) damageEnemy(ctx, enemy, damage, "#fde047", by);
+    if (damage > 0) damageEnemy(ctx, enemy, amount, "#fde047", by);
     const amount = force * (1 - distance / radius);
     enemy.x += dx / distance * amount;
     enemy.y += dy / distance * amount;
