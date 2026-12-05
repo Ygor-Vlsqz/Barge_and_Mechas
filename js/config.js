@@ -37,14 +37,14 @@ export const PAINT_KEYS = Object.keys(PAINT_REGIONS);
 export const PAINT_CACHE_MAX = 24;
 
 export const UPG = [
-  { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3 },
-  { id: "rof", name: "Capacitor Rápido", desc: "+12% cadência", max: 5, cost: 20, w: 3 },
-  { id: "hull", name: "Chapas de Titânio", desc: "+40 HP do mecha", max: 6, cost: 22, w: 3 },
-  { id: "speed", name: "Propulsores", desc: "+8% velocidade", max: 5, cost: 18, w: 3 },
-  { id: "barge", name: "Anteparas", desc: "+100 HP da barcaça", max: 6, cost: 25, w: 3 },
-  { id: "regen", name: "Nanorreparo", desc: "Mecha regenera HP", max: 4, cost: 30, w: 2 },
-  { id: "turret", name: "Torreta da Barcaça", desc: "Barcaça atira sozinha", max: 4, cost: 35, w: 2 },
-  { id: "multi", name: "Canhão Múltiplo", desc: "+1 projétil", max: 3, cost: 40, w: 2 },
-  { id: "magnet", name: "Ímã de Sucata", desc: "Barcaça coleta carcaças", max: 5, cost: 30, w: 1, parts: 2 },
-  { id: "jump", name: "Saltadores Hidráulicos", desc: "Pulo mais alto", max: 3, cost: 30, w: 1, parts: 3 }
+  { id: "dmg", name: "Calibre de Plasma", desc: "+15% dano", max: 6, cost: 20, w: 3, tags: ["ranged", "melee", "energy", "kinetic", "explosive", "drone", "support"] },
+  { id: "rof", name: "Capacitor Rápido", desc: "+12% cadência", max: 5, cost: 20, w: 3, tags: ["ranged", "energy", "kinetic", "drone", "support"] },
+  { id: "hull", name: "Chapas de Titânio", desc: "+40 HP do mecha", max: 6, cost: 22, w: 3, tags: ["heavy", "tank", "armor"] },
+  { id: "speed", name: "Propulsores", desc: "+8% velocidade", max: 5, cost: 18, w: 3, tags: ["light", "fast", "tech"] },
+  { id: "barge", name: "Anteparas", desc: "+100 HP da barcaça", max: 6, cost: 25, w: 3, tags: ["support", "tank", "heavy"] },
+  { id: "regen", name: "Nanorreparo", desc: "Mecha regenera HP", max: 4, cost: 30, w: 2, tags: ["heavy", "tank", "armor", "support"] },
+  { id: "turret", name: "Torreta da Barcaça", desc: "Barcaça atira sozinha", max: 4, cost: 35, w: 2, tags: ["tech", "ranged", "support"] },
+  { id: "multi", name: "Canhão Múltiplo", desc: "+1 projétil", max: 3, cost: 40, w: 2, tags: ["ranged", "energy", "kinetic", "explosive"] },
+  { id: "magnet", name: "Ímã de Sucata", desc: "Barcaça coleta carcaças", max: 5, cost: 30, w: 1, parts: 2, tags: ["heavy", "support", "tank"] },
+  { id: "jump", name: "Saltadores Hidráulicos", desc: "Pulo mais alto", max: 3, cost: 30, w: 1, parts: 3, tags: ["light", "fast", "tech"] }
 ];
