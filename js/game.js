@@ -60,6 +60,14 @@ const DIAGRAM_SPRITES = {
 
 const BARGE_SPRITE = "sprites/actors/barge.png";
 
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 1.5;
+
+window.addEventListener("mbarge_zoom", e => {
+  const target = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * e.detail));
+  zoom += (target - zoom) * 0.3;
+});
+
 // ===================== CONTEXTO COMPARTILHADO COM WORLD.JS =====================
 function getGameCtx() {
   return {

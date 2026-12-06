@@ -367,6 +367,11 @@ export function createRenderer({ canvas, ctx, getCam, getZoom, img }) {
 
     view.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
 
+    view.splats?.forEach(s => list.push([dk(s.x, s.y), () => drawSplat(s)]));
+
+    view.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
+
+
     view.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
 
     view.players.forEach(player => {
@@ -458,6 +463,43 @@ export function createRenderer({ canvas, ctx, getCam, getZoom, img }) {
         10, canvas.height - 10
       );
     }
+  }
+
+  function drawSplat(splat) {
+    const point = ws(splat.x, splat.y, splat.z ?? 0);
+    const image = img(splat.sprite);
+    const zoom = getZoom();
+
+    // Fade no último 1 segundo (5s total: 4s opaco + 1s sumindo)
+    const alpha = splat.life > 1 ? 1 : Math.max(0, splat.life);
+
+    const prevAlpha = ctx.globalAlpha;
+    const prevComposite = ctx.globalCompositeOperation;
+
+    ctx.globalAlpha = alpha;
+
+    if (image && image.complete && image.naturalWidth > 0) {
+      const baseW = image.naturalWidth * zoom * (splat.scale || 1);
+      const baseH = image.naturalHeight * zoom * (splat.scale || 1);
+
+      ctx.save();
+      ctx.translate(point.x, point.y);
+      if (splat.flip) ctx.scale(-1, 1);
+      ctx.rotate(splat.angle || 0);
+      ctx.drawImage(image, -baseW / 2, -baseH / 2, baseW, baseH);
+
+      // Coloriza o splat com a cor do inimigo
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.fillStyle = splat.color || "#cc0000";
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.fillRect(-baseW / 2, -baseH / 2, baseW, baseH);
+      ctx.restore();
+    } else {
+      ell(splat.x, splat.y, 0.3, splat.color || "#cc0000");
+    }
+
+    ctx.globalAlpha = prevAlpha;
+    ctx.globalCompositeOperation = prevComposite;
   }
 
   return { renderFrame };

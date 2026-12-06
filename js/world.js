@@ -10,6 +10,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     loot: { mat: 15, diag: 0, weaponDiag: 0, wildDiag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
+    splats: [],  // <-- NOVO
     nid: 1, _t: []
   };
 
@@ -113,7 +114,56 @@ export function updateWorld(ctx, dt) {
 
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
+
+  updateShots(ctx, dt);
+  updateImpacts(ctx, dt);
+  updateMines(ctx, dt);
+  updateSplats(ctx, dt);   // <-- NOVO
+  updateLoot(ctx, dt);
+  updateWaves(ctx, dt);
+
+  G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
+  G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
+
+function spawnBloodSplats(ctx, enemy, count) {
+  const { G, MAP } = ctx;
+  if (!G.splats) G.splats = [];
+  const groundZ = MAP.gz ? MAP.gz(enemy.x, enemy.y) : 0;
+  const series = ["b", "c", "d"];
+
+  for (let i = 0; i < count; i++) {
+    const seriesName = series[Math.floor(Math.random() * series.length)];
+    const maxFrame = seriesName === "b" ? 11 : seriesName === "c" ? 14 : 11;
+    const frame = 1 + Math.floor(Math.random() * maxFrame);
+    const offsetR = (Math.random() * enemy.w) / 2;
+    const offsetA = Math.random() * Math.PI * 2;
+
+    G.splats.push({
+      id: G.nid++,
+      x: enemy.x + Math.cos(offsetA) * offsetR,
+      y: enemy.y + Math.sin(offsetA) * offsetR,
+      z: groundZ,
+      sprite: `sprites/effects/Splats/splat ${seriesName} (${frame}).png`,
+      color: enemy.bleedColor || "#cc0000",
+      angle: Math.random() * Math.PI * 2,
+      scale: 0.7 + Math.random() * 0.6,
+      life: 5,
+      maxLife: 5,
+      flip: Math.random() < 0.5
+    });
+  }
+}
+
+function updateSplats(ctx, dt) {
+  const { G } = ctx;
+  if (!G.splats) return;
+  for (let i = G.splats.length - 1; i >= 0; i--) {
+    G.splats[i].life -= dt;
+    if (G.splats[i].life <= 0) G.splats.splice(i, 1);
+  }
+}
+
 
 // ============== Jogador ==============
 
@@ -936,10 +986,26 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
     enemy.pacified = false;
     enemy.pacifiedBy = null;
   }
+
   const damage = S.dev.oneshot ? enemy.hp : amount;
+
+  // NOVO: sangramento por threshold
+  if (damage > 0 && enemy.bleedThreshold > 0 && enemy.bleedAmount > 0) {
+    const beforeHp = enemy.hp;
+    const afterHp  = Math.max(0, enemy.hp - damage);
+    const step     = enemy.maxHp * (enemy.bleedThreshold / 100);
+    const beforeT  = Math.floor((enemy.maxHp - beforeHp) / step);
+    const afterT   = Math.floor((enemy.maxHp - afterHp)  / step);
+    const crossed  = afterT - beforeT;
+    if (crossed > 0) {
+      spawnBloodSplats(ctx, enemy, crossed * enemy.bleedAmount);
+    }
+  }
+
   Fish.hurt(enemy, damage, by);
   fx(enemy.x, enemy.y, Math.round(damage), color);
 }
+
 
 
 function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
@@ -1337,6 +1403,21 @@ export function pack(ctx) {
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),
+    fx: G.fx
+
+    splats: (G.splats || []).map(s => ({
+      x: r2(s.x),
+      y: r2(s.y),
+      z: s.z ?? 0,
+      sprite: s.sprite,
+      color: s.color,
+      angle: r2(s.angle),
+      scale: r2(s.scale),
+      life: r2(s.life),
+      maxLife: s.maxLife,
+      flip: s.flip ? 1 : 0
+    })),
+
     fx: G.fx
   };
 }

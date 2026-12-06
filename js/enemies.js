@@ -1,12 +1,17 @@
 const MAX_MULTIPLIER = 10;
 
 // spd e range em tiles; cd = intervalo entre ataques; w = hitbox
-export const TYPES = {
-  pink:   { hp: 30,  spd: 2.2, dmg: 6,  range: 0.9, cd: 0.6, drop: 1, w: 0.6, ai: swarm },
-  red:    { hp: 260, spd: 1.4, dmg: 35, range: 6,   cd: 3.0, drop: 5, w: 1.4, ai: tank, aoe: 2 },
-  blue:   { hp: 80,  spd: 4.8, dmg: 12, range: 1.0, cd: 0.5, drop: 3, w: 0.8, ai: hitRun },
-  green:  { hp: 160, spd: 2.6, dmg: 18, range: 1.1, cd: 0.9, drop: 5, w: 1.1, ai: passive },
-  orange: { hp: 70,  spd: 3.0, dmg: 10, range: 7,   cd: 1.4, drop: 3, w: 0.9, ai: ranged },
+const TYPES = {
+  pink:   { hp: 30,  spd: 2.2, dmg: 6,  range: 0.9, cd: 0.6, drop: 1, w: 0.6, ai: swarm,
+            bleedThreshold: 10, bleedAmount: 2, bleedColor: "#ddec0c" },
+  red:    { hp: 260, spd: 1.4, dmg: 35, range: 6,   cd: 3.0, drop: 5, w: 1.4, ai: tank, aoe: 2,
+            bleedThreshold: 25, bleedAmount: 3, bleedColor: "#37e615" },
+  blue:   { hp: 80,  spd: 4.8, dmg: 12, range: 1.0, cd: 0.5, drop: 3, w: 0.8, ai: hitRun,
+            bleedThreshold: 20, bleedAmount: 2, bleedColor: "#25d4eb" },
+  green:  { hp: 160, spd: 2.6, dmg: 18, range: 1.1, cd: 0.9, drop: 5, w: 1.1, ai: passive,
+            bleedThreshold: 20, bleedAmount: 2, bleedColor: "#b1bd0f" },
+  orange: { hp: 70,  spd: 3.0, dmg: 10, range: 7,   cd: 1.4, drop: 3, w: 0.9, ai: ranged,
+            bleedThreshold: 20, bleedAmount: 2, bleedColor: "#0c61c2" },
 };
 
 const ELITE = { hp: 1.8, dmg: 1.5, drop: 2 };
@@ -34,7 +39,12 @@ export function spawn(type, x, y, elite = false, maxMul = MAX_MULTIPLIER) {
     hp: T.hp, max: T.hp, maxHp: T.hp,
     dmg: T.dmg, drop: T.drop,
     cd: 0, state: "idle", t: 0, face: -1,
-    provoked: null, capturedBy: null
+    provoked: null, capturedBy: null,
+
+    // NOVO: sangramento
+    bleedThreshold: base.bleedThreshold ?? 25,  // % de HP perdido para sangrar
+    bleedAmount:    base.bleedAmount    ?? 1,   // splats por threshold
+    bleedColor:     base.bleedColor     ?? "#cc0000"
   };
 
   enemies.push(e);
