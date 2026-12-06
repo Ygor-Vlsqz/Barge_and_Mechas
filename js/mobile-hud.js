@@ -140,9 +140,10 @@ const HIGHLIGHT = {
 };
 
 const CFG = {
-  fire:   { right: 200, bottom: 160, r: 90, pad: "joystick_circle_pad_d", nub: "joystick_circle_nub_b", icon: "icon_crosshair" },
-  move:   { left: 160,  bottom: 160, r: 90, pad: "joystick_hexagon_pad_b", nub: "joystick_hexagon_nub_b" },
+  fire:   { right: 200, bottom: 220, r: 90, pad: "joystick_circle_pad_d", nub: "joystick_circle_nub_b", icon: "icon_crosshair" },
+  move:   { left: 160,  bottom: 220, r: 90, pad: "joystick_hexagon_pad_b", nub: "joystick_hexagon_nub_b" },
   orbit:  175,
+  orbitMove: 175,
   buttons: {
     special1: { ang: -40, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_burst", hold: true },
     special2: { ang:   0, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_fire", hold: true },
@@ -151,7 +152,7 @@ const CFG = {
     drop:     { ang:  90, shape: "button_hexagon", highlight: "button_hexagon_highlight", icon: "icon_arrow_rotate" },
     jump:     { ang:  180, shape: "button_hexagon_wide", highlight: "button_hexagon_wide_highlight", icon: "icon_jump" }
   },
-  toggle: { left: 140, bottom: 270, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
+  toggle: { ang: -110, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
 };
 
 const CSS = `
@@ -333,8 +334,11 @@ function layout() {
     els[name].style.setProperty("--r", `${cfg.shape.includes("bean") ? cfg.ang : 0}deg`);
   }
 
-  place(els.toggle, CFG.toggle.left * scale, H - CFG.toggle.bottom * scale);
-  els.toggle.style.setProperty("--r", "0deg");
+  const orbitMove = CFG.orbitMove * scale;
+  const tcfg = CFG.toggle;
+  const ta = tcfg.ang * Math.PI / 180;
+  place(els.toggle, mx + orbitMove * Math.sin(ta), my - orbitMove * Math.cos(ta));
+  els.toggle.style.setProperty("--r", `${tcfg.shape.includes("bean") ? tcfg.ang : 0}deg`);
 }
 
 export const mobileHud = {
