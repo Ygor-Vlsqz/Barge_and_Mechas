@@ -152,7 +152,7 @@ const CFG = {
     drop:     { ang:  90, shape: "button_hexagon", highlight: "button_hexagon_highlight", icon: "icon_arrow_rotate" },
     jump:     { ang:  180, shape: "button_hexagon_wide", highlight: "button_hexagon_wide_highlight", icon: "icon_jump" }
   },
-  toggle: { ang: -110, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
+  toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
 };
 
 const CSS = `
