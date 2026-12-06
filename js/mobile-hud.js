@@ -140,16 +140,16 @@ const HIGHLIGHT = {
 };
 
 const CFG = {
-  fire:   { right: 190, bottom: 140, r: 90, pad: "joystick_circle_pad_a", nub: "joystick_circle_nub_a", icon: "icon_crosshair" },
-  move:   { left: 140,  bottom: 130, r: 90, pad: "joystick_hexagon_pad_c", nub: "joystick_hexagon_nub_a" },
-  orbit:  140,
+  fire:   { right: 200, bottom: 140, r: 90, pad: "joystick_circle_pad_a", nub: "joystick_circle_nub_a", icon: "icon_crosshair" },
+  move:   { left: 160,  bottom: 130, r: 90, pad: "joystick_hexagon_pad_c", nub: "joystick_hexagon_nub_a" },
+  orbit:  180,
   buttons: {
     special1: { ang: -40, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_burst", hold: true },
     special2: { ang:   0, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_fire", hold: true },
     special3: { ang:  40, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_star", hold: true },
     pickup:   { ang: -90, shape: "button_hexagon", highlight: "button_hexagon_highlight", icon: "icon_arrow_curved" },
     drop:     { ang:  90, shape: "button_hexagon", highlight: "button_hexagon_highlight", icon: "icon_arrow_rotate" },
-    jump:     { ang:  10, shape: "button_hexagon_wide", highlight: "button_hexagon_wide_highlight", icon: "icon_jump" }
+    jump:     { ang:  180, shape: "button_hexagon_wide", highlight: "button_hexagon_wide_highlight", icon: "icon_jump" }
   },
   toggle: { left: 140, bottom: 270, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
 };
