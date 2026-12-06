@@ -170,7 +170,7 @@ const CSS = `
 #mhud .mh.on{filter:brightness(1.25) drop-shadow(0 0 8px #fde047)}
 #mhud .mh.carry{filter:drop-shadow(0 0 6px #22c55e)}
 #mhud .stick{width:256px;height:256px}
-#mhud .knob{position:absolute;width:96px;height:96px;left:80px;top:80px;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
+#mhud .knob{  position:absolute;  width:96px;  height:96px;  left:50%;  top:50%;  transform:translate(-50%,-50%);  pointer-events:none;  backg
 #mhud .button_bean{width:128px;height:84px;border-radius:42px}
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
 #mhud .button_hexagon_wide{width:256px;height:128px;border-radius:20px}`;
