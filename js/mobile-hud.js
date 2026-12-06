@@ -155,9 +155,9 @@ const CFG = {
 };
 
 const CSS = `
-#mhud{position:fixed;inset:0;pointer-events:none;z-index:50;touch-action:none;display:none}
+#mhud{position:fixed;inset:0;pointer-events:none;z-index:50;touch-action:none;display:none;--mhud-scale:1}
 #mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
-  transform:translate(-50%,-50%) rotate(var(--r,0deg));background-repeat:no-repeat;
+  transform:translate(-50%,-50%) scale(var(--mhud-scale)) rotate(var(--r,0deg));background-repeat:no-repeat;
   display:flex;align-items:center;justify-content:center}
 #mhud .mh .icon{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1));pointer-events:none}
 #mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
@@ -198,6 +198,7 @@ function spriteStyle(atlas, name, src) {
 
 function setSprite(el, atlas, name, src) {
   el.style.cssText += spriteStyle(atlas, name, src);
+  el.dataset.atlasSrc = src;
 }
 
 function stick(el, cfg, onMove, onEnd) {
@@ -205,14 +206,20 @@ function stick(el, cfg, onMove, onEnd) {
   setSprite(knob, STYLE, cfg.nub, ASSET_PATHS.style);
   let id = null;
 
+  const getScale = () => parseFloat(getComputedStyle(root).getPropertyValue("--mhud-scale")) || 1;
+
   const update = e => {
+    const scale = getScale();
     const b = el.getBoundingClientRect();
-    let dx = e.clientX - (b.left + b.width / 2);
-    let dy = e.clientY - (b.top + b.height / 2);
+    const cx = b.left + b.width / 2;
+    const cy = b.top + b.height / 2;
+    let dx = (e.clientX - cx) / scale;
+    let dy = (e.clientY - cy) / scale;
     const d = Math.hypot(dx, dy);
-    if (d > cfg.r) { dx = dx / d * cfg.r; dy = dy / d * cfg.r; }
+    const r = cfg.r;
+    if (d > r && r > 0) { dx = dx / d * r; dy = dy / d * r; }
     knob.style.transform = `translate(${dx}px,${dy}px)`;
-    onMove(dx / cfg.r, dy / cfg.r);
+    onMove(dx / r, dy / r);
   };
 
   el.onpointerdown = e => {
@@ -286,6 +293,18 @@ function build() {
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
 
+  // aplica o background-size real de cada atlas assim que a imagem carregar
+  const atlasPaths = [ASSET_PATHS.icons, ASSET_PATHS.style, ASSET_PATHS.highlight];
+  for (const path of atlasPaths) {
+    const img = new Image();
+    img.onload = () => {
+      for (const el of root.querySelectorAll(`[data-atlas-src="${path}"]`)) {
+        el.style.backgroundSize = `${img.naturalWidth}px ${img.naturalHeight}px`;
+      }
+    };
+    img.src = path;
+  }
+
   addEventListener("resize", layout);
 }
 
@@ -296,22 +315,25 @@ function place(el, x, y) {
 
 function layout() {
   const W = innerWidth, H = innerHeight;
+  const scale = Math.max(0.55, Math.min(1.1, Math.min(W, H) / 1080));
+  root.style.setProperty("--mhud-scale", scale.toFixed(3));
 
-  const mx = CFG.move.left, my = H - CFG.move.bottom;
+  const mx = CFG.move.left * scale, my = H - CFG.move.bottom * scale;
   place(els.move, mx, my);
 
-  const fx = W - CFG.fire.right, fy = H - CFG.fire.bottom;
+  const fx = W - CFG.fire.right * scale, fy = H - CFG.fire.bottom * scale;
   place(els.fire, fx, fy);
 
+  const orbit = CFG.orbit * scale;
   for (const [name, cfg] of Object.entries(CFG.buttons)) {
     const a = cfg.ang * Math.PI / 180;
-    const x = fx + CFG.orbit * Math.sin(a);
-    const y = fy - CFG.orbit * Math.cos(a);
+    const x = fx + orbit * Math.sin(a);
+    const y = fy - orbit * Math.cos(a);
     place(els[name], x, y);
     els[name].style.setProperty("--r", `${cfg.shape.includes("bean") ? cfg.ang : 0}deg`);
   }
 
-  place(els.toggle, CFG.toggle.left, H - CFG.toggle.bottom);
+  place(els.toggle, CFG.toggle.left * scale, H - CFG.toggle.bottom * scale);
   els.toggle.style.setProperty("--r", "0deg");
 }
 
