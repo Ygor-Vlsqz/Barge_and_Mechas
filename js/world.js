@@ -10,7 +10,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     loot: { mat: 15, diag: 0, weaponDiag: 0, wildDiag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
-    splats: [],  // <-- NOVO
+    splats: [],
     nid: 1, _t: []
   };
 
@@ -109,16 +109,7 @@ export function updateWorld(ctx, dt) {
   updateShots(ctx, dt);
   updateImpacts(ctx, dt);
   updateMines(ctx, dt);
-  updateLoot(ctx, dt);
-  updateWaves(ctx, dt);
-
-  G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
-  G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
-
-  updateShots(ctx, dt);
-  updateImpacts(ctx, dt);
-  updateMines(ctx, dt);
-  updateSplats(ctx, dt);   // <-- NOVO
+  updateSplats(ctx, dt);
   updateLoot(ctx, dt);
   updateWaves(ctx, dt);
 
@@ -989,7 +980,7 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
 
   const damage = S.dev.oneshot ? enemy.hp : amount;
 
-  // NOVO: sangramento por threshold
+  // sangramento por threshold
   if (damage > 0 && enemy.bleedThreshold > 0 && enemy.bleedAmount > 0) {
     const beforeHp = enemy.hp;
     const afterHp  = Math.max(0, enemy.hp - damage);
@@ -1403,7 +1394,6 @@ export function pack(ctx) {
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),
-    fx: G.fx
 
     splats: (G.splats || []).map(s => ({
       x: r2(s.x),
