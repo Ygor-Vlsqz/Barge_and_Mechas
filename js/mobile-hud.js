@@ -140,9 +140,9 @@ const HIGHLIGHT = {
 };
 
 const CFG = {
-  fire:   { right: 200, bottom: 140, r: 90, pad: "joystick_circle_pad_a", nub: "joystick_circle_nub_a", icon: "icon_crosshair" },
-  move:   { left: 160,  bottom: 130, r: 90, pad: "joystick_hexagon_pad_c", nub: "joystick_hexagon_nub_a" },
-  orbit:  180,
+  fire:   { right: 200, bottom: 160, r: 90, pad: "joystick_circle_pad_d", nub: "joystick_circle_nub_b", icon: "icon_crosshair" },
+  move:   { left: 160,  bottom: 160, r: 90, pad: "joystick_hexagon_pad_b", nub: "joystick_hexagon_nub_b" },
+  orbit:  175,
   buttons: {
     special1: { ang: -40, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_burst", hold: true },
     special2: { ang:   0, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_fire", hold: true },
