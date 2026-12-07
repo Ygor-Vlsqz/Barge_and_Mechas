@@ -52,11 +52,7 @@ const mouse = { x: 0, y: 0 };
 cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
-const DIAGRAM_SPRITES = {
-  upgrade: "sprites/items/diagram_bronze.png",
-  weapon: "sprites/items/diagram_silver.png",
-  wild: "sprites/items/diagram_gold.png"
-};
+const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/items/crate-medium.png", wild: "sprites/items/crate-wide.png" };
 
 const BARGE_SPRITE = "sprites/actors/barge.png";
 
