@@ -35,10 +35,11 @@ const CFG = {
   orbit: 175,
   orbitMove: 175,
   buttons: {
-    special1: { ang: -45, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
-    special2: { ang:   5, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
-    pickup:   { ang: -90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
-    drop:     { ang:  90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved" },
+    special1: { ang: -40, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
+    special2: { ang:   0, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_fire",         hold: true },
+    special3: { ang:  40, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
+    pickup:   { ang: -90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved" },
+    drop:     { ang:  90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
     jump:     { ang: 180, shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide", icon: "icon_jump" }
   },
   toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
