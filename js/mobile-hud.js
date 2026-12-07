@@ -7,14 +7,24 @@
 const SPRITE_DIR = "sprites/hud/";
 
 const SHAPE_SIZES = {
-  button_bean:         { w: 128, h:  84 },
-  button_circle:       { w: 128, h: 128 },
-  button_diamond_wide: { w: 256, h: 128 },
-  button_hexagon:      { w: 116, h: 128 },
-  stick_pad:           { w: 256, h: 256 },
-  stick_nub:           { w: 128, h: 128 },
-  icon:                { w:  96, h:  96 }
+  button_bean:                  { w: 128, h:  84 },
+  button_circle:                { w: 128, h: 128 },
+  button_diamond_wide:          { w: 256, h: 128 },
+  button_hexagon:               { w: 116, h: 128 },
+  button_square_wide_highlight: { w: 256, h: 128 },
+  direction_left_highlight:     { w: 128, h: 128 },
+  direction_right_highlight:    { w: 128, h: 128 },
+  stick_pad:                    { w: 256, h: 256 },
+  stick_nub:                    { w: 128, h: 128 },
+  icon:                         { w:  96, h:  96 }
 };
+
+const MECH_CONFIG_ICONS = [
+  "icon_button_a",
+  "icon_button_b",
+  "icon_button_x",
+  "icon_button_y"
+];
 
 const CFG = {
   fire: {
@@ -42,7 +52,14 @@ const CFG = {
     drop:     { ang:  90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
     jump:     { ang: 180, shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide", icon: "icon_jump" }
   },
-  toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" }
+  toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
+  topBar: {
+    top: 84,
+    gap: 16,
+    prev:   { shape: "direction_left_highlight" },
+    center: { shape: "button_square_wide_highlight", icon: MECH_CONFIG_ICONS[0] },
+    next:   { shape: "direction_right_highlight" }
+  }
 };
 
 const CSS = `
@@ -50,7 +67,7 @@ const CSS = `
 #mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
   transform:translate(-50%,-50%) scale(var(--mhud-scale)) rotate(var(--r,0deg));background-repeat:no-repeat;
   display:flex;align-items:center;justify-content:center}
-#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain}
+#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
 #mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top, rgba(20,20,30,0.82), rgba(20,20,30,0.55));
   /* se tiver imagem de máscara própria, troque a linha acima por:
@@ -64,12 +81,16 @@ const CSS = `
 #mhud .button_bean{width:128px;height:84px;border-radius:42px}
 #mhud .button_circle{width:128px;height:128px;border-radius:50%}
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
-#mhud .button_diamond_wide{width:256px;height:128px;border-radius:20px}`;
+#mhud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
+#mhud .button_square_wide_highlight{width:256px;height:128px;border-radius:20px}
+#mhud .direction_left_highlight,#mhud .direction_right_highlight{width:128px;height:128px;border-radius:20px}`;
 
 const state = {
   move: { x: 0, y: 0 },
   aim: { x: 0, y: 0, on: false },
-  edges: {}, held: {}
+  edges: {}, held: {},
+  mechConfigs: [...MECH_CONFIG_ICONS],
+  mechConfigIdx: 0
 };
 
 let root = null;
@@ -136,12 +157,21 @@ function stick(el, cfg, onMove, onEnd) {
   };
 }
 
-function button(name, cfg) {
+function updateMechConfigIcon() {
+  const iconEl = els.mechConfig?.querySelector(".icon");
+  const iconName = state.mechConfigs[state.mechConfigIdx];
+  if (iconEl && iconName) setImageSprite(iconEl, iconName, SHAPE_SIZES.icon);
+}
+
+function button(name, cfg, onPress) {
   const el = make(`mh ${cfg.shape}`);
-  const icon = make("icon", el);
   const size = SHAPE_SIZES[cfg.shape];
   setImageSprite(el, cfg.shape, size);
-  setImageSprite(icon, cfg.icon, SHAPE_SIZES.icon);
+
+  if (cfg.icon) {
+    const icon = make("icon", el);
+    setImageSprite(icon, cfg.icon, SHAPE_SIZES.icon);
+  }
 
   const mask = document.createElement("div");
   mask.className = "cd-mask";
@@ -151,13 +181,14 @@ function button(name, cfg) {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
     el.classList.add("on");
-    setImageSprite(el, cfg.highlight, size);
+    if (cfg.highlight) setImageSprite(el, cfg.highlight, size);
     state.edges[name] = true;
     if (cfg.hold) state.held[name] = true;
+    if (onPress) onPress();
   };
   el.onpointerup = el.onpointercancel = () => {
     el.classList.remove("on");
-    setImageSprite(el, cfg.shape, size);
+    if (cfg.highlight) setImageSprite(el, cfg.shape, size);
     state.held[name] = false;
   };
   els[name] = el;
@@ -188,6 +219,19 @@ function build() {
 
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
+
+  button("mechPrev", CFG.topBar.prev, () => {
+    if (!state.mechConfigs.length) return;
+    state.mechConfigIdx = (state.mechConfigIdx - 1 + state.mechConfigs.length) % state.mechConfigs.length;
+    updateMechConfigIcon();
+  });
+  button("mechConfig", CFG.topBar.center);
+  button("mechNext", CFG.topBar.next, () => {
+    if (!state.mechConfigs.length) return;
+    state.mechConfigIdx = (state.mechConfigIdx + 1) % state.mechConfigs.length;
+    updateMechConfigIcon();
+  });
+  updateMechConfigIcon();
 
   addEventListener("resize", layout);
 }
@@ -222,6 +266,19 @@ function layout() {
   const ta = tcfg.ang * Math.PI / 180;
   place(els.toggle, mx + orbitMove * Math.sin(ta), my - orbitMove * Math.cos(ta));
   els.toggle.style.setProperty("--r", `${tcfg.shape.includes("bean") ? tcfg.ang : 0}deg`);
+
+  const topY = CFG.topBar.top * scale;
+  const topOffset = (128 + 64 + CFG.topBar.gap) * scale;
+  place(els.mechPrev, W / 2 - topOffset, topY);
+  place(els.mechConfig, W / 2, topY);
+  place(els.mechNext, W / 2 + topOffset, topY);
+}
+
+function setIconScale(el, fraction, cooldownScale = 0.6) {
+  const icon = el?.querySelector(".icon");
+  if (!icon) return;
+  const f = Math.max(0, Math.min(1, fraction));
+  icon.style.setProperty("--icon-scale", f > 0 ? cooldownScale.toFixed(2) : "1");
 }
 
 export const mobileHud = {
@@ -240,16 +297,42 @@ export const mobileHud = {
     const el = els[name];
     if (!el) return;
     const mask = el.querySelector(".cd-mask");
-    if (!mask) return;
     const f = Math.max(0, Math.min(1, fraction));
-    mask.style.height = `${f * 100}%`;
+    if (mask) mask.style.height = `${f * 100}%`;
+    setIconScale(el, f);
     el.classList.toggle("not-ready", f > 0);
   },
 
   setEnabled(name, enabled) {
     const el = els[name];
     if (!el) return;
+    setIconScale(el, enabled ? 0 : 1);
     el.classList.toggle("not-ready", !enabled);
+  },
+
+  setMechConfigs(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    state.mechConfigs = list.map(item =>
+      item.startsWith("icon_") ? item : `icon_button_${item.toLowerCase()}`
+    );
+    state.mechConfigIdx = Math.min(state.mechConfigIdx, state.mechConfigs.length - 1);
+    updateMechConfigIcon();
+  },
+
+  setMechConfig(val) {
+    if (typeof val === "number") {
+      if (val >= 0 && val < state.mechConfigs.length) {
+        state.mechConfigIdx = val;
+        updateMechConfigIcon();
+      }
+      return;
+    }
+    const target = val.startsWith("icon_") ? val : `icon_button_${val.toLowerCase()}`;
+    const idx = state.mechConfigs.indexOf(target);
+    if (idx !== -1) {
+      state.mechConfigIdx = idx;
+      updateMechConfigIcon();
+    }
   },
 
   read() {
@@ -263,7 +346,12 @@ export const mobileHud = {
       toggle: !!state.edges.toggle,
       pickup: !!state.edges.pickup,
       drop: !!state.edges.drop,
-      jump: !!state.edges.jump
+      jump: !!state.edges.jump,
+      mechPrev: !!state.edges.mechPrev,
+      mechConfig: !!state.edges.mechConfig,
+      mechNext: !!state.edges.mechNext,
+      mechConfigIndex: state.mechConfigIdx,
+      mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };
     state.edges = {};
     return out;
