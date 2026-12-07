@@ -163,17 +163,17 @@ const CSS = `
 #mhud .mh .icon{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1));pointer-events:none}
 #mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top, rgba(20,20,30,0.82), rgba(20,20,30,0.55));
-  /* se tiver imagem de máscara própria, troque a linha acima por:
-     background:url(sprites/hud/sua-mascara.png) no-repeat bottom / 100% auto; */
 }
 #mhud .mh.not-ready{filter:saturate(0.35) brightness(0.7)}
 #mhud .mh.on{filter:brightness(1.25) drop-shadow(0 0 8px #b447fd)}
 #mhud .mh.carry{filter:drop-shadow(0 0 6px #22c55e)}
 #mhud .stick{width:256px;height:256px}
-#mhud .knob{  position:absolute;  width:96px;  height:96px;  left:50%;  top:50%;  transform:translate(-50%,-50%);  pointer-events:none;  backg
+#mhud .knob{position:absolute;width:128px;height:128px;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
 #mhud .button_bean{width:128px;height:84px;border-radius:42px}
+#mhud .button_circle{width:128px;height:128px;border-radius:50%}
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
-#mhud .button_hexagon_wide{width:256px;height:128px;border-radius:20px}`;
+#mhud .button_diamond_wide{width:256px;height:128px;border-radius:20px}`;
+
 
 const state = {
   move: { x: 0, y: 0 },
@@ -191,23 +191,36 @@ function make(cls, parent = root) {
   return el;
 }
 
-function spriteStyle(atlas, name, src) {
-  const s = atlas[name];
-  if (!s) return "";
-  return `background-image:url(${src});background-position:-${s.x}px -${s.y}px;width:${s.w}px;height:${s.h}px;`;
+function setImageSprite(el, name, size) {
+  el.style.backgroundImage = `url(${SPRITE_DIR}${name}.png)`;
+  el.style.backgroundPosition = "center";
+  el.style.backgroundSize = "100% 100%";
+  el.style.backgroundRepeat = "no-repeat";
+  if (size) {
+    el.style.width = `${size.w}px`;
+    el.style.height = `${size.h}px`;
+  }
 }
 
-function setSprite(el, atlas, name, src) {
-  el.style.cssText += spriteStyle(atlas, name, src);
-  el.dataset.atlasSrc = src;
+function setIconSprite(el, name) {
+  const s = ICONS[name];
+  if (!s) return;
+  el.style.backgroundImage = `url(${ASSET_PATHS.icons})`;
+  el.style.backgroundPosition = `-${s.x}px -${s.y}px`;
+  el.style.backgroundSize = "auto";
+  el.style.backgroundRepeat = "no-repeat";
+  el.style.width = `${s.w}px`;
+  el.style.height = `${s.h}px`;
 }
 
 function stick(el, cfg, onMove, onEnd) {
   const knob = make("knob", el);
-  setSprite(knob, STYLE, cfg.nub, ASSET_PATHS.style);
+  setImageSprite(knob, cfg.nub, SHAPE_SIZES.stick_nub);
   let id = null;
 
-  const getScale = () => parseFloat(getComputedStyle(root).getPropertyValue("--mhud-scale")) || 1;
+  const getScale = () =>
+    parseFloat(getComputedStyle(el).getPropertyValue("--mhud-scale")) ||
+    parseFloat(getComputedStyle(root).getPropertyValue("--mhud-scale")) || 1;
 
   const update = e => {
     const scale = getScale();
@@ -227,6 +240,8 @@ function stick(el, cfg, onMove, onEnd) {
     e.preventDefault();
     id = e.pointerId;
     el.setPointerCapture(id);
+    if (cfg.padHighlight) setImageSprite(el, cfg.padHighlight, SHAPE_SIZES.stick_pad);
+    if (cfg.nubHighlight) setImageSprite(knob, cfg.nubHighlight, SHAPE_SIZES.stick_nub);
     update(e);
   };
   el.onpointermove = e => { if (e.pointerId === id) update(e); };
@@ -234,6 +249,8 @@ function stick(el, cfg, onMove, onEnd) {
     if (e.pointerId !== id) return;
     id = null;
     knob.style.transform = "";
+    setImageSprite(el, cfg.pad, SHAPE_SIZES.stick_pad);
+    setImageSprite(knob, cfg.nub, SHAPE_SIZES.stick_nub);
     onEnd();
   };
 }
@@ -241,27 +258,25 @@ function stick(el, cfg, onMove, onEnd) {
 function button(name, cfg) {
   const el = make(`mh ${cfg.shape}`);
   const icon = make("icon", el);
-  setSprite(el, STYLE, cfg.shape, ASSET_PATHS.style);
-  setSprite(icon, ICONS, cfg.icon, ASSET_PATHS.icons);
+  const size = SHAPE_SIZES[cfg.shape];
+  setImageSprite(el, cfg.shape, size);
+  setIconSprite(icon, cfg.icon);
 
   const mask = document.createElement("div");
   mask.className = "cd-mask";
   el.appendChild(mask);
 
-  el.dataset.shape = cfg.shape;
-  el.dataset.highlight = cfg.highlight;
-
   el.onpointerdown = e => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
     el.classList.add("on");
-    setSprite(el, HIGHLIGHT, cfg.highlight, ASSET_PATHS.highlight);
+    setImageSprite(el, cfg.highlight, size);
     state.edges[name] = true;
     if (cfg.hold) state.held[name] = true;
   };
   el.onpointerup = el.onpointercancel = () => {
     el.classList.remove("on");
-    setSprite(el, STYLE, cfg.shape, ASSET_PATHS.style);
+    setImageSprite(el, cfg.shape, size);
     state.held[name] = false;
   };
   els[name] = el;
@@ -277,16 +292,15 @@ function build() {
   document.body.appendChild(root);
 
   els.move = make("mh stick");
-  setSprite(els.move, STYLE, CFG.move.pad, ASSET_PATHS.style);
+  setImageSprite(els.move, CFG.move.pad, SHAPE_SIZES.stick_pad);
   stick(els.move, CFG.move,
     (x, y) => { state.move.x = x; state.move.y = y; },
     () => { state.move.x = 0; state.move.y = 0; });
 
   els.fire = make("mh stick");
-  setSprite(els.fire, STYLE, CFG.fire.pad, ASSET_PATHS.style);
-  // ícone central no joystick de tiro
+  setImageSprite(els.fire, CFG.fire.pad, SHAPE_SIZES.stick_pad);
   const fireIcon = make("icon", els.fire);
-  setSprite(fireIcon, ICONS, CFG.fire.icon, ASSET_PATHS.icons);
+  setIconSprite(fireIcon, CFG.fire.icon);
   stick(els.fire, CFG.fire,
     (x, y) => { state.aim.x = x; state.aim.y = y; state.aim.on = true; },
     () => { state.aim.on = false; });
@@ -294,20 +308,9 @@ function build() {
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
 
-  // aplica o background-size real de cada atlas assim que a imagem carregar
-  const atlasPaths = [ASSET_PATHS.icons, ASSET_PATHS.style, ASSET_PATHS.highlight];
-  for (const path of atlasPaths) {
-    const img = new Image();
-    img.onload = () => {
-      for (const el of root.querySelectorAll(`[data-atlas-src="${path}"]`)) {
-        el.style.backgroundSize = `${img.naturalWidth}px ${img.naturalHeight}px`;
-      }
-    };
-    img.src = path;
-  }
-
   addEventListener("resize", layout);
 }
+
 
 function place(el, x, y) {
   el.style.left = `${x}px`;
