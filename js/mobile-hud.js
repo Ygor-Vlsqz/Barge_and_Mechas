@@ -167,7 +167,7 @@ const CSS = `
      background:url(sprites/hud/sua-mascara.png) no-repeat bottom / 100% auto; */
 }
 #mhud .mh.not-ready{filter:saturate(0.35) brightness(0.7)}
-#mhud .mh.on{filter:brightness(1.25) drop-shadow(0 0 8px #fde047)}
+#mhud .mh.on{filter:brightness(1.25) drop-shadow(0 0 8px #b447fd)}
 #mhud .mh.carry{filter:drop-shadow(0 0 6px #22c55e)}
 #mhud .stick{width:256px;height:256px}
 #mhud .knob{  position:absolute;  width:96px;  height:96px;  left:50%;  top:50%;  transform:translate(-50%,-50%);  pointer-events:none;  backg
@@ -219,7 +219,7 @@ function stick(el, cfg, onMove, onEnd) {
     const d = Math.hypot(dx, dy);
     const r = cfg.r;
     if (d > r && r > 0) { dx = dx / d * r; dy = dy / d * r; }
-    knob.style.transform = `translate(${dx}px,${dy}px)`;
+    knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
     onMove(dx / r, dy / r);
   };
 
