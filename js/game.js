@@ -4,6 +4,10 @@ import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
 import { MECHS } from "./mechs.js";
 import { mobileHud } from "./mobile-hud.js";
+import { pcHud } from "./pc-hud.js";
+
+const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
+
 import { createInputManager } from "./input-manager.js";
 import {
   ISO, DEV_CODE, SAVE_KEY, EDGES, COLORS, PMAX, MW, PW, FISH,
@@ -629,6 +633,8 @@ function say(message, color) {
 
 function showEnd(title, description) {
   ended = true;
+  mobileHud.disable();
+  pcHud.disable();
   $("end-t").textContent = title;
   $("end-d").textContent = description;
   $("end").classList.remove("hide");
@@ -794,7 +800,10 @@ function beginGame(seed, roster) {
   matchPaint = new Map(roster.map(entry => [entry.id, normalizePaintColors(entry.paint)]));
   $("lobby").classList.add("hide");
   $("hud").classList.remove("hide");
-  if (S.device === "mobile") mobileHud.enable();
+  mobileHud.disable();
+  pcHud.disable();
+  activeHud().enable();
+
 
   const localIndex = Math.max(0, roster.findIndex(item => item.id === S.myId));
   const baseIndex = Math.floor(localIndex / 4) % MAP.bases.length;
@@ -1530,6 +1539,8 @@ function updateHUD(dt) {
   if (me) {
     const barge = view.barges[me.base];
     const mechName = me.mechType || "Watcher";
+    const towCount = towIds(me).length;
+    const inMecha = me.mode === "mecha" && me.respawn <= 0;
 
     let weaponText = "";
     if (me.weapons && me.weapons.length > 0) {
@@ -1549,7 +1560,7 @@ function updateHUD(dt) {
     let promptText = "";
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
       promptText = `${K().toggle} Entrar no mecha`;
-    } else if (towIds(me).length) {
+    } else if (towCount) {
       promptText = `${K().drop} Soltar carcaça(s)`;
     } else if (me.mode === "mecha" && view.carcasses.some(item => Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = `${K().pickup} Rebocar carcaça`;
@@ -1559,6 +1570,20 @@ function updateHUD(dt) {
     }
     $("prompt").textContent = promptText.trim();
     $("prompt").classList.toggle("hide", !promptText);
+
+    const hud = activeHud();
+    const mainWep = me.weapons?.[0];
+    const fireCd = mainWep?.reloading
+      ? (typeof mainWep.reloadProgress === "number" ? Math.max(0.05, 1 - mainWep.reloadProgress) : 1)
+      : 0;
+
+    hud.setCarrying(towCount);
+    hud.setEnabled("pickup", inMecha);
+    hud.setEnabled("jump", inMecha);
+    hud.setEnabled("special1", inMecha);
+    hud.setEnabled("special2", inMecha);
+    hud.setEnabled("special3", inMecha);
+    hud.setCooldown("fire", fireCd);
   }
 
   const showVote = view.phase === "vote" && !view.votes[S.myId] && !ended;
@@ -1570,6 +1595,7 @@ function updateHUD(dt) {
   }
   if (!$("term").classList.contains("hide")) renderTerminal();
 }
+
 
 const TERMINAL_CARD_REFS = new Map();
 

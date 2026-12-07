@@ -1,0 +1,339 @@
+// ===================== HUD PC =====================
+// Usa os mesmos sprites separados em: sprites/hud/*.png
+// API compatível com mobileHud para alternar facilmente no game.js.
+
+const SPRITE_DIR = "sprites/hud/";
+
+const SHAPE_SIZES = {
+  button_bean:                  { w: 128, h:  84 },
+  button_circle:                { w: 128, h: 128 },
+  button_diamond_wide:          { w: 256, h: 128 },
+  button_hexagon:               { w: 116, h: 128 },
+  button_square_wide_highlight: { w: 256, h: 128 },
+  direction_left_highlight:     { w: 128, h: 128 },
+  direction_right_highlight:    { w: 128, h: 128 },
+  icon:                         { w:  96, h:  96 }
+};
+
+const MECH_CONFIG_ICONS = [
+  "icon_button_a",
+  "icon_button_b",
+  "icon_button_x",
+  "icon_button_y"
+];
+
+const CFG = {
+  topOffset: 14,
+  bottomOffset: 16,
+  buttons: {
+    fire:     { shape: "button_circle",                                                      icon: "icon_crosshair",      key: "LMB",    codes: [],                   hold: true,  group: "combat" },
+    special1: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_burst",          key: "1",      codes: ["Digit1", "KeyQ"],   hold: true,  group: "combat" },
+    special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2", "KeyE"],   hold: true,  group: "combat" },
+    special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3", "KeyR"],   hold: true,  group: "combat" },
+    jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
+    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "F",      codes: ["KeyF"],             hold: false, group: "util" },
+    drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "G",      codes: ["KeyG"],             hold: false, group: "util" },
+    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "T",      codes: ["KeyT"],             hold: false, group: "util" }
+  },
+  topBar: {
+    prev:   { shape: "direction_left_highlight",     key: "[",   codes: ["BracketLeft"] },
+    center: { shape: "button_square_wide_highlight", key: "Tab", codes: ["Tab"], icon: MECH_CONFIG_ICONS[0] },
+    next:   { shape: "direction_right_highlight",    key: "]",   codes: ["BracketRight"] }
+  }
+};
+
+const CSS = `
+#phud{position:fixed;inset:0;pointer-events:none;z-index:50;display:none;--phud-scale:0.55;font-family:system-ui,-apple-system,sans-serif}
+#phud .phud-top{position:fixed;left:50%;top:14px;transform:translateX(-50%) scale(var(--phud-scale));transform-origin:top center;
+  display:flex;align-items:center;gap:16px;pointer-events:none}
+#phud .phud-bar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%) scale(var(--phud-scale));transform-origin:bottom center;
+  display:flex;align-items:center;gap:14px;padding:14px 20px;border-radius:30px;
+  background:rgba(12,16,28,0.48);border:1px solid rgba(255,255,255,0.12);backdrop-filter:blur(6px);pointer-events:none}
+#phud .phud-sep{width:2px;height:78px;background:rgba(255,255,255,0.14);border-radius:2px;margin:0 4px}
+#phud .ph{position:relative;pointer-events:auto;cursor:pointer;user-select:none;-webkit-user-select:none;
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:transform 0.08s ease,filter 0.12s ease}
+#phud .ph:hover{filter:brightness(1.1)}
+#phud .ph .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;
+  transform:translate(-50%,-50%) scale(var(--icon-scale,1));pointer-events:none;
+  background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
+#phud .ph .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
+  background:linear-gradient(to top,rgba(20,20,30,0.84),rgba(20,20,30,0.55))}
+#phud .ph .key{position:absolute;left:50%;bottom:-14px;transform:translateX(-50%);
+  padding:4px 12px;border-radius:10px;background:rgba(10,14,24,0.92);color:#e2e8f0;
+  border:1px solid rgba(255,255,255,0.25);font-size:21px;font-weight:800;letter-spacing:0.4px;
+  line-height:1.1;white-space:nowrap;pointer-events:none;box-shadow:0 3px 8px rgba(0,0,0,0.45)}
+#phud .ph.not-ready{filter:saturate(0.35) brightness(0.7)}
+#phud .ph.on{transform:scale(0.95);filter:brightness(1.25) drop-shadow(0 0 8px #b447fd)}
+#phud .ph.carry{filter:drop-shadow(0 0 8px #22c55e)}
+#phud .button_bean{width:128px;height:84px;border-radius:42px}
+#phud .button_circle{width:128px;height:128px;border-radius:50%}
+#phud .button_hexagon{width:116px;height:128px;border-radius:16px}
+#phud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
+#phud .button_square_wide_highlight{width:256px;height:128px;border-radius:20px}
+#phud .direction_left_highlight,#phud .direction_right_highlight{width:128px;height:128px;border-radius:20px}`;
+
+const state = {
+  enabled: false,
+  edges: {},
+  held: {},
+  mechConfigs: [...MECH_CONFIG_ICONS],
+  mechConfigIdx: 0
+};
+
+let root = null;
+let topEl = null;
+let barEl = null;
+const els = {};
+const cfgMap = {};
+const codeMap = {};
+
+function make(cls, parent) {
+  const el = document.createElement("div");
+  el.className = cls;
+  parent.appendChild(el);
+  return el;
+}
+
+function setImageSprite(el, name, size) {
+  if (!name) return;
+  el.style.backgroundImage = `url(${SPRITE_DIR}${name}.png)`;
+  el.style.backgroundPosition = "center";
+  el.style.backgroundSize = "contain";
+  el.style.backgroundRepeat = "no-repeat";
+  if (size) {
+    el.style.width = `${size.w}px`;
+    el.style.height = `${size.h}px`;
+  }
+}
+
+function updateMechConfigIcon() {
+  const iconEl = els.mechConfig?.querySelector(".icon");
+  const iconName = state.mechConfigs[state.mechConfigIdx];
+  if (iconEl && iconName) setImageSprite(iconEl, iconName, SHAPE_SIZES.icon);
+}
+
+function cycleMechConfig(dir) {
+  if (!state.mechConfigs.length) return;
+  state.mechConfigIdx = (state.mechConfigIdx + dir + state.mechConfigs.length) % state.mechConfigs.length;
+  updateMechConfigIcon();
+}
+
+function setButtonVisual(name, active) {
+  const el = els[name];
+  const cfg = cfgMap[name];
+  if (!el || !cfg) return;
+  el.classList.toggle("on", active);
+  if (cfg.highlight) {
+    setImageSprite(el, active ? cfg.highlight : cfg.shape, SHAPE_SIZES[cfg.shape]);
+  }
+}
+
+function registerCodes(name, codes) {
+  if (!Array.isArray(codes)) return;
+  for (const code of codes) {
+    if (!codeMap[code]) codeMap[code] = [];
+    codeMap[code].push(name);
+  }
+}
+
+function createButton(name, cfg, parent, onPress) {
+  const el = make(`ph ${cfg.shape}`, parent);
+  const size = SHAPE_SIZES[cfg.shape];
+  setImageSprite(el, cfg.shape, size);
+
+  if (cfg.icon) {
+    const icon = make("icon", el);
+    setImageSprite(icon, cfg.icon, SHAPE_SIZES.icon);
+  }
+
+  const mask = document.createElement("div");
+  mask.className = "cd-mask";
+  el.appendChild(mask);
+
+  if (cfg.key) {
+    const badge = make("key", el);
+    badge.textContent = cfg.key;
+  }
+
+  cfgMap[name] = { ...cfg, onPress };
+  registerCodes(name, cfg.codes);
+
+  el.onpointerdown = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    setButtonVisual(name, true);
+    state.edges[name] = true;
+    if (cfg.hold) state.held[name] = true;
+    if (onPress) onPress();
+  };
+  el.onpointerup = el.onpointercancel = () => {
+    setButtonVisual(name, false);
+    state.held[name] = false;
+  };
+
+  els[name] = el;
+}
+
+function onKeyDown(e) {
+  if (!state.enabled) return;
+  if (e.target?.matches?.("input,textarea,select")) return;
+  const names = codeMap[e.code];
+  if (!names) return;
+  for (const name of names) {
+    const cfg = cfgMap[name];
+    setButtonVisual(name, true);
+    if (!e.repeat) {
+      state.edges[name] = true;
+      if (cfg?.onPress) cfg.onPress();
+    }
+    if (cfg?.hold) state.held[name] = true;
+  }
+}
+
+function onKeyUp(e) {
+  if (!state.enabled) return;
+  const names = codeMap[e.code];
+  if (!names) return;
+  for (const name of names) {
+    setButtonVisual(name, false);
+    state.held[name] = false;
+  }
+}
+
+function build() {
+  const style = document.createElement("style");
+  style.textContent = CSS;
+  document.head.appendChild(style);
+
+  root = document.createElement("div");
+  root.id = "phud";
+  document.body.appendChild(root);
+
+  topEl = make("phud-top", root);
+  createButton("mechPrev", CFG.topBar.prev, topEl, () => cycleMechConfig(-1));
+  createButton("mechConfig", CFG.topBar.center, topEl);
+  createButton("mechNext", CFG.topBar.next, topEl, () => cycleMechConfig(1));
+  updateMechConfigIcon();
+
+  barEl = make("phud-bar", root);
+  let lastGroup = null;
+  for (const [name, cfg] of Object.entries(CFG.buttons)) {
+    if (lastGroup && cfg.group !== lastGroup) make("phud-sep", barEl);
+    createButton(name, cfg, barEl);
+    lastGroup = cfg.group;
+  }
+
+  addEventListener("resize", layout);
+  addEventListener("keydown", onKeyDown);
+  addEventListener("keyup", onKeyUp);
+}
+
+function layout() {
+  if (!root) return;
+  const W = innerWidth, H = innerHeight;
+  const scale = Math.max(0.42, Math.min(0.68, Math.min(W / 1920, H / 1080) * 0.65));
+  root.style.setProperty("--phud-scale", scale.toFixed(3));
+  if (topEl) topEl.style.top = `${CFG.topOffset}px`;
+  if (barEl) barEl.style.bottom = `${CFG.bottomOffset}px`;
+}
+
+function setIconScale(el, fraction, cooldownScale = 0.6) {
+  const icon = el?.querySelector(".icon");
+  if (!icon) return;
+  const f = Math.max(0, Math.min(1, fraction));
+  icon.style.setProperty("--icon-scale", f > 0 ? cooldownScale.toFixed(2) : "1");
+}
+
+export const pcHud = {
+  CFG,
+  enable() {
+    if (!root) build();
+    state.enabled = true;
+    root.style.display = "block";
+    layout();
+  },
+  disable() {
+    state.enabled = false;
+    state.edges = {};
+    state.held = {};
+    if (root) root.style.display = "none";
+  },
+  layout,
+  setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
+
+  // fraction = 0 → pronto; 1 → cooldown cheio
+  setCooldown(name, fraction) {
+    const el = els[name];
+    if (!el) return;
+    const mask = el.querySelector(".cd-mask");
+    const f = Math.max(0, Math.min(1, fraction));
+    if (mask) mask.style.height = `${f * 100}%`;
+    setIconScale(el, f);
+    el.classList.toggle("not-ready", f > 0);
+  },
+
+  setEnabled(name, enabled) {
+    const el = els[name];
+    if (!el) return;
+    setIconScale(el, enabled ? 0 : 1);
+    el.classList.toggle("not-ready", !enabled);
+  },
+
+  setActive(name, active) {
+    setButtonVisual(name, !!active);
+  },
+
+  setKeyLabels(map) {
+    if (!map) return;
+    for (const [name, label] of Object.entries(map)) {
+      const badge = els[name]?.querySelector(".key");
+      if (badge) badge.textContent = label;
+    }
+  },
+
+  setMechConfigs(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    state.mechConfigs = list.map(item =>
+      item.startsWith("icon_") ? item : `icon_button_${item.toLowerCase()}`
+    );
+    state.mechConfigIdx = Math.min(state.mechConfigIdx, state.mechConfigs.length - 1);
+    updateMechConfigIcon();
+  },
+
+  setMechConfig(val) {
+    if (typeof val === "number") {
+      if (val >= 0 && val < state.mechConfigs.length) {
+        state.mechConfigIdx = val;
+        updateMechConfigIcon();
+      }
+      return;
+    }
+    const target = val.startsWith("icon_") ? val : `icon_button_${val.toLowerCase()}`;
+    const idx = state.mechConfigs.indexOf(target);
+    if (idx !== -1) {
+      state.mechConfigIdx = idx;
+      updateMechConfigIcon();
+    }
+  },
+
+  read() {
+    const out = {
+      fire: !!state.held.fire,
+      special1: !!state.held.special1,
+      special2: !!state.held.special2,
+      special3: !!state.held.special3,
+      toggle: !!state.edges.toggle,
+      pickup: !!state.edges.pickup,
+      drop: !!state.edges.drop,
+      jump: !!state.edges.jump,
+      mechPrev: !!state.edges.mechPrev,
+      mechConfig: !!state.edges.mechConfig,
+      mechNext: !!state.edges.mechNext,
+      mechConfigIndex: state.mechConfigIdx,
+      mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
+    };
+    state.edges = {};
+    return out;
+  }
+};
