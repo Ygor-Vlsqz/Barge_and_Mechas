@@ -1,3 +1,5 @@
+import { getWeaponTags } from "./weapons.js";
+
 // Definições dos mechas. As chaves são iguais às usadas no game.js e no lobby.
 export const MECHS = {
   Juggler: {
@@ -13,6 +15,11 @@ export const MECHS = {
     size: { w: 3, h: 3 },
 
     tags: ["heavy", "tank", "armor"],
+
+    configs: [
+      { name: "Baluarte Defensivo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, reloadSpd: 1.25 } },
+      { name: "Artilharia Brutal", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.2, aoeRadius: 1.25 } }
+    ],
 
     corpseAttractionMultiplier: 5,
     maxCarriedCorpses: 20,
@@ -59,6 +66,11 @@ export const MECHS = {
 
     tags: ["light", "fast", "tech"],
 
+    configs: [
+      { name: "Interceptor Veloz", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.1, fireRate: 1.25 } },
+      { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.4, reloadSpd: 1.3 } }
+    ],
+
     movement: { flies: true, fastInStraightLines: true, slowInTurns: true },
 
     specials: {
@@ -93,6 +105,11 @@ export const MECHS = {
 
     tags: ["ranged", "tech", "energy"],
 
+    configs: [
+      { name: "Cerco Pesado", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.3, knockback: 1.5 } },
+      { name: "Titã Demolidor", maxCapacity: 4, maxWeaponSize: "X", bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 } }
+    ],
+
     weapon: { ignoresCover: true },
 
     specials: {
@@ -114,6 +131,11 @@ export const MECHS = {
     size: { w: 1, h: 1 },
 
     tags: ["tech", "ranged", "explosive"],
+
+    configs: [
+      { name: "Tático Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, fireRate: 1.15, reloadSpd: 1.1 } },
+      { name: "Atirador Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 } }
+    ],
 
     movement: { type: "normal" },
 
@@ -137,6 +159,11 @@ export const MECHS = {
     range: 0.85,
 
     tags: ["heavy", "tech", "drone", "support"],
+
+    configs: [
+      { name: "Colmeia Multi", maxCapacity: 4, maxWeaponSize: "S", bonus: { fireRate: 1.1, reloadSpd: 1.2, droneDmg: 1.15 } },
+      { name: "Guardião Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.2, range: 1.1, droneHp: 1.25 } }
+    ],
 
     movement: { canClimbWalls: true },
 
@@ -175,9 +202,14 @@ export const MECHS = {
     },
     hp: 1300, speed: 4.7, damage: 23, rate: 0.26,
     size: { w: 1, h: 1 },
-    
+
     tags: ["light", "fast", "biologic", "melee"],
-    
+
+    configs: [
+      { name: "Interceptor de Vespas", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.15, fireRate: 1.2, cloneLife: 1.3 } },
+      { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.35, reloadSpd: 1.25, cloneDmg: 1.2 } }
+    ],
+
     movement: { flies: true },
 
     specials: {
@@ -216,6 +248,11 @@ export const MECHS = {
 
     tags: ["heavy", "tank", "armor", "spikes"],
 
+    configs: [
+      { name: "Bastião Médio", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.1, hp: 1.15, knockback: 1.2 } },
+      { name: "Titã Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.25, hp: 1.4, fireRate: 0.85 } }
+    ],
+
     specials: {
       1: {
         id: "pacify",
@@ -238,6 +275,18 @@ export const MECHS = {
 export const DEFAULT_MECH = "Teacher";
 export const MECH_IDS = Object.keys(MECHS);
 
+export const MECH_CONFIGS = Object.fromEntries(
+  MECH_IDS.map(id => [id, MECHS[id].configs])
+);
+
+export const PILOT_CONFIG = {
+  name: "Piloto",
+  maxCapacity: 1,
+  maxWeaponSize: "S",
+  bonus: { dmg: 0.8, fireRate: 0.9, reloadSpd: 0.9 },
+  tags: ["pilot", "light", "support"]
+};
+
 // Aceita "juggler", "Juggler", "JUGGLER"...
 export function getMech(mechId) {
   if (!mechId) return null;
@@ -248,4 +297,24 @@ export function getMech(mechId) {
 
 export function normalizeMechId(mechId) {
   return getMech(mechId)?.id ?? DEFAULT_MECH;
+}
+
+export function getMechConfig(mechId, index = 0) {
+  const mech = getMech(mechId) || MECHS[DEFAULT_MECH];
+  const list = mech?.configs || [];
+  if (!list.length) return null;
+  const safeIndex = ((index % list.length) + list.length) % list.length;
+  return list[safeIndex];
+}
+
+// ========== HELPERS DE TAGS PARA UPGRADES ==========
+export function getAllTags(mechType, weaponIds) {
+  const mechTags = getMech(mechType)?.tags || [];
+  return new Set([...mechTags, ...getWeaponTags(weaponIds)]);
+}
+
+export function upgradeCompatible(upgrade, mechType, weaponIds) {
+  if (!upgrade.tags || upgrade.tags.length === 0) return true;
+  const all = getAllTags(mechType, weaponIds);
+  return upgrade.tags.some(tag => all.has(tag));
 }
