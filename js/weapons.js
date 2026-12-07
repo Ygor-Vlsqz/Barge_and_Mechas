@@ -5,45 +5,6 @@ export const SIZES = {
   X: { id: "X", name: "Gigante", cap: 4 }
 };
 
-export const MECH_CONFIGS = {
-  Watcher: [
-    { name: "Tático Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, fireRate: 1.15, reloadSpd: 1.1 } },
-    { name: "Atirador Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 } }
-  ],
-  Juggler: [
-    { name: "Baluarte Defensivo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, reloadSpd: 1.25 } },
-    { name: "Artilharia Brutal", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.2, aoeRadius: 1.25 } }
-  ],
-  Roamer: [
-    { name: "Interceptor Veloz", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.1, fireRate: 1.25 } },
-    { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.4, reloadSpd: 1.3 } }
-  ],
-  Skipper: [
-    { name: "Cerco Pesado", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.3, knockback: 1.5 } },
-    { name: "Titã Demolidor", maxCapacity: 4, maxWeaponSize: "X", bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 } }
-  ],
-  Teacher: [
-    { name: "Colmeia Multi", maxCapacity: 4, maxWeaponSize: "S", bonus: { fireRate: 1.1, reloadSpd: 1.2, droneDmg: 1.15 } },
-    { name: "Guardião Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.2, range: 1.1, droneHp: 1.25 } }
-  ],
-  Stinger: [
-    { name: "Interceptor de Vespas", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.15, fireRate: 1.2, cloneLife: 1.3 } },
-    { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.35, reloadSpd: 1.25, cloneDmg: 1.2 } }
-  ],
-  Islander: [
-    { name: "Bastião Médio", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.1, hp: 1.15, knockback: 1.2 } },
-    { name: "Titã Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.25, hp: 1.4, fireRate: 0.85 } }
-  ]
-};
-
-export const PILOT_CONFIG = {
-  name: "Piloto",
-  maxCapacity: 1,
-  maxWeaponSize: "S",
-  bonus: { dmg: 0.8, fireRate: 0.9, reloadSpd: 0.9 },
-  tags: ["pilot", "light", "support"]
-};
-
 export const WEAPONS = {
   "blaster-a": { id: "blaster-a", name: "Blaster Alpha", size: "S", sprite: "sprites/gun/blaster-a.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 14, fireRate: 0.22, range: 1.2, spd: 16, magSize: 12, reloadTime: 1.2, reloadType: "magazine", tags: ["tech", "ranged", "energy"] },
   "blaster-b": { id: "blaster-b", name: "Blaster Beta (Shotgun)", size: "S", sprite: "sprites/gun/blaster-b.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "spread", count: 4, spreadAngle: 0.26, dmg: 8, fireRate: 0.55, range: 0.7, spd: 14, magSize: 6, reloadTime: 0.45, reloadType: "bullet", tags: ["melee", "explosive", "kinetic"] },
@@ -94,9 +55,6 @@ export function canFitWeapons(weaponIds, config) {
   return usedPoints <= maxCap;
 }
 
-import { MECHS } from "./mechs.js";
-
-// ========== HELPERS DE TAGS PARA UPGRADES ==========
 export function getWeaponTags(weaponIds) {
   const tags = new Set();
   for (const id of weaponIds || []) {
@@ -104,18 +62,4 @@ export function getWeaponTags(weaponIds) {
     if (w?.tags) w.tags.forEach(t => tags.add(t));
   }
   return [...tags];
-}
-
-export function getAllTags(mechType, weaponIds) {
-  const mechTags = MECHS[mechType]?.tags || [];
-  return new Set([...mechTags, ...getWeaponTags(weaponIds)]);
-}
-
-export function upgradeCompatible(upgrade, mechType, weaponIds) {
-  const all = new Set([
-    ...(MECHS[mechType]?.tags || []),
-    ...getWeaponTags(weaponIds)
-  ]);
-  if (!upgrade.tags || upgrade.tags.length === 0) return true;
-  return upgrade.tags.some(tag => all.has(tag));
 }
