@@ -67,8 +67,8 @@ const CSS = `
 #mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
   transform:translate(-50%,-50%) scale(var(--mhud-scale)) rotate(var(--r,0deg));background-repeat:no-repeat;
   display:flex;align-items:center;justify-content:center}
-#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
-#mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
+#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;z-index:2;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
+#mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;z-index:1;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top, rgba(20,20,30,0.82), rgba(20,20,30,0.55));
   /* se tiver imagem de máscara própria, troque a linha acima por:
      background:url(sprites/hud/sua-mascara.png) no-repeat bottom / 100% auto; */
@@ -274,11 +274,14 @@ function layout() {
   place(els.mechNext, W / 2 + topOffset, topY);
 }
 
-function setIconScale(el, fraction, cooldownScale = 0.6) {
-  const icon = el?.querySelector(".icon");
-  if (!icon) return;
-  const f = Math.max(0, Math.min(1, fraction));
-  icon.style.setProperty("--icon-scale", f > 0 ? cooldownScale.toFixed(2) : "1");
+function syncButtonReady(el, cooldownScale = 0.55) {
+  if (!el) return;
+  const inCooldown = (parseFloat(el.dataset.cd) || 0) > 0;
+  const disabled = el.dataset.disabled === "1";
+  const notReady = inCooldown || disabled;
+  const icon = el.querySelector(".icon");
+  if (icon) icon.style.setProperty("--icon-scale", notReady ? cooldownScale.toFixed(2) : "1");
+  el.classList.toggle("not-ready", notReady);
 }
 
 export const mobileHud = {
@@ -297,17 +300,17 @@ export const mobileHud = {
     const el = els[name];
     if (!el) return;
     const mask = el.querySelector(".cd-mask");
-    const f = Math.max(0, Math.min(1, fraction));
+    const f = Math.max(0, Math.min(1, Number(fraction) || 0));
+    el.dataset.cd = String(f);
     if (mask) mask.style.height = `${f * 100}%`;
-    setIconScale(el, f);
-    el.classList.toggle("not-ready", f > 0);
+    syncButtonReady(el);
   },
 
   setEnabled(name, enabled) {
     const el = els[name];
     if (!el) return;
-    setIconScale(el, enabled ? 0 : 1);
-    el.classList.toggle("not-ready", !enabled);
+    el.dataset.disabled = enabled ? "0" : "1";
+    syncButtonReady(el);
   },
 
   setMechConfigs(list) {
