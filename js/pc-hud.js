@@ -9,9 +9,9 @@ const SHAPE_SIZES = {
   button_circle:                { w: 128, h: 128 },
   button_diamond_wide:          { w: 256, h: 128 },
   button_hexagon:               { w: 116, h: 128 },
-  button_square_wide_highlight: { w: 256, h: 128 },
-  direction_left_highlight:     { w: 128, h: 128 },
-  direction_right_highlight:    { w: 128, h: 128 },
+  button_square_wide:           { w: 256, h: 128 },
+  direction_left:               { w: 128, h: 128 },
+  direction_right:              { w: 128, h: 128 },
   icon:                         { w:  96, h:  96 }
 };
 
@@ -27,18 +27,18 @@ const CFG = {
   bottomOffset: 16,
   buttons: {
     fire:     { shape: "button_circle",                                                      icon: "icon_crosshair",      key: "LMB",    codes: [],                   hold: true,  group: "combat" },
-    special1: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_burst",          key: "1",      codes: ["Digit1", "KeyQ"],   hold: true,  group: "combat" },
-    special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2", "KeyE"],   hold: true,  group: "combat" },
-    special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3", "KeyR"],   hold: true,  group: "combat" },
+    special1: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_burst",          key: "1",      codes: ["Digit1"],           hold: true,  group: "combat" },
+    special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2"],           hold: true,  group: "combat" },
+    special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3"],           hold: true,  group: "combat" },
     jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
-    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "F",      codes: ["KeyF"],             hold: false, group: "util" },
-    drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "G",      codes: ["KeyG"],             hold: false, group: "util" },
-    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "T",      codes: ["KeyT"],             hold: false, group: "util" }
+    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: false, group: "util" },
+    drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
+    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: ["KeyF"],             hold: false, group: "util" }
   },
   topBar: {
-    prev:   { shape: "direction_left_highlight",     key: "[",   codes: ["BracketLeft"] },
-    center: { shape: "button_square_wide_highlight", key: "Tab", codes: ["Tab"], icon: MECH_CONFIG_ICONS[0] },
-    next:   { shape: "direction_right_highlight",    key: "]",   codes: ["BracketRight"] }
+    prev:   { shape: "direction_left",  key: "Z", codes: ["KeyZ"] },
+    center: { shape: "button_square_wide", key: "X", codes: ["KeyX"], icon: MECH_CONFIG_ICONS[0] },
+    next:   { shape: "direction_right", key: "C", codes: ["KeyC"] }
   }
 };
 
@@ -69,8 +69,8 @@ const CSS = `
 #phud .button_circle{width:128px;height:128px;border-radius:50%}
 #phud .button_hexagon{width:116px;height:128px;border-radius:16px}
 #phud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
-#phud .button_square_wide_highlight{width:256px;height:128px;border-radius:20px}
-#phud .direction_left_highlight,#phud .direction_right_highlight{width:128px;height:128px;border-radius:20px}`;
+#phud .button_square_wide{width:256px;height:128px;border-radius:20px}
+#phud .direction_left,#phud .direction_right{width:128px;height:128px;border-radius:20px}`;
 
 const state = {
   enabled: false,
