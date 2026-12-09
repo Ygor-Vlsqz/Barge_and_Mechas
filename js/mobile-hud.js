@@ -11,9 +11,9 @@ const SHAPE_SIZES = {
   button_circle:                { w: 128, h: 128 },
   button_diamond_wide:          { w: 256, h: 128 },
   button_hexagon:               { w: 116, h: 128 },
-  button_square_wide_highlight: { w: 256, h: 128 },
-  direction_left_highlight:     { w: 128, h: 128 },
-  direction_right_highlight:    { w: 128, h: 128 },
+  button_square_wide:           { w: 256, h: 128 },
+  direction_left:               { w: 128, h: 128 },
+  direction_right:              { w: 128, h: 128 },
   stick_pad:                    { w: 256, h: 256 },
   stick_nub:                    { w: 128, h: 128 },
   icon:                         { w:  96, h:  96 }
@@ -56,9 +56,9 @@ const CFG = {
   topBar: {
     top: 84,
     gap: 16,
-    prev:   { shape: "direction_left_highlight" },
-    center: { shape: "button_square_wide_highlight", icon: MECH_CONFIG_ICONS[0] },
-    next:   { shape: "direction_right_highlight" }
+    prev:   { shape: "direction_left" },
+    center: { shape: "button_square_wide", icon: MECH_CONFIG_ICONS[0] },
+    next:   { shape: "direction_right" }
   }
 };
 
@@ -82,8 +82,8 @@ const CSS = `
 #mhud .button_circle{width:128px;height:128px;border-radius:50%}
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
 #mhud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
-#mhud .button_square_wide_highlight{width:256px;height:128px;border-radius:20px}
-#mhud .direction_left_highlight,#mhud .direction_right_highlight{width:128px;height:128px;border-radius:20px}`;
+#mhud .button_square_wide{width:256px;height:128px;border-radius:20px}
+#mhud .direction_left,#mhud .direction_right{width:128px;height:128px;border-radius:20px}`;
 
 const state = {
   move: { x: 0, y: 0 },

@@ -26,6 +26,38 @@ export const WEAPONS = {
   "blaster-r": { id: "blaster-r", name: "Railgun Ruína", size: "X", sprite: "sprites/gun/blaster-r.png", bulletSprite: "sprites/effects/laserBlue02.png", type: "projectile", dmg: 240, fireRate: 2.2, range: 3.2, spd: 36, pierce: 5, magSize: 30, reloadTime: 4.0, reloadType: "magazine", tags: ["tech", "ranged", "energy"] }
 };
 
+// Configurações de armas por mecha (usado em world.js)
+export const PILOT_CONFIG = {
+  bonus: { dmg: 0.35, fireRate: 0.8, reloadSpd: 1.0 },
+  maxCapacity: 1,
+  maxWeaponSize: "S",
+  slots: 1
+};
+
+export const MECH_CONFIGS = {
+  Watcher: [
+    { bonus: { dmg: 1.0, fireRate: 1.0, reloadSpd: 1.0 }, maxCapacity: 2, maxWeaponSize: "M", slots: 1 }
+  ],
+  Teacher: [
+    { bonus: { dmg: 0.9, fireRate: 1.1, reloadSpd: 1.1 }, maxCapacity: 2, maxWeaponSize: "M", slots: 1 }
+  ],
+  Stinger: [
+    { bonus: { dmg: 1.15, fireRate: 1.15, reloadSpd: 1.0 }, maxCapacity: 3, maxWeaponSize: "M", slots: 2 }
+  ],
+  Islander: [
+    { bonus: { dmg: 1.05, fireRate: 0.95, reloadSpd: 0.95 }, maxCapacity: 4, maxWeaponSize: "L", slots: 2 }
+  ],
+  Juggler: [
+    { bonus: { dmg: 0.85, fireRate: 1.0, reloadSpd: 1.05 }, maxCapacity: 5, maxWeaponSize: "L", slots: 2 }
+  ],
+  Roamer: [
+    { bonus: { dmg: 0.95, fireRate: 1.05, reloadSpd: 1.05 }, maxCapacity: 3, maxWeaponSize: "M", slots: 1 }
+  ],
+  Skipper: [
+    { bonus: { dmg: 1.1, fireRate: 0.9, reloadSpd: 0.9 }, maxCapacity: 4, maxWeaponSize: "L", slots: 2 }
+  ]
+};
+
 export function createWeaponInstance(weaponId) {
   const base = WEAPONS[weaponId] || WEAPONS["blaster-a"];
   return {
