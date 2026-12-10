@@ -917,6 +917,8 @@ function fx(x, y, text, color) {
 }
 
 // ===================== FERRAMENTAS DEV =====================
+let devDropdownOpen = false;
+
 function buildDev() {
   const panel = $("devp");
   panel.classList.remove("hide");
@@ -925,128 +927,265 @@ function buildDev() {
   const style = document.createElement("style");
   style.textContent = `
     #devp {
-      position: fixed; top: 10px; right: 10px; z-index: 9999;
-      max-height: 85vh; width: 280px; overflow-y: auto;
-      background: rgba(15, 23, 42, 0.95); border: 2px solid #fbbf24;
-      border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11px;
-      color: #f1f5f9; box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 9999;
+      font-family: system-ui, -apple-system, sans-serif;
+      pointer-events: none;
     }
-    #devp h4 { margin: 8px 0 4px; color: #38bdf8; border-bottom: 1px solid #334155; padding-bottom: 2px; }
-    #devp .dev-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px; }
-    #devp label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-    #devp button {
-      background: #1e293b; color: #f8fafc; border: 1px solid #475569;
-      padding: 4px 6px; border-radius: 4px; font-size: 10px; text-align: left;
+    #devp * { pointer-events: auto; }
+
+    #dev-btn {
+      padding: 10px 16px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #7e22ce, #4c1d95);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.25);
+      font-weight: 800;
+      font-size: 14px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: transform 0.08s ease, filter 0.12s ease;
+    }
+    #dev-btn:active { transform: scale(0.95); }
+
+    #dev-dropdown {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      width: min(82vw, 320px);
+      max-height: min(70vh, 420px);
+      overflow-y: auto;
+      border-radius: 16px;
+      background: rgba(12, 16, 28, 0.96);
+      border: 1px solid rgba(255,255,255,0.14);
+      box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+      backdrop-filter: blur(10px);
+      padding: 10px 0;
+      display: none;
+      transform-origin: top right;
+    }
+    #dev-dropdown.open { display: block; }
+
+    .dev-group {
+      padding: 8px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .dev-group:last-child { border-bottom: none; }
+    .dev-group-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #94a3b8;
+      margin-bottom: 6px;
+      font-weight: 700;
+    }
+    .dev-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 0;
+    }
+    .dev-label { font-size: 13px; color: #e2e8f0; }
+    .dev-toggle {
+      width: 46px;
+      height: 26px;
+      border-radius: 13px;
+      background: #334155;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      flex-shrink: 0;
+    }
+    .dev-toggle.on { background: #22c55e; }
+    .dev-toggle::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.15s ease;
+    }
+    .dev-toggle.on::after { transform: translateX(20px); }
+    .dev-btn {
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: #3b82f6;
+      color: #fff;
+      border: none;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      margin: 3px 0;
+    }
+    .dev-btn:active { filter: brightness(0.9); }
+    .dev-btn.danger { background: #ef4444; }
+
+    .dev-close-mobile {
+      display: none;
+      width: 100%;
+      padding: 12px;
+      margin-top: 6px;
+      border: none;
+      border-top: 1px solid rgba(255,255,255,0.12);
+      background: transparent;
+      color: #94a3b8;
+      font-size: 13px;
+      font-weight: 700;
       cursor: pointer;
     }
-    #devp button:hover { background: #334155; border-color: #fbbf24; }
+
+    @media (pointer: coarse), (max-width: 640px) {
+      #devp { top: auto; bottom: 12px; right: 12px; }
+      #dev-dropdown {
+        position: fixed;
+        inset: auto 12px 12px 12px;
+        top: auto;
+        width: auto;
+        max-height: 60vh;
+        border-radius: 20px;
+        transform-origin: bottom center;
+      }
+      .dev-close-mobile { display: block; }
+    }
   `;
   panel.appendChild(style);
 
-  const title = document.createElement("div");
-  title.innerHTML = "<b style='color:#fbbf24;font-size:13px;'>🛠️ PAINEL DEV (Expedição)</b>";
-  panel.appendChild(title);
+  const btn = document.createElement("button");
+  btn.id = "dev-btn";
+  btn.textContent = "DEV ▼";
+  btn.onclick = e => {
+    e.stopPropagation();
+    toggleDevDropdown();
+  };
+  panel.appendChild(btn);
 
-  const flagsHeader = document.createElement("h4");
-  flagsHeader.textContent = "⚡ Modos & Visores";
-  panel.appendChild(flagsHeader);
+  const dropdown = document.createElement("div");
+  dropdown.id = "dev-dropdown";
 
-  const flagsGrid = document.createElement("div");
-  flagsGrid.className = "dev-grid";
-  [
-    ["god", "Invencível", 1],
-    ["freeze", "Pausar Mobs", 1],
-    ["oneshot", "1-Hit Kill", 1],
-    ["nums", "Dano Flutuante"],
-    ["hitbox", "Hitboxes"],
-    ["fps", "Info / FPS"]
-  ].forEach(([key, label, net]) => {
-    const item = document.createElement("label");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = !!S.dev[key];
-    check.onchange = e => {
-      S.dev[key] = e.target.checked;
-      if (net && !S.isHost) Net.send({ t: "devflag", k: key, v: e.target.checked });
-    };
-    item.append(check, label);
-    flagsGrid.appendChild(item);
+  const groups = {
+    flags: {
+      title: "⚡ Modos & Visores",
+      items: [
+        { id: "god", label: "Invencível", type: "toggle", net: true },
+        { id: "freeze", label: "Pausar Mobs", type: "toggle", net: true },
+        { id: "oneshot", label: "1-Hit Kill", type: "toggle", net: true },
+        { id: "nums", label: "Dano Flutuante", type: "toggle" },
+        { id: "hitbox", label: "Hitboxes", type: "toggle" },
+        { id: "fps", label: "Info / FPS", type: "toggle" }
+      ]
+    },
+    resources: {
+      title: "📦 Diagramas & Armamento",
+      items: [
+        { id: "mat100", label: "+500 Mat", type: "button" },
+        { id: "diag_bronze", label: "🥉 Drop Bronze (Up)", type: "button" },
+        { id: "diag_silver", label: "🥈 Drop Prata (Arma)", type: "button" },
+        { id: "diag_gold", label: "🌟 Drop Curinga", type: "button" },
+        { id: "unlock_wep", label: "🔓 Todas Armas", type: "button" },
+        { id: "refill_ammo", label: "🔄 Recarregar Pente", type: "button" },
+        { id: "spawn_carcass", label: "🥩 Spawn Carcaça", type: "button" },
+        { id: "unlock_upg", label: "⬆️ Máx Upgrades", type: "button" }
+      ]
+    },
+    player: {
+      title: "🚀 Jogador & Barcaça",
+      items: [
+        { id: "healme", label: "💚 Curar Meu Mecha", type: "button" },
+        { id: "heal", label: "🚢 Curar Barcaça", type: "button" },
+        { id: "tp", label: "🌀 TP p/ Mouse", type: "button" },
+        { id: "kill", label: "💀 Matar Inimigos", type: "button", danger: true },
+        { id: "skip", label: "⏭️ Pular Onda", type: "button", danger: true },
+        { id: "vote", label: "🗳️ Forçar Votação", type: "button", danger: true }
+      ]
+    },
+    enemies: {
+      title: "🐟 Inimigos (no cursor)",
+      items: [
+        { id: "fish_pink", label: "🐟 Rosa", type: "button" },
+        { id: "fish_red", label: "🐟 Vermelho", type: "button" },
+        { id: "fish_blue", label: "🐟 Azul", type: "button" },
+        { id: "fish_green", label: "🐟 Verde", type: "button" },
+        { id: "fish_orange", label: "🐟 Laranja", type: "button" },
+        { id: "spawn5", label: "🌊 Onda +5 Mobs", type: "button" }
+      ]
+    }
+  };
+
+  for (const group of Object.values(groups)) {
+    const grp = document.createElement("div");
+    grp.className = "dev-group";
+    const title = document.createElement("div");
+    title.className = "dev-group-title";
+    title.textContent = group.title;
+    grp.appendChild(title);
+
+    for (const item of group.items) {
+      if (item.type === "toggle") {
+        const row = document.createElement("div");
+        row.className = "dev-row";
+        const label = document.createElement("label");
+        label.className = "dev-label";
+        label.textContent = item.label;
+        const toggle = document.createElement("div");
+        toggle.className = "dev-toggle";
+        toggle.dataset.id = item.id;
+        if (S.dev[item.id]) toggle.classList.add("on");
+        toggle.onclick = () => {
+          toggle.classList.toggle("on");
+          S.dev[item.id] = toggle.classList.contains("on");
+          if (item.net && !S.isHost) Net.send({ t: "devflag", k: item.id, v: S.dev[item.id] });
+        };
+        row.append(label, toggle);
+        grp.appendChild(row);
+      } else {
+        const btn = document.createElement("button");
+        btn.className = `dev-btn${item.danger ? " danger" : ""}`;
+        btn.textContent = item.label;
+        btn.onclick = () => {
+          const pt = s2w(mouse.x, mouse.y);
+          act({ t: "dev", a: item.id, x: pt.x, y: pt.y });
+        };
+        grp.appendChild(btn);
+      }
+    }
+    dropdown.appendChild(grp);
+  }
+
+  const closeMobile = document.createElement("button");
+  closeMobile.className = "dev-close-mobile";
+  closeMobile.textContent = "Fechar";
+  closeMobile.onclick = () => setDevDropdown(false);
+  dropdown.appendChild(closeMobile);
+
+  panel.appendChild(dropdown);
+
+  document.addEventListener("pointerdown", e => {
+    if (!devDropdownOpen) return;
+    if (panel.contains(e.target)) return;
+    setDevDropdown(false);
   });
-  panel.appendChild(flagsGrid);
+}
 
-  const resHeader = document.createElement("h4");
-  resHeader.textContent = "📦 Diagramas & Armamento";
-  panel.appendChild(resHeader);
+function setDevDropdown(open) {
+  devDropdownOpen = open;
+  const dropdown = $("dev-dropdown");
+  const btn = $("dev-btn");
+  if (dropdown) dropdown.classList.toggle("open", open);
+  if (btn) btn.textContent = open ? "DEV ▲" : "DEV ▼";
+}
 
-  const resGrid = document.createElement("div");
-  resGrid.className = "dev-grid";
-  [
-    ["mat100", "+500 Mat"],
-    ["diag_bronze", "🥉 Drop Bronze (Up)"],
-    ["diag_silver", "🥈 Drop Prata (Arma)"],
-    ["diag_gold", "🌟 Drop Curinga"],
-    ["unlock_wep", "🔓 Todas Armas"],
-    ["refill_ammo", "🔄 Recarregar Pente"],
-    ["spawn_carcass", "🥩 Spawn Carcaça"],
-    ["unlock_upg", "⬆️ Máx Upgrades"]
-  ].forEach(([action, label]) => {
-    const btn = document.createElement("button");
-    btn.textContent = label;
-    btn.onclick = () => {
-      const pt = s2w(mouse.x, mouse.y);
-      act({ t: "dev", a: action, x: pt.x, y: pt.y });
-    };
-    resGrid.appendChild(btn);
-  });
-  panel.appendChild(resGrid);
-
-  const playHeader = document.createElement("h4");
-  playHeader.textContent = "🚀 Jogador & Barcaça";
-  panel.appendChild(playHeader);
-
-  const playGrid = document.createElement("div");
-  playGrid.className = "dev-grid";
-  [
-    ["healme", "💚 Curar Meu Mecha"],
-    ["heal", "🚢 Curar Barcaça"],
-    ["tp", "🌀 TP p/ Mouse"],
-    ["kill", "💀 Matar Inimigos"],
-    ["skip", "⏭️ Pular Onda"],
-    ["vote", "🗳️ Forçar Votação"]
-  ].forEach(([action, label]) => {
-    const btn = document.createElement("button");
-    btn.textContent = label;
-    btn.onclick = () => {
-      const pt = s2w(mouse.x, mouse.y);
-      act({ t: "dev", a: action, x: pt.x, y: pt.y });
-    };
-    playGrid.appendChild(btn);
-  });
-  panel.appendChild(playGrid);
-
-  const spawnHeader = document.createElement("h4");
-  spawnHeader.textContent = "🐟 Inimigos (no cursor)";
-  panel.appendChild(spawnHeader);
-
-  const spawnGrid = document.createElement("div");
-  spawnGrid.className = "dev-grid";
-  [
-    ["fish_pink", "🐟 Rosa"],
-    ["fish_red", "🐟 Vermelho"],
-    ["fish_blue", "🐟 Azul"],
-    ["fish_green", "🐟 Verde"],
-    ["fish_orange", "🐟 Laranja"],
-    ["spawn5", "🌊 Onda +5 Mobs"]
-  ].forEach(([action, label]) => {
-    const btn = document.createElement("button");
-    btn.textContent = label;
-    btn.onclick = () => {
-      const pt = s2w(mouse.x, mouse.y);
-      act({ t: "dev", a: action, x: pt.x, y: pt.y });
-    };
-    spawnGrid.appendChild(btn);
-  });
-  panel.appendChild(spawnGrid);
+function toggleDevDropdown() {
+  setDevDropdown(!devDropdownOpen);
 }
 
 function devAction(data) {
