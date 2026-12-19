@@ -59,6 +59,9 @@ vault.unlockedWeapons = Array.isArray(vault.unlockedWeapons) ? vault.unlockedWea
 vault.arsenal = vault.arsenal && typeof vault.arsenal === "object" ? vault.arsenal : {};
 if (!vault.arsenal["blaster-a"]) vault.arsenal["blaster-a"] = 1;
 vault.loadouts = vault.loadouts && typeof vault.loadouts === "object" ? vault.loadouts : {};
+vault.crystals = vault.crystals || {};
+vault.glands = vault.glands || {};
+vault.fruits = vault.fruits || {};
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
@@ -84,6 +87,18 @@ function saveInventory(inventory, craftedWeapons = [], defeat = false) {
   for (const id of inventory.unlockedWeapons || []) {
     if (Wep.WEAPONS[id] && !vault.unlockedWeapons.includes(id)) {
       vault.unlockedWeapons.push(id);
+    }
+  }
+  const qualities = {
+    rude: { crystals: "aspero", glands: "apatica", fruits: "podre" },
+    normal: { crystals: "perfeito", glands: "perfeita", fruits: "perfeito" },
+    special: { crystals: "rutilado", glands: "mutagenica", fruits: "raro" }
+  };
+  for (const [origin, count] of Object.entries(inventory.planetary || {})) {
+    for (let i = 0; i < (Number(count) || 0); i++) {
+      const kind = ["crystals", "glands", "fruits"][Math.random() * 3 | 0];
+      const quality = qualities[origin]?.[kind];
+      if (quality) vault[kind][quality] = (vault[kind][quality] || 0) + 1;
     }
   }
   for (const id of craftedWeapons || []) {
@@ -527,13 +542,29 @@ function partsText(mobParts) {
   }).join(", ");
 }
 
+function planetaryText() {
+  const label = { rutilado: "rutilado", perfeito: "perfeito", aspero: "áspero",
+    mutagenica: "mutagênica", perfeita: "perfeita", apatica: "apática",
+    raro: "raro", podre: "podre" };
+  const fmt = (icon, name, bag) => {
+    const entries = Object.entries(bag || {}).filter(([, qty]) => qty > 0);
+    return entries.length
+      ? ` • ${icon} ${name}: ` + entries.map(([q, qty]) => `${qty} ${label[q] || q}`).join(", ")
+      : "";
+  };
+  return fmt("💎", "Cristais", vault.crystals)
+    + fmt("🧬", "Glândulas", vault.glands)
+    + fmt("🍎", "Frutos", vault.fruits);
+}
+
 function renderVault() {
   const mechType = S.selectedMech;
   const mech = MECHS[mechType];
   const loadouts = mechLoadouts(mechType);
   $("vault-info").textContent =
     `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}` +
-    (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "");
+    (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "") +
+    planetaryText();
 
   const configsBox = $("vault-configs");
   configsBox.replaceChildren();
@@ -1946,7 +1977,10 @@ function render() {
       furrow.tiles.forEach((tile, index) => {
         if (tile.hp <= 0) return;
         const isEnd = tile === alive[0] || tile === alive[alive.length - 1];
-        const base = area.state === "mature" ? "furrow_crop" : isEnd ? "furrow_end" : "furrow";
+        const base = furrow.harvested ? "furrow"
+          : area.state === "ready" && furrow.tier !== "insufficient" ? "furrow_cropWheat"
+          : area.state === "maturing" || area.state === "ready" ? "furrow_crop"
+          : isEnd ? "furrow_end" : "furrow";
         list.push([dk(tile.x, tile.y) - 0.4, () => {
           const point = ws(tile.x, tile.y);
           const image = img(`sprites/tiles/${base}_E.png`);
@@ -2131,8 +2165,10 @@ function updateHUD(dt) {
     } else if (view.fertile?.state === "dome" && me.mode === "pilot"
       && Math.hypot(view.fertile.x - active.x, view.fertile.y - active.y) < 3) {
       promptText = `${K().interact} Arar a área fértil`;
-    } else if (view.fertile && ["feeding", "grace"].includes(view.fertile.state)) {
-      promptText = `🌱 Cultivo: ${view.fertile.timer}s — tragam carcaças!`;
+    } else if (view.fertile?.state === "ready" && me.mode === "pilot") {
+      promptText = `${K().interact} Colher cultivo`;
+    } else if (view.fertile && ["feeding", "grace", "maturing"].includes(view.fertile.state)) {
+      promptText = `🌱 Cultivo: ${view.fertile.timer}s`;
     } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
       promptText = me.mode === "pilot"

@@ -17,6 +17,7 @@ function sanitizeInventory(raw, Wep) {
     mat: 0, diag: 0, wildDiag: 0,
     diagFragments: { S: 0, M: 0, L: 0, X: 0 },
     mobParts: {},
+    planetary: { rude: 0, normal: 0, special: 0 },
     unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])]
   };
 }
@@ -113,7 +114,7 @@ export function updateWorld(ctx, dt) {
       if (G.fertile.area?.state === "feeding") G.fertile.area.kills++;
       G.carcasses.push({
         id: G.nid++, x: e.x, y: e.y, by: null,
-        type: e.type, elite: e.elite, food: 4, mat: Math.round(5 + e.drop * 2)
+        type: e.type, elite: e.elite, mul: e._multiplier || 1, food: 4, mat: Math.round(5 + e.drop * 2)
       });
       if (Math.random() < (e.elite ? 0.35 : 0.08)) {
         const roll = Math.random();
@@ -135,7 +136,7 @@ export function updateWorld(ctx, dt) {
     if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: radius, k: "mecha", p: player });
     else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
   }
-  const cropActive = G.fertile.area && ["feeding", "grace"].includes(G.fertile.area.state);
+  const cropActive = G.fertile.area && ["feeding", "grace", "organize", "maturing"].includes(G.fertile.area.state);
   if (cropActive) {
     for (const furrow of G.fertile.area.furrows) {
       const alive = furrow.tiles.filter(tile => tile.hp > 0);
@@ -387,7 +388,11 @@ function updatePlayer(ctx, player, dt) {
       }
     }
   }
-  if (!inMecha && input.pickup) plowFertile(ctx, player);
+  if (!inMecha && input.pickup) {
+    plowFertile(ctx, player);
+    organizeCrop(ctx, player);
+    harvestCrop(ctx, player);
+  }
   if (input.drop) dropTow(ctx, player);
 
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
@@ -1347,9 +1352,12 @@ function feedCrop(ctx, carcass) {
   const target = alive.find(furrow => furrow.fed < area.required)
     || alive.find(furrow => furrow.fed < area.required * 2);
   if (!target) return false;
-  target.fed++;
-  target.matGenerated += carcass.mat || 10;
-  if (carcass.elite || Math.random() < 0.4) target.partsWould++;
+  const mul = carcass.elite ? Math.max(1, carcass.mul || 1) : 1;
+  target.fed += mul;
+  target.carcasses = (target.carcasses || 0) + mul;
+  target.matGenerated += (carcass.mat || 10) * mul;
+  if (carcass.elite) target.partsWould += mul;
+  else if (Math.random() < 0.4) target.partsWould++;
   const ready = alive.filter(furrow => furrow.fed >= area.required).length;
   if (ready > area.readyAnnounced) {
     area.readyAnnounced = ready;
@@ -1372,29 +1380,142 @@ function checkCropDestroyed(ctx) {
   G.toSpawn = Math.round((4 + G.wave * 2) * (0.6 + 0.4 * G.players.length));
 }
 
-function finishCrop(ctx) {
+function tierOf(area, furrow) {
+  return furrow.fed >= area.required * 2 ? "over"
+    : furrow.fed >= area.required ? "enough"
+    : furrow.fed >= area.required / 2 ? "little" : "insufficient";
+}
+
+function finishFeeding(ctx) {
   const { G, say } = ctx;
   const area = G.fertile.area;
-  area.state = "mature";
   let notWell = 0, overfed = 0;
   for (const furrow of area.furrows) {
     if (furrow.destroyed) continue;
-    furrow.tier = furrow.fed >= area.required * 2 ? "over"
-      : furrow.fed >= area.required ? "enough"
-      : furrow.fed >= area.required / 2 ? "little" : "insufficient";
+    furrow.tier = tierOf(area, furrow);
     if (furrow.tier === "little" || furrow.tier === "insufficient") notWell++;
     if (furrow.tier === "over") overfed++;
   }
   if (overfed) say(`🌾 Sobralimentação! ${overfed} cultivo(s) transbordando de vida...`, "#fbbf24");
   if (notWell) say(`🥀 ${notWell} cultivo(s) não foram bem alimentados.`, "#fca5a5");
-  if (!overfed && !notWell) say("🌾 Cultivo maduro, na medida certa.", "#6ee7b7");
-  G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
+  // Janela silenciosa: quem quiser pode mexer e propor outra distribuição.
+  area.state = "organize";
+  area.timer = 20;
+  area.proposal = null;
+  area.approvals = [];
+}
+
+// Redistribuições possíveis do total alimentado entre os furrows vivos.
+function cropProposals(area) {
+  const alive = area.furrows.filter(furrow => !furrow.destroyed);
+  const total = alive.reduce((sum, furrow) => sum + furrow.fed, 0);
+  const req = area.required;
+  const proposals = [];
+  // Concentrar: um no dobro, resto com pouco (metade), sobra no primeiro.
+  if (alive.length > 1 && total >= req * 2) {
+    const dist = alive.map((_, i) => i === 0 ? req * 2 : Math.floor(req / 2));
+    let rest = total - dist.reduce((a, b) => a + b, 0);
+    if (rest >= 0) { dist[0] += rest; proposals.push(dist); }
+  }
+  // Igualar todos.
+  const each = Math.floor(total / alive.length);
+  proposals.push(alive.map((_, i) => each + (i === 0 ? total - each * alive.length : 0)));
+  return proposals;
+}
+
+function organizeCrop(ctx, player) {
+  const { G } = ctx;
+  const area = G.fertile.area;
+  if (!area || area.state !== "organize") return;
+  if (Math.hypot(player.pilot.x - area.x, player.pilot.y - area.y) > 4) return;
+  const proposals = cropProposals(area);
+  if (!area.proposal) {
+    area.proposal = proposals[0];
+    area.approvals = [player.id];
+  } else if (!area.approvals.includes(player.id)) {
+    area.approvals.push(player.id);
+  } else {
+    // Quem já aprovou e mexe de novo troca a proposta e zera os votos.
+    const index = proposals.findIndex(dist =>
+      JSON.stringify(dist) === JSON.stringify(area.proposal));
+    area.proposal = proposals[(index + 1) % proposals.length];
+    area.approvals = [player.id];
+  }
+  if (G.players.every(item => area.approvals.includes(item.id))) {
+    const alive = area.furrows.filter(furrow => !furrow.destroyed);
+    alive.forEach((furrow, i) => {
+      const ratio = furrow.fed ? area.proposal[i] / furrow.fed : 0;
+      furrow.matGenerated *= ratio;
+      furrow.partsWould *= ratio;
+      furrow.carcasses = area.proposal[i];
+      furrow.fed = area.proposal[i];
+      furrow.tier = tierOf(area, furrow);
+    });
+    area.proposal = null;
+    area.approvals = [];
+    startMaturing(ctx);
+  }
+}
+
+function startMaturing(ctx) {
+  const { G, say } = ctx;
+  const area = G.fertile.area;
+  const alive = area.furrows.filter(furrow => !furrow.destroyed);
+  const groupTime = area.required * 3 * Math.max(1, alive.length);
+  const worst = alive.some(furrow => furrow.tier === "over") ? "over"
+    : alive.some(furrow => furrow.tier === "enough") ? "enough" : "little";
+  area.state = "maturing";
+  area.matureStage = worst === "over" ? 2 : 1;
+  area.timer = worst === "little" ? groupTime : groupTime * 2;
+  say("🌿 O cultivo está maturando. Defendam os furrows!", "#7dd3fc");
+}
+
+function harvestCrop(ctx, player) {
+  const { G, Wep, say } = ctx;
+  const area = G.fertile.area;
+  if (!area || area.state !== "ready") return;
+  const furrow = area.furrows.find(item => !item.destroyed && !item.harvested
+    && item.tier !== "insufficient"
+    && item.tiles.some(tile => tile.hp > 0 &&
+      Math.hypot(tile.x - player.pilot.x, tile.y - player.pilot.y) < 2.2));
+  if (!furrow) return;
+  furrow.harvested = true;
+
+  const formulas = {
+    little: { base: 1, mul: 2, matDiv: 5, carcDiv: 7, planetary: "rude" },
+    enough: { base: 5, mul: 2.3, matDiv: 9, carcDiv: 5, planetary: "normal" },
+    over: { base: 20, mul: 3, matDiv: 7, carcDiv: 3, planetary: "special" }
+  };
+  const formula = formulas[furrow.tier] || formulas.little;
+  const partsCount = Math.floor((formula.base + furrow.partsWould) * formula.mul
+    + furrow.matGenerated / formula.matDiv);
+  const planetaryCount = Math.floor((furrow.carcasses || furrow.fed) / formula.carcDiv);
+
+  for (let i = 0; i < partsCount; i++) {
+    const totalWeight = Wep.MOB_PARTS.reduce((sum, part) => sum + part.weight, 0);
+    let roll = Math.random() * totalWeight;
+    const part = Wep.MOB_PARTS.find(item => (roll -= item.weight) < 0) || Wep.MOB_PARTS[0];
+    const color = Wep.MOB_COLORS[Math.random() * Wep.MOB_COLORS.length | 0];
+    const key = `${part.id}:${color}`;
+    for (const item of G.players) {
+      item.inventory.mobParts[key] = (item.inventory.mobParts[key] || 0) + 1;
+    }
+  }
+  for (const item of G.players) {
+    item.inventory.planetary[formula.planetary] += planetaryCount;
+  }
+  say(`🌾 Colheita! +${partsCount} partes e +${planetaryCount} matéria-prima planetária para todos.`, "#6ee7b7");
+
+  if (area.furrows.every(item => item.destroyed || item.harvested || item.tier === "insufficient")) {
+    G.fertile.area = null;
+    G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
+  }
 }
 
 function updateCrop(ctx, dt) {
   const { G } = ctx;
   const area = G.fertile.area;
-  if (!area || !["feeding", "grace"].includes(area.state)) return;
+  if (!area || !["feeding", "grace", "organize", "maturing"].includes(area.state)) return;
 
   // Carcaças rebocadas até um furrow alimentam em segredo (sem Mat/partes).
   for (const player of G.players) {
@@ -1431,8 +1552,28 @@ function updateCrop(ctx, dt) {
       area.grace = 30;
       ctx.say("🌱 Os mobs pararam de vir. Recolham as carcaças!", "#7dd3fc");
     }
-  } else if ((area.grace -= dt) <= 0) {
-    finishCrop(ctx);
+  } else if (area.state === "grace") {
+    if ((area.grace -= dt) <= 0) finishFeeding(ctx);
+  } else if (area.state === "organize") {
+    if ((area.timer -= dt) <= 0) startMaturing(ctx);
+  } else if (area.state === "maturing") {
+    area.timer -= dt;
+    area.spawnT = (area.spawnT || 0) - dt;
+    if (area.spawnT <= 0 && G.enemies.length < 40) {
+      spawnEnemy(ctx, null, { x: area.x + (Math.random() - 0.5) * 24, y: area.y + (Math.random() - 0.5) * 24 });
+      area.spawnT = 1.2;
+    }
+    if (area.timer <= 0) {
+      if (area.matureStage > 1) {
+        area.matureStage--;
+        const alive = area.furrows.filter(furrow => !furrow.destroyed).length;
+        area.timer = area.required * 3 * Math.max(1, alive) * 2;
+        ctx.say("🌿 O cultivo pede mais tempo... e mais monstros vêm.", "#fbbf24");
+      } else {
+        area.state = "ready";
+        ctx.say("🌾 Cultivo pronto para colher! Saiam dos mechas.", "#6ee7b7");
+      }
+    }
   }
 }
 
@@ -1722,9 +1863,9 @@ export function pack(ctx) {
     fertile: G.fertile.area ? {
       x: G.fertile.area.x, y: G.fertile.area.y, kind: G.fertile.area.kind,
       state: G.fertile.area.state,
-      timer: Math.ceil(G.fertile.area.state === "grace" ? G.fertile.area.grace : G.fertile.area.timer),
+      timer: Math.ceil(G.fertile.area.state === "grace" ? G.fertile.area.grace : G.fertile.area.timer || 0),
       furrows: G.fertile.area.furrows.map(furrow => ({
-        destroyed: furrow.destroyed, tier: furrow.tier,
+        destroyed: furrow.destroyed, tier: furrow.tier, harvested: !!furrow.harvested,
         tiles: furrow.tiles.map(tile => ({ x: tile.x, y: tile.y, hp: Math.max(0, Math.round(tile.hp)), maxHp: tile.maxHp }))
       }))
     } : null,
