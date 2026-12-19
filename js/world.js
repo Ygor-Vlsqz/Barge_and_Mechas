@@ -28,7 +28,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
     loot: { mat: 0, diag: 0 }, lvl: {}, parts: {},
-    enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
+    enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
     fertile: { nextWave: 4, area: null },
@@ -161,6 +161,7 @@ export function updateWorld(ctx, dt) {
   updateSplats(ctx, dt);
   updateLoot(ctx, dt);
   updateCrop(ctx, dt);
+  updateEnemyMechs(ctx, dt);
   updateWaves(ctx, dt);
 
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
@@ -979,6 +980,16 @@ function updateShots(ctx, dt) {
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
         return false;
       }
+      const enemyMech = (G.enemyMechs || []).find(item => item.hp > 0
+        && Math.hypot(item.x - shot.x, item.y - shot.y) < 1.1);
+      if (enemyMech) {
+        enemyMech.hp -= shot.dmg;
+        ctx.fx(enemyMech.x, enemyMech.y, Math.round(shot.dmg), "#fca5a5");
+        spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
+        if (enemyMech.hp <= 0) killEnemyMech(ctx, enemyMech);
+        if (shot.pierce > 0) { shot.pierce--; return true; }
+        return false;
+      }
       const enemy = G.enemies.find(item => !item.capturedBy && item.hp > 0
         && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
       if (enemy) {
@@ -1465,6 +1476,7 @@ function startMaturing(ctx) {
   const worst = alive.some(furrow => furrow.tier === "over") ? "over"
     : alive.some(furrow => furrow.tier === "enough") ? "enough" : "little";
   area.state = "maturing";
+  area.mechCalled = false;
   area.matureStage = worst === "over" ? 2 : 1;
   area.timer = worst === "little" ? groupTime : groupTime * 2;
   say("🌿 O cultivo está maturando. Defendam os furrows!", "#7dd3fc");
@@ -1563,16 +1575,127 @@ function updateCrop(ctx, dt) {
       spawnEnemy(ctx, null, { x: area.x + (Math.random() - 0.5) * 24, y: area.y + (Math.random() - 0.5) * 24 });
       area.spawnT = 1.2;
     }
+    const bestTier = area.furrows.some(furrow => !furrow.destroyed && furrow.tier === "over") ? "over"
+      : area.furrows.some(furrow => !furrow.destroyed && furrow.tier === "enough") ? "enough" : "little";
+    if (!area.mechCalled && area.timer < 15 && bestTier !== "little") {
+      area.mechCalled = true;
+      const count = Math.max(1, Math.ceil(G.players.length / 2));
+      for (let i = 0; i < count; i++) spawnEnemyMech(ctx);
+    }
     if (area.timer <= 0) {
       if (area.matureStage > 1) {
         area.matureStage--;
         const alive = area.furrows.filter(furrow => !furrow.destroyed).length;
         area.timer = area.required * 3 * Math.max(1, alive) * 2;
+        area.mechCalled = true;
+        const count = Math.max(1, Math.ceil(G.players.length / 2));
+        for (let i = 0; i < count; i++) spawnEnemyMech(ctx);
+        for (let i = 0; i < count; i++) spawnEnemyMech(ctx, { skill1: i === 0 });
         ctx.say("🌿 O cultivo pede mais tempo... e mais monstros vêm.", "#fbbf24");
       } else {
         area.state = "ready";
         ctx.say("🌾 Cultivo pronto para colher! Saiam dos mechas.", "#6ee7b7");
       }
+    }
+  }
+}
+
+// ============== Mechas inimigos do cultivo ==============
+const BASIC_WEAPON = { S: "blaster-a", M: "blaster-d", L: "blaster-h", X: "blaster-n" };
+export function enemyMechLoadout(mechType, MECHS) {
+  const config = MECHS[mechType].configs[0];
+  const order = ["S", "M", "L", "X"];
+  const best = config.weaponSize.slice().sort((a, b) => order.indexOf(b) - order.indexOf(a))[0];
+  const composition = config.compositions
+    ? config.compositions.slice().sort((a, b) =>
+        order.indexOf(b.weaponSize[0]) - order.indexOf(a.weaponSize[0]))[0]
+    : config;
+  const size = composition.weaponSize.includes(best) ? best : composition.weaponSize[0];
+  return Array.from({ length: composition.slots }, () => BASIC_WEAPON[size]);
+}
+
+export function spawnEnemyMech(ctx, { skill1 = false } = {}) {
+  const { G, MECHS, Wep, say } = ctx;
+  const types = Object.keys(MECHS);
+  const mechType = types[Math.random() * types.length | 0];
+  const stats = MECHS[mechType];
+  const area = G.fertile.area;
+  const angle = Math.random() * Math.PI * 2;
+  const mech = {
+    id: G.nid++, mechType, skill1,
+    x: (area?.x ?? 30) + Math.cos(angle) * 16,
+    y: (area?.y ?? 30) + Math.sin(angle) * 16,
+    hp: stats.hp, maxHp: stats.hp, aim: 0, cd: 1, skillCd: 6,
+    weapons: enemyMechLoadout(mechType, MECHS).map(id => Wep.createWeaponInstance(id))
+  };
+  ctx.fixPos(mech, 1.2);
+  G.enemyMechs.push(mech);
+  say(`🤖 Um mecha inimigo ${mechType} foi atraído pelo cultivo!`, "#f87171");
+  return mech;
+}
+
+function killEnemyMech(ctx, mech) {
+  const { G, say } = ctx;
+  G.enemyMechs = G.enemyMechs.filter(item => item !== mech);
+  const normal = 2 + (Math.random() * 3 | 0); // até 4
+  for (let i = 0; i < normal; i++) {
+    const size = ["S", "M", "L"][Math.random() * 3 | 0];
+    G.pickups.push({ id: G.nid++, x: mech.x + (Math.random() - 0.5) * 2,
+      y: mech.y + (Math.random() - 0.5) * 2, kind: "weapon", size });
+  }
+  const xCount = 1 + (Math.random() * 2 | 0);
+  for (let i = 0; i < xCount; i++) {
+    G.pickups.push({ id: G.nid++, x: mech.x + (Math.random() - 0.5) * 2,
+      y: mech.y + (Math.random() - 0.5) * 2, kind: "weapon", size: "X" });
+  }
+  say(`💥 Mecha inimigo destruído! Diagramas no chão, incluindo ${xCount} X!`, "#fbbf24");
+}
+
+function updateEnemyMechs(ctx, dt) {
+  const { G, MECHS, Wep } = ctx;
+  for (const mech of G.enemyMechs || []) {
+    const stats = MECHS[mech.mechType];
+    const targets = G.players.filter(player => player.mode === "mecha" && player.respawn <= 0 && !player.wreck);
+    const target = targets.sort((a, b) =>
+      Math.hypot(a.x - mech.x, a.y - mech.y) - Math.hypot(b.x - mech.x, b.y - mech.y))[0];
+    if (!target) continue;
+    const dx = target.x - mech.x, dy = target.y - mech.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    mech.aim = Math.atan2(dy, dx);
+    const ideal = 7;
+    if (dist > ideal + 1) ctx.move(mech, dx / dist * stats.speed * dt, dy / dist * stats.speed * dt);
+    else if (dist < ideal - 2) ctx.move(mech, -dx / dist * stats.speed * 0.7 * dt, -dy / dist * stats.speed * 0.7 * dt);
+    ctx.fixPos(mech, 1.2);
+
+    mech.cd -= dt;
+    if (mech.cd <= 0 && dist < 14) {
+      for (const weapon of mech.weapons) {
+        const def = Wep.WEAPONS[weapon.id];
+        const count = def.count || 1;
+        for (let i = 0; i < count; i++) {
+          const spread = count > 1 ? (i / (count - 1) - 0.5) * (def.spreadAngle || 0.3) : 0;
+          const ang = mech.aim + spread;
+          G.shots.push({
+            x: mech.x, y: mech.y,
+            vx: Math.cos(ang) * def.spd, vy: Math.sin(ang) * def.spd,
+            dmg: def.dmg, life: def.range || 1.2, f: "e",
+            aoe: def.aoe || 0, sprite: def.bulletSprite
+          });
+        }
+      }
+      const slowest = Math.max(...mech.weapons.map(w => Wep.WEAPONS[w.id].fireRate));
+      mech.cd = Math.max(0.35, slowest);
+    }
+
+    if (mech.skill1 && (mech.skillCd -= dt) <= 0 && dist < 10) {
+      // Skill 1 genérica: rajada circular.
+      for (let i = 0; i < 12; i++) {
+        const ang = i / 12 * Math.PI * 2;
+        G.shots.push({ x: mech.x, y: mech.y, vx: Math.cos(ang) * 12, vy: Math.sin(ang) * 12,
+          dmg: 25, life: 0.9, f: "e", sprite: "sprites/effects/laserBlue02.png" });
+      }
+      mech.skillCd = 8;
+      ctx.say(`⚡ O mecha inimigo ${mech.mechType} usou a skill 1!`, "#c084fc");
     }
   }
 }
@@ -1814,6 +1937,10 @@ export function pack(ctx) {
       pacified: !!enemy.pacified
     })),
 
+    enemyMechs: (G.enemyMechs || []).map(mech => ({
+      id: mech.id, mechType: mech.mechType, x: r2(mech.x), y: r2(mech.y),
+      aim: r2(mech.aim), hp: Math.round(mech.hp), maxHp: mech.maxHp, skill1: mech.skill1
+    })),
     drones: G.drones.map(d => ({
       id: d.id,
       owner: d.owner,

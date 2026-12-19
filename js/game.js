@@ -2023,6 +2023,14 @@ function render() {
 
   VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
   VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
+  (VIEW.enemyMechs || []).forEach(mech => list.push([dk(mech.x, mech.y), () => {
+    drawMech({ ...mech, color: "#ef4444", mode: "mecha", wreck: 0, grown: false, id: "enemy-" + mech.id });
+    const point = ws(mech.x, mech.y);
+    ctx.fillStyle = "#000a";
+    ctx.fillRect(point.x - 30, point.y - 90 * zoom, 60, 6);
+    ctx.fillStyle = "#ef4444";
+    ctx.fillRect(point.x - 30, point.y - 90 * zoom, 60 * Math.max(0, mech.hp / mech.maxHp), 6);
+  }]));
   VIEW.players.forEach(player => {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
