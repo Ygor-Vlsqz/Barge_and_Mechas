@@ -28,7 +28,7 @@ const MECH_CONFIG_ICONS = [
 
 const CFG = {
   fire: {
-    right: 200, bottom: 220, r: 90,
+    right: 215, bottom: 265, r: 90,
     pad: "joystick_circle_pad_c",
     padHighlight: "joystick_circle_pad_highlight",
     nub: "joystick_circle_nub_b",
@@ -36,14 +36,14 @@ const CFG = {
     icon: "icon_crosshair"
   },
   move: {
-    left: 160, bottom: 220, r: 90,
+    left: 160, bottom: 265, r: 90,
     pad: "joystick_hexagon_pad_b",
     padHighlight: "joystick_hexagon_pad_highlight",
     nub: "joystick_hexagon_nub_b",
     nubHighlight: "joystick_hexagon_nub_highlight"
   },
-  orbit: 175,
-  orbitMove: 175,
+  orbit: 150,
+  orbitMove: 150,
   buttons: {
     special1: { ang: -40, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
     special2: { ang:   0, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_fire",         hold: true },
@@ -54,7 +54,7 @@ const CFG = {
   },
   toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
   topBar: {
-    top: 84,
+    top: 155,
     gap: 16,
     prev:   { shape: "direction_left" },
     center: { shape: "button_square_wide", icon: MECH_CONFIG_ICONS[0] },
@@ -160,7 +160,7 @@ function stick(el, cfg, onMove, onEnd) {
 function updateMechConfigIcon() {
   const iconEl = els.mechConfig?.querySelector(".icon");
   const iconName = state.mechConfigs[state.mechConfigIdx];
-  if (iconEl && iconName) setImageSprite(iconEl, iconName, SHAPE_SIZES.icon);
+  if (iconEl && iconName) setImageSprite(iconEl, iconName, { w: 76, h: 76 });
 }
 
 function button(name, cfg, onPress) {
@@ -170,7 +170,8 @@ function button(name, cfg, onPress) {
 
   if (cfg.icon) {
     const icon = make("icon", el);
-    setImageSprite(icon, cfg.icon, SHAPE_SIZES.icon);
+    const iconSize = Math.round(Math.min(size.w, size.h) * 0.6);
+    setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
   }
 
   const mask = document.createElement("div");
@@ -212,7 +213,7 @@ function build() {
   els.fire = make("mh stick");
   setImageSprite(els.fire, CFG.fire.pad, SHAPE_SIZES.stick_pad);
   const fireIcon = make("icon", els.fire);
-  setImageSprite(fireIcon, CFG.fire.icon, SHAPE_SIZES.icon);
+  setImageSprite(fireIcon, CFG.fire.icon, { w: 72, h: 72 });
   stick(els.fire, CFG.fire,
     (x, y) => { state.aim.x = x; state.aim.y = y; state.aim.on = true; },
     () => { state.aim.on = false; });

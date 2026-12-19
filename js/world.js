@@ -1330,7 +1330,7 @@ export function pack(ctx) {
       special2Cd: player.special2Cd,
       captured: player.captured,
       grown: !!player.grown,
-      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp),
+      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
       weapons: (player.equippedWeapons || []).map(w => ({

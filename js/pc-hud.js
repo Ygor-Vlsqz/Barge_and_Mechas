@@ -109,7 +109,7 @@ function setImageSprite(el, name, size) {
 function updateMechConfigIcon() {
   const iconEl = els.mechConfig?.querySelector(".icon");
   const iconName = state.mechConfigs[state.mechConfigIdx];
-  if (iconEl && iconName) setImageSprite(iconEl, iconName, SHAPE_SIZES.icon);
+  if (iconEl && iconName) setImageSprite(iconEl, iconName, { w: 76, h: 76 });
 }
 
 function cycleMechConfig(dir) {
@@ -143,7 +143,9 @@ function createButton(name, cfg, parent, onPress) {
 
   if (cfg.icon) {
     const icon = make("icon", el);
-    setImageSprite(icon, cfg.icon, SHAPE_SIZES.icon);
+    const shapeSize = SHAPE_SIZES[cfg.shape];
+    const iconSize = Math.round(Math.min(shapeSize.w, shapeSize.h) * 0.6);
+    setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
   }
 
   const mask = document.createElement("div");

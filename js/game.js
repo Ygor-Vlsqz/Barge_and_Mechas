@@ -1666,11 +1666,15 @@ function render() {
 
   const list = [];
   const actorSum = actor ? actor.x + actor.y : 0, actorDiff = actor ? actor.x - actor.y : 0;
+  const actorZ = actor?.z ?? me?.z ?? 0;
   for (const tile of MAP.upper) {
     if (!visible(tile.x, tile.y)) continue;
-    const fade = actor && tile.d > actorSum + 0.5 && tile.d - actorSum < 4
-      && Math.abs((tile.x - tile.y) - actorDiff) < 2.5;
-    list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.35 : 1)]);
+    // Só desvanece tile mais alto que o ator e na frente dele (oclusão real).
+    // Parede do platô onde o ator está em cima não fica transparente.
+    const fade = actor && tile.z > actorZ + 0.05
+      && tile.d > actorSum + 0.5 && tile.d - actorSum < 3
+      && Math.abs((tile.x - tile.y) - actorDiff) < 2;
+    list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.4 : 1)]);
   }
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
