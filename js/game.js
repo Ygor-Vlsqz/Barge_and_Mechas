@@ -16,7 +16,7 @@ import {
 import {
   createGameState, updateWorld, pack,
   spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech
 } from "./world.js";
 
 
@@ -1519,6 +1519,20 @@ function buildDev() {
         { id: "vote", label: "🗳️ Forçar Votação", type: "button", danger: true }
       ]
     },
+    crop: {
+      title: "🌱 Cultivo & Planetários",
+      items: [
+        { id: "dev_parts", label: "+5 Partes de cada", type: "button" },
+        { id: "dev_planet_rude", label: "+5 Matéria Rude", type: "button" },
+        { id: "dev_planet_normal", label: "+5 Matéria Normal", type: "button" },
+        { id: "dev_planet_special", label: "+5 Matéria Especial", type: "button" },
+        { id: "dev_fertile", label: "🌱 Spawn Área Fértil", type: "button" },
+        { id: "dev_feed", label: "🌾 Alimentar Cultivo", type: "button" },
+        { id: "dev_mature", label: "⏩ Maturar Agora", type: "button" },
+        { id: "dev_mech", label: "🤖 Spawn Mecha Inimigo", type: "button" },
+        { id: "dev_mech_skill", label: "⚡ Mecha c/ Skill 1", type: "button" }
+      ]
+    },
     enemies: {
       title: "🐟 Inimigos (no cursor)",
       items: [
@@ -1688,6 +1702,50 @@ function devAction(data) {
         say("🔄 DEV: Munição de todas as armas recarregada!", "#38bdf8");
       }
     },
+    dev_parts: () => {
+      for (const p of G.players) {
+        for (const part of Wep.MOB_PARTS) {
+          for (const color of Wep.MOB_COLORS) {
+            const key = `${part.id}:${color}`;
+            p.inventory.mobParts[key] = (p.inventory.mobParts[key] || 0) + 5;
+          }
+        }
+      }
+      say("🛠️ DEV: +5 partes de cada tipo e cor para todos", "#38bdf8");
+    },
+    dev_planet_rude: () => { G.players.forEach(p => p.inventory.planetary.rude += 5); say("🛠️ DEV: +5 matéria rude", "#38bdf8"); },
+    dev_planet_normal: () => { G.players.forEach(p => p.inventory.planetary.normal += 5); say("🛠️ DEV: +5 matéria normal", "#38bdf8"); },
+    dev_planet_special: () => { G.players.forEach(p => p.inventory.planetary.special += 5); say("🛠️ DEV: +5 matéria especial", "#38bdf8"); },
+    dev_fertile: () => {
+      G.fertile.area = { x: data.x, y: data.y, kind: "dome", state: "dome", furrows: [],
+        plowedBy: [], required: 0, timer: 0, grace: 0, spawned: 0, kills: 0,
+        readyAnnounced: 0, maxFurrows: 5 };
+      say("🌱 DEV: Área fértil criada no cursor", "#6ee7b7");
+    },
+    dev_feed: () => {
+      const area = G.fertile.area;
+      if (!area?.furrows.length) return say("🛠️ DEV: nenhum cultivo ativo", "#f87171");
+      const target = area.furrows.every(f => f.destroyed || f.fed >= area.required)
+        ? area.required * 2 : area.required;
+      for (const furrow of area.furrows) {
+        if (furrow.destroyed) continue;
+        furrow.fed = Math.max(furrow.fed, target);
+        furrow.carcasses = Math.max(furrow.carcasses || 0, target);
+        furrow.matGenerated = Math.max(furrow.matGenerated, target * 15);
+        furrow.partsWould = Math.max(furrow.partsWould, Math.floor(target / 2));
+      }
+      say(`🌾 DEV: cultivo alimentado até ${target}`, "#6ee7b7");
+    },
+    dev_mature: () => {
+      const area = G.fertile.area;
+      if (!area) return say("🛠️ DEV: nenhum cultivo ativo", "#f87171");
+      if (area.state === "feeding") area.timer = 0.01;
+      else if (area.state === "grace") area.grace = 0.01;
+      else if (area.state === "organize" || area.state === "maturing") area.timer = 0.01;
+      say("⏩ DEV: tempo do cultivo pulado", "#38bdf8");
+    },
+    dev_mech: () => spawnEnemyMech(getGameCtx()),
+    dev_mech_skill: () => spawnEnemyMech(getGameCtx(), { skill1: true }),
     unlock_upg: () => {
       UPG.forEach(upgrade => G.lvl[upgrade.id] = upgrade.max);
       say("⬆️ DEV: Todos upgrades no nível máximo!", "#c084fc");
