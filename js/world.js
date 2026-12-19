@@ -31,7 +31,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
-    fertile: { nextWave: 4, area: null },
+    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [],
     nid: 1, _t: []
   };
 
@@ -166,6 +166,9 @@ export function updateWorld(ctx, dt) {
   updateSplats(ctx, dt);
   updateLoot(ctx, dt);
   updateCrop(ctx, dt);
+  updateOpressor(ctx, dt);
+  updateTravel(ctx, dt);
+  updateAnomaly(ctx, dt);
   updateEnemyMechs(ctx, dt);
   updateWaves(ctx, dt);
 
@@ -280,13 +283,69 @@ function updatePlayer(ctx, player, dt) {
   const actorWidth = inMecha ? mechWidth(mechType) : ctx.PW;
   const ignoreHeight = inMecha && (mechType === "Juggler" || mechType === "Teacher");
 
-  if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(ctx, player, input);
+  if (player.deathSpin > 0) { input.fire = false; input.toggle = false; }
+  if (inMecha && mechType === "Opressor") opressorSkill1(ctx, player, input, dt);
+  else if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(ctx, player, input);
+  if (inMecha && mechType === "Opressor" && input.special3 && (player.special3Cd || 0) <= 0) {
+    player.special3Cd = 30;
+    player.vz = 8;
+    player.deathSpin = 3;
+    player.spinWaves = 6;
+    player.spinWaveT = 0;
+    player.shieldUnlocked = true;
+    player.shieldBarsBroken = 0;
+    const heal = player.maxHp * 0.25;
+    const beforeHp = player.hp;
+    player.hp = Math.min(player.maxHp, player.hp + heal);
+    player.shield = Math.min(player.maxHp * 2,
+      (player.shield || 0) + (heal - (player.hp - beforeHp)));
+    for (const disc of G.chakrams) if (disc.owner === player.id) disc.state = "return";
+    ctx.fx(player.x, player.y, "🌀 GIRO MORTAL", "#f0abfc");
+  }
+  player.special3Cd = Math.max(0, (player.special3Cd || 0) - dt);
+  if (player.deathSpin > 0) {
+    player.deathSpin -= dt;
+    player.spinWaveT = (player.spinWaveT || 0) - dt;
+    if (player.spinWaves > 0 && player.spinWaveT <= 0) {
+      const heatWave = player.spinWaves % 2 === 0;
+      player.spinWaves--;
+      player.spinWaveT = 0.45;
+      ctx.fx(player.x, player.y, heatWave ? "🔥 ONDA DE CALOR" : "❄️ ONDA DE FRIO",
+        heatWave ? "#fb923c" : "#67e8f9");
+      for (const enemy of G.enemies) {
+        if (enemy.hp <= 0 || Math.hypot(enemy.x - player.x, enemy.y - player.y) > 4) continue;
+        if (heatWave) damageEnemy(ctx, enemy, 60, "#fb923c", player.id);
+        else {
+          enemy.slowTimer = Math.max(enemy.slowTimer || 0, 2.5);
+          damageEnemy(ctx, enemy, 30, "#67e8f9", player.id);
+        }
+      }
+    }
+  }
   if (inMecha && input.special2 && player.special2Cd <= 0) useSpecial2(ctx, player, input);
   if (inMecha && input.special2 && mechType === "Juggler") jugglerRepel(ctx, player, input, dt);
 
   player.specialCd = Math.max(0, player.specialCd - dt);
   player.special2Cd = Math.max(0, player.special2Cd - dt);
 
+  if (inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2
+    && input.jump && player.z <= 0 && !(input.mx || input.my)) {
+    const disc = G.chakrams.find(item => item.owner === player.id
+      && item.state === "ground" && item.redirects < 3);
+    if (disc) {
+      const enemy = G.enemies.filter(item => item.hp > 0)
+        .sort((a, b) => Math.hypot(a.x - disc.x, a.y - disc.y)
+          - Math.hypot(b.x - disc.x, b.y - disc.y))[0];
+      if (enemy) {
+        disc.ang = Math.atan2(enemy.y - disc.y, enemy.x - disc.x);
+        disc.state = "seek";
+        disc.travelled = 0;
+        disc.range = Math.hypot(enemy.x - disc.x, enemy.y - disc.y) + 3;
+        disc.redirects++;
+        disc.groundT = 0;
+      }
+    }
+  }
   if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) {
     player.vz = (mechType === "Skipper" && player.weaponConfigIndex === 2 ? 11 : 6)
       + L(ctx, "jump") * 0.8;
@@ -381,7 +440,16 @@ function updatePlayer(ctx, player, dt) {
     player.pendingShots = player.pendingShots.filter(pending => pending.t > 0);
     for (const pending of ready) fireEquippedWeapon(ctx, player, pending.inst, pending.aim, true);
   }
-  if (equipped.length > 0) {
+    if (input.fire && mechType === "Opressor" && player.weaponConfigIndex === 2) {
+      const maxDiscs = 3 + (player.chakramBonus || 0);
+      const mine = G.chakrams.filter(disc => disc.owner === player.id).length;
+      player.cd -= dt;
+      if (mine < maxDiscs && player.cd <= 0) {
+        G.chakrams.push({ id: G.nid++, owner: player.id, x: player.x, y: player.y,
+          ang: player.aim, state: "out", travelled: 0, range: 5, redirects: 0 });
+        player.cd = 0.4;
+      }
+    } else if (input.fire && equipped.length) {
     if (input.fire && jugglerRateFactor > 0) {
       const mode = activeConfig.fireMode || "simultaneous";
       if (mode === "cycle") {
@@ -402,6 +470,16 @@ function updatePlayer(ctx, player, dt) {
         // Teacher Y: em vez de atirar, ordena a posição do drone.
         if (!player.prevFire) orderDrone(ctx, player);
       } else {
+        if (mechType === "Opressor" && player.weaponConfigIndex === 0
+          && equipped.every(inst => inst.ammo <= 0 && !inst.reloading)) {
+          const slowest = Math.max(...equipped.map(inst =>
+            ctx.Wep.WEAPONS[inst.id]?.reloadTime || 1));
+          for (const inst of equipped) {
+            inst.reloading = true;
+            inst.reloadProgress = 0; inst.reloadTotal = 0;
+            inst.reloadTotal = slowest * 1.2;
+          }
+        }
         for (const inst of equipped) {
           if (!inst.active) continue;
           const fired = fireEquippedWeapon(ctx, player, inst, player.aim);
@@ -492,18 +570,18 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
       if (def.reloadType === "magazine") {
         if (inst.reloading) {
           inst.reloadProgress += dt * reloadMultiplier;
-          if (inst.reloadProgress >= def.reloadTime) {
+          if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
             inst.ammo = def.magSize;
             inst.reloading = false;
-            inst.reloadProgress = 0;
+            inst.reloadProgress = 0; inst.reloadTotal = 0;
           }
         }
       } else if (def.reloadType === "bullet") {
         if (inst.ammo < def.magSize) {
           inst.reloadProgress += dt * reloadMultiplier;
-          if (inst.reloadProgress >= def.reloadTime) {
+          if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
             inst.ammo++;
-            inst.reloadProgress = 0;
+            inst.reloadProgress = 0; inst.reloadTotal = 0;
           }
         }
       } else if (def.reloadType === "belt") {
@@ -513,9 +591,9 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
           inst.idleTimer += dt;
           if (inst.idleTimer >= 0.3 && inst.ammo < def.magSize) {
             inst.reloadProgress += dt * reloadMultiplier;
-            if (inst.reloadProgress >= def.reloadTime) {
+            if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
               inst.ammo++;
-              inst.reloadProgress = 0;
+              inst.reloadProgress = 0; inst.reloadTotal = 0;
             }
           }
         }
@@ -561,14 +639,14 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
 
   if (def.reloadType === "magazine" && inst.reloading) {
     fx(player.x, player.y, "TRAVADO", "#ef4444");
-    inst.reloadProgress = 0;
+    inst.reloadProgress = 0; inst.reloadTotal = 0;
     return false;
   }
 
   if (inst.ammo <= 0) {
     if (def.reloadType === "magazine") {
       inst.reloading = true;
-      inst.reloadProgress = 0;
+      inst.reloadProgress = 0; inst.reloadTotal = 0;
     }
     return false;
   }
@@ -673,7 +751,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
 
   if (inst.ammo <= 0 && def.reloadType === "magazine") {
     inst.reloading = true;
-    inst.reloadProgress = 0;
+    inst.reloadProgress = 0; inst.reloadTotal = 0;
   }
   return true;
 }
@@ -877,6 +955,14 @@ function useSpecial2(ctx, player, input) {
         f: "p", dmg: st.dmg * 5, life: 1.2, ignoreTerrain: true, pierce: 3, by: player.id
       });
       player.special2Cd = 8;
+      return;
+    }
+    case "Opressor": {
+      player.special2Cd = 20;
+      for (const buff of player.buffs || []) buff.t *= 2;
+      const types = new Set((player.buffs || []).map(buff => buff.type));
+      if (types.size === 3 && player.weaponConfigIndex === 2) player.chakramBonus = 3;
+      fx(player.x, player.y, "🌀 BUFFS DOBRADOS", "#f0abfc");
       return;
     }
     case "Watcher": {
@@ -1246,7 +1332,7 @@ function spawnShotImpact(ctx, x, y, z = 0) {
 
 
 function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
-  const { Fish, fx, S } = ctx;
+  const { Fish, fx, S, G } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
     enemy.pacified = false;
@@ -1268,8 +1354,53 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
     }
   }
 
-  Fish.hurt(enemy, damage, by);
-  fx(enemy.x, enemy.y, Math.round(damage), color);
+  const attacker = G.players.find(player => player.id === by);
+  let finalDamage = damage;
+  if (attacker) {
+    finalDamage *= 1 + 0.15 * buffCount(attacker, "heat");
+    if (buffCount(attacker, "cold")) enemy.slowTimer = Math.max(enemy.slowTimer || 0, 1.5);
+    if (attacker.mechType === "Opressor" && buffCount(attacker, "regen") >= 2) {
+      const heal = finalDamage * 0.2;
+      const before = attacker.hp;
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+      const excess = heal - (attacker.hp - before);
+      if (excess > 0 && attacker.shieldUnlocked) {
+        attacker.shield = Math.min(attacker.maxHp * (2 - (attacker.shieldBarsBroken || 0)),
+          (attacker.shield || 0) + excess);
+      } else if (excess > 0) {
+        for (const ally of G.players) {
+          if (ally !== attacker && Math.hypot(ally.x - attacker.x, ally.y - attacker.y) < 5) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + excess);
+          }
+        }
+      }
+    }
+  }
+  if (attacker?.mechType === "Opressor" && attacker.deathSpin > 0) {
+    const heal = finalDamage * 0.25;
+    const beforeHp = attacker.hp;
+    attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+    attacker.shield = Math.min(attacker.maxHp * (2 - (attacker.shieldBarsBroken || 0)),
+      (attacker.shield || 0) + (heal - (attacker.hp - beforeHp)));
+  }
+  Fish.hurt(enemy, finalDamage, by);
+  fx(enemy.x, enemy.y, Math.round(finalDamage), color);
+  if (enemy.hp <= 0 && attacker?.mechType === "Opressor") {
+    if (buffCount(attacker, "heat") >= 2) {
+      for (const other of G.enemies) {
+        if (other !== enemy && other.hp > 0
+          && Math.hypot(other.x - enemy.x, other.y - enemy.y) < 2.5) {
+          Fish.hurt(other, finalDamage * 0.5, by);
+        }
+      }
+      fx(enemy.x, enemy.y, "💥", "#fb923c");
+    }
+    if (attacker.deathSpin > 0) {
+      G.slaves.push({ id: G.nid++, x: enemy.x, y: enemy.y, owner: attacker.id,
+        life: 30, type: enemy.type });
+      fx(enemy.x, enemy.y, "⛓️ ESCRAVO", "#9ca3af");
+    }
+  }
 }
 
 
@@ -1897,6 +2028,589 @@ function updateEnemyMechs(ctx, dt) {
   }
 }
 
+// ============== Viagem da barcaça ==============
+const BIOME_KEYS = ["planicie_lagos", "colinas_rios", "pedregal", "canions_rios",
+  "montanhas_cavernas", "pantano", "planalto", "arquipelago", "mesas", "dunas",
+  "terracos", "labirinto", "tundra"];
+export function requestTravelSearch(ctx) {
+  const { G, say } = ctx;
+  if (G.travel.state !== "idle") return;
+  G.travel = { state: "searching", foundAtWave: G.wave + 1 + (Math.random() * 4 | 0), votes: {} };
+  say("🧭 A barcaça está procurando um novo local...", "#7dd3fc");
+}
+export function travelVote(ctx, playerId, choice) {
+  const { G, say, S } = ctx;
+  const travel = G.travel;
+  if (!["found", "anomaly"].includes(travel.state)) return;
+  travel.votes[playerId] = choice;
+  const votes = Object.values(travel.votes);
+  const yes = votes.filter(v => v === "yes").length;
+  const no = votes.filter(v => v === "no").length;
+  const allVoted = G.players.every(player => travel.votes[player.id]);
+  if (!allVoted && yes <= G.players.length / 2 && no <= G.players.length / 2) return;
+  let accepted = yes > no;
+  if (yes === no) accepted = travel.votes[S.myId] === "yes"; // empate: host decide
+  if (travel.state === "found") {
+    if (accepted) startTravel(ctx);
+    else { G.travel = { state: "idle", votes: {} }; requestTravelSearch(ctx); }
+  } else {
+    travel.state = "traveling";
+    travel.votes = {};
+    if (accepted) startAnomaly(ctx, travel.anomalyType);
+    else { travel.anomalyT = 18; say("🧭 Anomalia ignorada.", "#94a3b8"); }
+  }
+}
+function startTravel(ctx) {
+  const { G, say } = ctx;
+  G.travel.state = "departing";
+  G.travel.timer = 60;
+  G.travel.anomalyT = 15;
+  G.travel.votes = {};
+  G.phase = "travel";
+  G.enemies.length = 0; G.toSpawn = 0;
+  for (const player of G.players) {
+    const barge = G.barges[player.base] || G.barges[0];
+    player.mode = "pilot";
+    player.x = barge.x; player.y = barge.y;
+    player.pilot.x = barge.x; player.pilot.y = barge.y;
+    dropTow(ctx, player);
+  }
+  say("🚢 Todos a bordo! A barcaça se ergueu e parte para a borda do mapa...", "#7dd3fc");
+}
+function loadTravelMap(ctx) {
+  const { G, Net, say } = ctx;
+  const seed = Math.random() * 1e9 | 0;
+  G.travel.state = "traveling";
+  G.travel.stage = 1;
+  G.travel.anomaliesLeft = 1 + (Math.random() * 2 | 0);
+  G.travel.anomalyT = 12;
+  Net.broadcast({ t: "newMap", seed, biome: ctx.MAP.biome, travel: true });
+  ctx.onNewMap?.(seed, ctx.MAP.biome, true);
+  say("🗺️ A barcaça atravessa a região. Fiquem no convés — anomalias podem surgir.", "#7dd3fc");
+}
+function loadApproachMap(ctx) {
+  const { G, Net, say } = ctx;
+  const seed = Math.random() * 1e9 | 0;
+  G.travel.stage = 2;
+  G.travel.timer = 45;
+  G.travel.anomaliesLeft = Math.random() * 2 | 0;
+  G.travel.anomalyT = 15;
+  Net.broadcast({ t: "newMap", seed, biome: G.travel.biome, travel: true });
+  ctx.onNewMap?.(seed, G.travel.biome, true);
+  say("🗺️ Já estamos no bioma do destino. Aproximando do local...", "#7dd3fc");
+}
+function finishTravel(ctx) {
+  const { G, Net, say } = ctx;
+  const biome = G.travel.biome;
+  const seed = Math.random() * 1e9 | 0;
+  G.travel = { state: "idle", votes: {} };
+  G.phase = "prep"; G.timer = 6; G.wave = 0;
+  G.enemies.length = 0; G.carcasses = []; G.pickups = [];
+  G.fertile = { nextWave: 4, area: null };
+  Net.broadcast({ t: "newMap", seed, biome });
+  ctx.onNewMap?.(seed, biome);
+  say("⚓ Chegamos ao novo local!", "#6ee7b7");
+}
+function updateTravel(ctx, dt) {
+  const { G, MAP, say } = ctx;
+  const travel = G.travel;
+  if (travel.state === "searching" && G.wave >= travel.foundAtWave && G.phase === "combat") {
+    travel.state = "found";
+    travel.biome = BIOME_KEYS[Math.random() * BIOME_KEYS.length | 0];
+    travel.votes = {};
+    say(`🧭 Novo local encontrado: ${travel.biome}! Aceitar a viagem?`, "#fbbf24");
+    return;
+  }
+  if (travel.state === "departing") {
+    const barge = G.barges[0];
+    barge.x += dt * 3;
+    for (const player of G.players) {
+      player.mode = "pilot";
+      player.x = barge.x; player.y = barge.y;
+      player.pilot.x = barge.x; player.pilot.y = barge.y;
+    }
+    if (barge.x >= MAP.w - 2) loadTravelMap(ctx);
+    return;
+  }
+  if (travel.state !== "traveling") return;
+
+  const barge = G.barges[0];
+  barge.x += dt * 1.2;
+  if (barge.x > MAP.w - 6) barge.x = 6;
+  // Convés 5x7: pilotos ficam sobre a barcaça.
+  for (const player of G.players) {
+    player.pilot.x = Math.max(barge.x - 2.5, Math.min(barge.x + 2.5, player.pilot.x + dt * 1.2));
+    player.pilot.y = Math.max(barge.y - 3.5, Math.min(barge.y + 3.5, player.pilot.y));
+    player.x = barge.x; player.y = barge.y;
+  }
+  // Mobs passam sem atacar; raramente um fraco ataca.
+  travel.spawnT = (travel.spawnT || 0) - dt;
+  if (travel.spawnT <= 0 && G.enemies.length < 12) {
+    spawnEnemy(ctx, null, { x: barge.x + 14, y: barge.y + (Math.random() - 0.5) * 16 });
+    const enemy = G.enemies[G.enemies.length - 1];
+    if (enemy && Math.random() < 0.85) { enemy.pacified = true; enemy.state = "gone"; }
+    else if (enemy) { enemy.hp *= 0.4; enemy.maxHp *= 0.4; enemy.dmg *= 0.4; }
+    travel.spawnT = 3;
+  }
+  // Barcaça atira sozinha.
+  travel.shootT = (travel.shootT || 0) - dt;
+  const target = G.enemies.find(enemy => !enemy.pacified && enemy.hp > 0);
+  if (target && travel.shootT <= 0) {
+    const ang = Math.atan2(target.y - barge.y, target.x - barge.x);
+    G.shots.push({ x: barge.x, y: barge.y, vx: Math.cos(ang) * 16, vy: Math.sin(ang) * 16,
+      dmg: 40, life: 1.2, f: "p", by: "barge", sprite: "sprites/effects/laserBlue02.png" });
+    travel.shootT = 0.6;
+  }
+  // Anomalias detectadas durante a viagem.
+  travel.anomalyT -= dt;
+  if (travel.anomalyT <= 0 && !G.anomaly && travel.anomaliesLeft > 0) {
+    travel.anomaliesLeft--;
+    travel.state = "anomaly";
+    travel.anomalyType = 1 + (Math.random() * 4 | 0);
+    travel.votes = {};
+    say(`📡 Anomalia detectada (tipo ${travel.anomalyType})! Investigar?`, "#c084fc");
+    return;
+  }
+  travel.timer -= dt;
+  if (travel.timer <= 0 && !G.anomaly) {
+    if (travel.stage === 1) loadApproachMap(ctx);
+    else finishTravel(ctx);
+  }
+}
+
+// ============== Anomalias ==============
+function startAnomaly(ctx, type) {
+  const { G, say } = ctx;
+  const barge = G.barges[0];
+  const x = Math.min(ctx.MAP.w - 10, barge.x + 18), y = barge.y;
+  G.anomaly = { type, x, y, timer: 180, tracks: 0, seen: false };
+  if (type === 1 || type === 4) {
+    // Ruínas: corredores e salões com blocos de muro.
+    for (let i = 0; i < 28; i++) {
+      G.blocks.push({ x: x + (i % 7) * 2 - 6, y: y + Math.floor(i / 7) * 3 - 4,
+        hp: 9999, life: 9999 });
+    }
+  }
+  if (type === 1) {
+    spawnEnemy(ctx, "red", { x: x + 4, y });
+    const elite = G.enemies[G.enemies.length - 1];
+    if (elite) {
+      elite.elite = true; elite.hp *= 3; elite.maxHp *= 3;
+      elite.anomalyElite = true;
+      elite.senses = [["see", "hear"], ["see", "smell"], ["smell", "hear"]][Math.random() * 3 | 0];
+      elite.knowsExact = Math.random() < 0.5;
+      elite.belief = { x, y };
+      elite.screamT = 20;
+    }
+    for (let i = 0; i < 4; i++) {
+      spawnEnemy(ctx, "pink", { x: x + (Math.random() - 0.5) * 10, y: y + (Math.random() - 0.5) * 10 });
+      const passive = G.enemies[G.enemies.length - 1];
+      if (passive) { passive.pacified = true; passive.anomalyPassive = true; }
+    }
+    say("🏛️ Ruínas detectadas. Algo grande mora aí dentro...", "#c084fc");
+  } else if (type === 2) {
+    G.anomaly.specimen = { x: x + 6, y: y + 4, plant: Math.random() < 0.5 };
+    G.anomaly.needTracks = 5;
+    say(G.anomaly.specimen.plant
+      ? "🌲 Espécime raro de planta nas proximidades. Rastreiem!"
+      : "🐟 Espécime raro (fish brown) nas proximidades. Rastreiem!", "#c084fc");
+  } else if (type === 3) {
+    G.fertile.area = { x, y, kind: "dome", state: "ready", required: 10,
+      timer: 0, grace: 0, spawned: 0, kills: 0, readyAnnounced: 0, maxFurrows: 4,
+      plowedBy: [],
+      furrows: [0, 1, 2, 3].map(row => ({
+        tiles: [-1, 0, 1].map(offset => ({ x: x + offset, y: y + row * 1.2, hp: 20000, maxHp: 20000 })),
+        fed: 20, carcasses: 20, matGenerated: 300, partsWould: 10,
+        destroyed: false, tier: ["little", "enough", "over"][Math.random() * 3 | 0], harvested: false,
+        anomalyCrop: true
+      })) };
+    for (let i = 0; i < 6; i++) {
+      spawnEnemy(ctx, null, { x: x + (Math.random() - 0.5) * 12, y: y + (Math.random() - 0.5) * 12 });
+      const mob = G.enemies[G.enemies.length - 1];
+      if (mob) { mob.hp *= 0.5; mob.maxHp *= 0.5; mob.noHpBar = true; }
+    }
+    if (Math.random() < 0.6) {
+      const mech = spawnEnemyMech(ctx);
+      mech.hp *= 0.5; mech.maxHp *= 0.5; mech.noHpBar = true;
+    }
+    say("🌾 Um cultivo prontinho... mas guardado. Colham rápido ao serem vistos!", "#c084fc");
+  } else if (type === 4) {
+    G.anomaly.extraction = { x: x + 3, y };
+    say("🤖 Mecha aliado caído nas ruínas. Chamem a extração dele!", "#c084fc");
+  }
+  // Jogadores descem a pé perto da anomalia.
+  for (const player of G.players) {
+    player.mode = "pilot";
+    player.pilot.x = x - 8; player.pilot.y = y;
+    player.exosuit = { charge: 60, active: 0 };
+  }
+}
+
+function endAnomaly(ctx, message) {
+  const { G, say } = ctx;
+  say(message, "#6ee7b7");
+  G.anomaly = null;
+  if (G.travel.state === "traveling") G.travel.anomalyT = 18;
+}
+
+function updateAnomaly(ctx, dt) {
+  const { G, say, fx } = ctx;
+  const anomaly = G.anomaly;
+  if (!anomaly) return;
+  anomaly.timer -= dt;
+  if (anomaly.timer <= 0) return endAnomaly(ctx, "📡 A anomalia se dissipou.");
+
+  for (const player of G.players) {
+    const pilot = player.pilot;
+    // Exosuit: recarrega andando, dura o que tiver de carga.
+    player.exosuit = player.exosuit || { charge: 60, active: 0 };
+    if (player.exosuit.active > 0) player.exosuit.active -= dt;
+    else if (pilot.moving) player.exosuit.charge = Math.min(60, player.exosuit.charge + dt / 3);
+
+    if (player.downed) {
+      const ally = G.players.find(other => other !== player && !other.downed
+        && Math.hypot(other.pilot.x - pilot.x, other.pilot.y - pilot.y) < 2
+        && other.input?.special2);
+      if (ally) {
+        player.downed = false;
+        pilot.hp = Math.round((pilot.maxHp || ctx.PMAX) * 0.5);
+        say(`🩹 ${player.name} foi levantado!`, "#6ee7b7");
+      }
+      continue;
+    }
+    // Habilidades do piloto na anomalia.
+    if (player.input?.special1 && !player.prevSpecial1) {
+      fx(pilot.x, pilot.y, "📡", "#67e8f9");
+      const target = anomaly.specimen || anomaly.extraction || anomaly;
+      for (let i = 1; i <= 4; i++) {
+        fx(pilot.x + (target.x - pilot.x) * i / 5, pilot.y + (target.y - pilot.y) * i / 5, "➤", "#67e8f9");
+      }
+      if (anomaly.type === 2 && Math.hypot(anomaly.specimen.x - pilot.x, anomaly.specimen.y - pilot.y) < 6) {
+        anomaly.tracks++;
+        anomaly.specimen.x += (Math.random() - 0.5) * 14;
+        anomaly.specimen.y += (Math.random() - 0.5) * 14;
+        say(`📡 Rastro ${anomaly.tracks}/${anomaly.needTracks} do espécime!`, "#67e8f9");
+        if (anomaly.tracks >= anomaly.needTracks) {
+          for (const item of G.players) item.inventory.mat += 150;
+          return endAnomaly(ctx, "🏆 Espécime raro catalogado! +150 Mat para todos.");
+        }
+      }
+    }
+    if (player.input?.special2 && !player.prevSpecial2) {
+      fx(pilot.x, pilot.y, "📸", "#e2e8f0");
+      if (anomaly.type === 4 && Math.hypot(anomaly.extraction.x - pilot.x, anomaly.extraction.y - pilot.y) < 3) {
+        const types = Object.keys(ctx.MECHS);
+        const mechType = types[Math.random() * types.length | 0];
+        const upgrades = G.players.reduce((sum, item) =>
+          sum + Object.values(item.upgrades?.mechBonus?.[item.mechType] || {})
+            .reduce((a, b) => a + b, 0), 0);
+        G.alliedMech = { mechType, x: anomaly.x, y: anomaly.y,
+          hp: ctx.MECHS[mechType].hp * (1 + upgrades), maxHp: ctx.MECHS[mechType].hp * (1 + upgrades),
+          aim: 0, cd: 0, pilotId: null };
+        for (const item of G.players) {
+          item.inventory.mat += 100;
+          const key = "escama:pink";
+          item.inventory.mobParts[key] = (item.inventory.mobParts[key] || 0) + 5;
+        }
+        say(`🤖 Mecha aliado ${mechType} extraído! Ele patrulha a barcaça.`, "#6ee7b7");
+        return endAnomaly(ctx, "🤖 Extração do mecha aliado concluída!");
+      }
+    }
+    if (player.input?.jump && !player.prevJump && player.exosuit.charge >= 20
+      && player.exosuit.active <= 0) {
+      player.exosuit.active = Math.min(60, player.exosuit.charge);
+      player.exosuit.charge = 0;
+      pilot.hp = pilot.maxHp || ctx.PMAX;
+      say(`🦾 ${player.name} ativou a exosuit!`, "#fbbf24");
+    }
+    player.prevSpecial1 = !!player.input?.special1;
+    player.prevSpecial2 = !!player.input?.special2;
+    player.prevJump = !!player.input?.jump;
+    // Pegadas (Control = devagar, sem pegadas; rio abafa)
+    if (pilot.moving && !player.input?.slow) {
+      anomaly.footprints = anomaly.footprints || [];
+      anomaly.footprints.push({ x: pilot.x, y: pilot.y, t: 30, by: player.id });
+      if (anomaly.footprints.length > 200) anomaly.footprints.shift();
+    }
+  }
+  if (anomaly.footprints) {
+    for (const print of anomaly.footprints) print.t -= dt;
+    anomaly.footprints = anomaly.footprints.filter(print => print.t > 0);
+  }
+
+  // Elite das ruínas: sentidos + crença + grito.
+  const elite = G.enemies.find(enemy => enemy.anomalyElite && enemy.hp > 0);
+  if (anomaly.type === 1 && !elite && !anomaly.eliteRespawnT) {
+    anomaly.eliteRespawnT = 60;
+  }
+  if (anomaly.eliteRespawnT) {
+    anomaly.eliteRespawnT -= dt;
+    if (anomaly.eliteRespawnT <= 0) {
+      anomaly.eliteRespawnT = 0;
+      spawnEnemy(ctx, "red", { x: anomaly.x + 6, y: anomaly.y });
+      const next = G.enemies[G.enemies.length - 1];
+      if (next) { next.elite = true; next.hp *= 3; next.maxHp *= 3; next.anomalyElite = true;
+        next.senses = ["see", "hear"]; next.belief = { x: anomaly.x, y: anomaly.y }; next.screamT = 20; }
+      say("👹 Outro elite despertou nas ruínas...", "#f87171");
+    }
+  }
+  if (elite) {
+    const nearestPilot = G.players.filter(player => !player.downed)
+      .sort((a, b) => Math.hypot(a.pilot.x - elite.x, a.pilot.y - elite.y)
+        - Math.hypot(b.pilot.x - elite.x, b.pilot.y - elite.y))[0];
+    if (nearestPilot) {
+      const pilot = nearestPilot.pilot;
+      const dist = Math.hypot(pilot.x - elite.x, pilot.y - elite.y);
+      const noisy = pilot.moving && !nearestPilot.input?.slow;
+      const sensed = (elite.senses.includes("see") && dist < 7)
+        || (elite.senses.includes("hear") && noisy && dist < 10)
+        || (elite.senses.includes("smell") && dist < 4)
+        || nearestPilot.exosuit?.active > 0;
+      if (sensed || elite.knowsExact) elite.belief = { x: pilot.x, y: pilot.y };
+      else if (anomaly.footprints?.length && elite.senses.includes("smell")) {
+        const print = anomaly.footprints[anomaly.footprints.length - 1];
+        elite.belief = { x: print.x, y: print.y };
+      }
+      elite.screamT -= dt;
+      if (elite.screamT <= 0) {
+        elite.screamT = 25;
+        fx(elite.x, elite.y, "👹💬", "#f87171");
+        if (!elite.knowsExact && Math.random() < 0.5) {
+          elite.belief = { x: pilot.x + (Math.random() - 0.5) * 8, y: pilot.y + (Math.random() - 0.5) * 8 };
+        }
+      }
+      const dx = elite.belief.x - elite.x, dy = elite.belief.y - elite.y;
+      const beliefDist = Math.hypot(dx, dy) || 1;
+      ctx.move(elite, dx / beliefDist * 2.6 * dt, dy / beliefDist * 2.6 * dt, elite.w, false);
+      if (dist < 1.2 && (elite.cd || 0) <= 0) {
+        elite.cd = 1.2;
+        if (nearestPilot.exosuit?.active > 0) {
+          pilot.hp -= 30;
+          if (pilot.hp <= 0) { nearestPilot.downed = true; pilot.hp = 1; }
+        } else {
+          nearestPilot.downed = true;
+          pilot.hp = 1;
+          say(`💀 ${nearestPilot.name} caiu! Um aliado pode escanear para levantar.`, "#f87171");
+        }
+      }
+      elite.cd = Math.max(0, (elite.cd || 0) - dt);
+    }
+  }
+  // Passivos denunciam posição ao serem atacados (provoked) e fogem.
+  for (const enemy of G.enemies) {
+    if (enemy.anomalyPassive && enemy.provoked && !enemy.denounced) {
+      enemy.denounced = true;
+      const attacker = G.players.find(player => player.id === enemy.provoked);
+      if (attacker && elite) elite.belief = { x: attacker.pilot.x, y: attacker.pilot.y };
+      enemy.state = "gone";
+    }
+  }
+  // Cultivo guardado: visto = relógio correndo.
+  if (anomaly.type === 3 && !anomaly.seen) {
+    const seen = G.players.some(player =>
+      Math.hypot(player.pilot.x - anomaly.x, player.pilot.y - anomaly.y) < 8);
+    if (seen) {
+      anomaly.seen = true;
+      anomaly.timer = Math.min(anomaly.timer, 90);
+      say("⏰ Vocês foram vistos! 90s para colher!", "#fbbf24");
+    }
+  }
+  if (anomaly.type === 3 && G.fertile.area?.furrows.every(f => f.harvested || f.destroyed)) {
+    G.fertile.area = null;
+    return endAnomaly(ctx, "🌾 Cultivo guardado totalmente colhido!");
+  }
+  // Mecha aliado patrulha e atira quando a barcaça está fixa.
+  if (G.alliedMech && G.travel.state !== "traveling") {
+    const ally = G.alliedMech;
+    const barge = G.barges[0];
+    const ang = performance.now() / 4000;
+    ally.x = barge.x + Math.cos(ang) * 6;
+    ally.y = barge.y + Math.sin(ang) * 6;
+    ally.cd -= dt;
+    const target = G.enemies.find(enemy => enemy.hp > 0 && !enemy.pacified);
+    if (target && ally.cd <= 0) {
+      const shotAng = Math.atan2(target.y - ally.y, target.x - ally.x);
+      G.shots.push({ x: ally.x, y: ally.y, vx: Math.cos(shotAng) * 16, vy: Math.sin(shotAng) * 16,
+        dmg: 35, life: 1, f: "p", by: "ally", sprite: "sprites/effects/laserBlue02.png" });
+      ally.cd = 0.5;
+    }
+  }
+}
+
+// ============== Opressor: buffs, chakrams, escravos ==============
+const BUFF_TYPES = ["heat", "cold", "regen"];
+const BUFF_LABEL = { heat: "🔥 Calor", cold: "❄️ Frio", regen: "💚 Recuperação" };
+function buffCount(player, type) {
+  return (player.buffs || []).filter(buff => buff.type === type).length;
+}
+function applyBuff(ctx, player, type, fromId) {
+  player.buffs = player.buffs || [];
+  if (player.buffs.length >= 3) {
+    const oldest = player.buffs.shift();
+    ctx.G.pills.push({ id: ctx.G.nid++, x: player.x, y: player.y,
+      type: oldest.type, from: oldest.from, life: 30 });
+  }
+  player.buffs.push({ type, from: fromId, t: 20 });
+  ctx.fx(player.x, player.y, BUFF_LABEL[type], "#f0abfc");
+}
+function opressorSkill1(ctx, player, input, dt) {
+  player.buffSel = player.buffSel || 0;
+  player.buffCd = player.buffCd || {};
+  for (const type of BUFF_TYPES) player.buffCd[type] = Math.max(0, (player.buffCd[type] || 0) - dt);
+  if (input.special1) {
+    player.buffHold = (player.buffHold || 0) + dt;
+    if (player.buffHold > 0.4 && !player.buffHoldDone) {
+      player.buffHoldDone = true;
+      player.buffSel = (player.buffSel + 1) % 3;
+      ctx.fx(player.x, player.y, BUFF_LABEL[BUFF_TYPES[player.buffSel]], "#f0abfc");
+    }
+  } else {
+    if (player.buffHold > 0 && !player.buffHoldDone) {
+      const type = BUFF_TYPES[player.buffSel];
+      if ((player.buffCd[type] || 0) <= 0) {
+        player.buffCd[type] = 5;
+        applyBuff(ctx, player, type, player.id);
+      }
+    }
+    player.buffHold = 0;
+    player.buffHoldDone = false;
+  }
+}
+function updateOpressor(ctx, dt) {
+  const { G, fx } = ctx;
+  for (const player of G.players) {
+    player.buffs = (player.buffs || []).filter(buff => (buff.t -= dt) > 0);
+    if (new Set(player.buffs.map(buff => buff.type)).size < 3) player.chakramBonus = 0;
+    const heat = buffCount(player, "heat");
+    const cold = buffCount(player, "cold");
+    const regen = buffCount(player, "regen");
+    if (regen) {
+      const heal = dt * 12 * regen;
+      const beforeHp = player.hp;
+      player.hp = Math.min(player.maxHp, player.hp + heal);
+      if (player.shieldUnlocked) {
+        player.shield = Math.min(player.maxHp * (2 - (player.shieldBarsBroken || 0)),
+          (player.shield || 0) + (heal - (player.hp - beforeHp)));
+      }
+    }
+    if (player.mechType === "Opressor") {
+      if (heat >= 2) {
+        for (const enemy of G.enemies) {
+          if (enemy.hp > 0 && Math.hypot(enemy.x - player.x, enemy.y - player.y) < 3) {
+            damageEnemy(ctx, enemy, 25 * dt, "#fb923c", player.id);
+          }
+        }
+      }
+      if (cold >= 2) {
+        for (const enemy of G.enemies) {
+          if (enemy.hp > 0 && Math.hypot(enemy.x - player.x, enemy.y - player.y) < 4) {
+            enemy.slowTimer = Math.max(enemy.slowTimer || 0, enemy.state === "gone" ? 1 : 0.4);
+          }
+        }
+      }
+    }
+    // Pegar pill do chão (Opressor não pega).
+    if (player.mechType !== "Opressor" && player.mode === "mecha") {
+      const pill = G.pills.find(item =>
+        Math.hypot(item.x - player.x, item.y - player.y) < 1.2);
+      if (pill) {
+        G.pills = G.pills.filter(item => item !== pill);
+        applyBuff(ctx, player, pill.type, pill.from);
+      }
+    }
+  }
+  for (const pill of G.pills) pill.life -= dt;
+  G.pills = G.pills.filter(pill => pill.life > 0);
+
+  // Chakrams
+  for (const disc of G.chakrams) {
+    const owner = G.players.find(player => player.id === disc.owner);
+    if (!owner) { disc.dead = true; continue; }
+    if (disc.state === "out" || disc.state === "seek") {
+      disc.x += Math.cos(disc.ang) * 7 * dt;
+      disc.y += Math.sin(disc.ang) * 7 * dt;
+      disc.travelled += 7 * dt;
+      for (const enemy of G.enemies) {
+        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
+          damageEnemy(ctx, enemy, 90 * dt * 4, "#f0abfc", disc.owner);
+        }
+      }
+      const blockedTile = ctx.MAP.isSolid(disc.x | 0, disc.y | 0);
+      if (blockedTile || disc.travelled >= disc.range) disc.state = "ground";
+    } else if (disc.state === "ground") {
+      for (const enemy of G.enemies) {
+        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
+          damageEnemy(ctx, enemy, 45 * dt, "#f0abfc", disc.owner);
+        }
+      }
+      if (Math.hypot(owner.x - disc.x, owner.y - disc.y) < 1.2) disc.dead = true;
+      disc.groundT = (disc.groundT || 0) + dt;
+      if (disc.groundT > 4) disc.state = "return";
+    } else if (disc.state === "return") {
+      const ang = Math.atan2(owner.y - disc.y, owner.x - disc.x);
+      disc.x += Math.cos(ang) * 10 * dt;
+      disc.y += Math.sin(ang) * 10 * dt;
+      for (const enemy of G.enemies) {
+        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
+          damageEnemy(ctx, enemy, 90 * dt * 4, "#f0abfc", disc.owner);
+        }
+      }
+      if (Math.hypot(owner.x - disc.x, owner.y - disc.y) < 1) disc.dead = true;
+    }
+  }
+  G.chakrams = G.chakrams.filter(disc => !disc.dead);
+
+  // Escravos do Giro Mortal
+  for (const slave of G.slaves) {
+    slave.life -= dt;
+    const target = slave.life > 12
+      ? G.enemies.find(enemy => enemy.hp > 0)
+      : null;
+    if (target) {
+      const ang = Math.atan2(target.y - slave.y, target.x - slave.x);
+      slave.x += Math.cos(ang) * 1.6 * dt;
+      slave.y += Math.sin(ang) * 1.6 * dt;
+      if (Math.hypot(target.x - slave.x, target.y - slave.y) < 1) {
+        damageEnemy(ctx, target, 20 * dt, "#9ca3af", slave.owner);
+      }
+    } else {
+      if (!slave.carcassId) {
+        const carcass = G.carcasses.find(item => !item.by);
+        if (carcass) slave.carcassId = carcass.id;
+      }
+      const carcass = G.carcasses.find(item => item.id === slave.carcassId);
+      const barge = G.barges[0];
+      const goal = carcass && Math.hypot(carcass.x - slave.x, carcass.y - slave.y) > 1
+        ? carcass : barge;
+      const ang = Math.atan2(goal.y - slave.y, goal.x - slave.x);
+      slave.x += Math.cos(ang) * 1.4 * dt;
+      slave.y += Math.sin(ang) * 1.4 * dt;
+      for (const found of G.carcasses) {
+        if (!found.by && Math.hypot(found.x - slave.x, found.y - slave.y) < 1.5) {
+          found.by = "slave";
+          slave.dragging = slave.dragging || [];
+          if (!slave.dragging.includes(found.id)) slave.dragging.push(found.id);
+        }
+      }
+      for (const id of slave.dragging || []) {
+        const dragged = G.carcasses.find(item => item.id === id);
+        if (dragged) { dragged.x = slave.x; dragged.y = slave.y; }
+      }
+      if (carcass && Math.hypot(barge.x - slave.x, barge.y - slave.y) < 2.5) {
+        carcass.by = null;
+        slave.carcassId = null;
+      }
+    }
+  }
+  for (const slave of G.slaves) {
+    if (slave.life <= 0 && slave.carcassId) {
+      const carcass = G.carcasses.find(item => item.id === slave.carcassId);
+      if (carcass && carcass.by === "slave") carcass.by = null;
+    }
+  }
+  G.slaves = G.slaves.filter(slave => slave.life > 0);
+}
+
 // ============== Ondas e votação ==============
 
 export function spawnEnemy(ctx, type = null, at = null) {
@@ -2022,6 +2736,7 @@ function hurt(ctx, target, amount) {
   if (target.k !== "barge" && S.dev.god) return;
   fx(target.x, target.y, Math.round(amount), "#fca5a5");
   if (target.k === "barge") {
+    if (G.travel.state === "traveling") return;
     target.ref.hp -= amount;
     if (target.ref.hp <= 0) gameOver(ctx);
     return;
@@ -2038,6 +2753,13 @@ function hurt(ctx, target, amount) {
   const player = target.p;
   if (target.k === "mecha") {
     if (player.mode !== "mecha") return;
+    if (player.shield > 0) {
+      const absorbed = Math.min(player.shield, amount);
+      player.shield -= absorbed;
+      amount -= absorbed;
+      player.shieldBarsBroken = player.shield >= player.maxHp ? 0
+        : player.shield > 0 ? 1 : 2;
+    }
     player.hp -= amount;
     if (player.hp <= 0) {
       player.hp = 0;
@@ -2103,7 +2825,7 @@ export function pack(ctx) {
       wreck: player.wreck,
       respawn: player.respawn,
       specialCd: player.specialCd,
-      special2Cd: player.special2Cd,
+      special2Cd: player.special2Cd, shield: Math.round(player.shield || 0), shieldBarsBroken: player.shieldBarsBroken || 0,
       captured: player.captured,
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
@@ -2135,6 +2857,11 @@ export function pack(ctx) {
       pacified: !!enemy.pacified
     })),
 
+    pills: (G.pills || []).map(pill => ({ x: r2(pill.x), y: r2(pill.y), type: pill.type })),
+    chakrams: (G.chakrams || []).map(disc => ({ x: r2(disc.x), y: r2(disc.y), state: disc.state })),
+    slaves: (G.slaves || []).map(slave => ({ x: r2(slave.x), y: r2(slave.y), type: slave.type })),
+    alliedMech: G.alliedMech ? { mechType: G.alliedMech.mechType, x: r2(G.alliedMech.x),
+      y: r2(G.alliedMech.y), hp: Math.round(G.alliedMech.hp), maxHp: Math.round(G.alliedMech.maxHp) } : null,
     enemyMechs: (G.enemyMechs || []).map(mech => ({
       id: mech.id, mechType: mech.mechType, x: r2(mech.x), y: r2(mech.y),
       aim: r2(mech.aim), hp: Math.round(mech.hp), maxHp: mech.maxHp, skill1: mech.skill1
@@ -2185,6 +2912,11 @@ export function pack(ctx) {
       kind: p.kind || "upgrade"
     })),
 
+    travel: { state: G.travel.state, biome: G.travel.biome || null,
+      timer: Math.ceil(G.travel.timer || 0), anomalyType: G.travel.anomalyType || null },
+    anomaly: G.anomaly ? { type: G.anomaly.type, x: G.anomaly.x, y: G.anomaly.y,
+      timer: Math.ceil(G.anomaly.timer || 0), tracks: G.anomaly.tracks || 0,
+      specimen: G.anomaly.specimen ? { x: r2(G.anomaly.specimen.x), y: r2(G.anomaly.specimen.y) } : null } : null,
     fertile: G.fertile.area ? {
       x: G.fertile.area.x, y: G.fertile.area.y, kind: G.fertile.area.kind,
       state: G.fertile.area.state,

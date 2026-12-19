@@ -275,6 +275,34 @@ export const MECHS = {
       }
     }
   }
+  ,
+
+  Opressor: {
+    id: "Opressor",
+    name: "Opressor",
+    sprites: {
+      front: "sprites/actors/mechs/Witch Front.png",
+      back: "sprites/actors/mechs/Witch Back.png",
+      frontMask: "sprites/actors/mechs/Witch Front.mask.png",
+      backMask: "sprites/actors/mechs/Witch Back.mask.png"
+    },
+    hp: 1800, speed: 4.4, damage: 18, rate: 0.2,
+    size: { w: 1, h: 1 },
+    tags: ["tech", "energy", "area", "support"],
+    configs: [
+      { letter: "A", name: "Três Braços", slots: 3, weaponSize: ["S"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", bonus: {} },
+      { letter: "B", name: "Opressão", slots: 3, weaponSize: ["S", "M"], weaponKind: ["ranged", "melee"], fireMode: "cycle", bonus: { dmg: 1.2, fireRate: 0.91, pierce: 1, spread: 1.8 } },
+      { letter: "X", name: "Chakrams Exaltados", slots: 0, weaponSize: [], weaponKind: [], fireMode: "chakram", bonus: {} }
+    ],
+    specials: {
+      1: { id: "buff_pill", name: "Pill de Buff", cooldown: 5,
+        effect: "Tap: buff selecionado (calor/frio/recuperação). Hold: troca a seleção." },
+      2: { id: "buff_spin", name: "Giro de Buffs", cooldown: 20,
+        effect: "Dobra o tempo dos buffs; duplicatas viram auras." },
+      3: { id: "death_spin", name: "Giro Mortal", cooldown: 30,
+        effect: "Salta girando; mortos viram escravos que levam carcaças à barcaça." }
+    }
+  }
 };
 
 export const DEFAULT_MECH = "Teacher";

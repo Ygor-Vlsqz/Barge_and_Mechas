@@ -11,12 +11,12 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 import { createInputManager } from "./input-manager.js";
 import {
   ISO, DEV_CODE, SAVE_KEY, EDGES, COLORS, PMAX, MW, PW, FISH,
-  PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG
+  PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, PAINT_PACKS, UPG
 } from "./config.js";
 import {
   createGameState, updateWorld, pack,
   spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote
 } from "./world.js";
 
 
@@ -136,6 +136,17 @@ function getGameCtx() {
     blocked, fixPos, pushOut, move,
     mechWidth,
     fx, say, extracted, showEnd, saveInventory,
+    onNewMap: (seed, biome, travel) => {
+      MAP = generateMap(BASE, G.players.length, seed, biome);
+      G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
+        hp: 50000, maxHp: 50000, size: 2, cd: 0 }));
+      G.players.forEach((player, index) => {
+        const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
+        player.mode = travel ? "pilot" : "mecha"; player.x = spawn.x; player.y = spawn.y;
+        player.pilot.x = spawn.x; player.pilot.y = spawn.y;
+      });
+      log(`🗺️ Novo bioma: ${MAP.biomeName}`, "#7dd3fc");
+    },
     EDGES, PW, MW, PMAX
   };
 }
@@ -406,8 +417,18 @@ function bindPaintLobby() {
     preview.setColors(paint.colors);
     $("v-mat").textContent = vault.mat;
 
+    const ownedPacks = new Set(["base", ...(vault.paint?.packs || [])]);
     for (const region of PAINT_KEYS) {
       const select = panel.querySelector(`[data-paint-select="${region}"]`);
+      const current = paint.colors[region];
+      select.innerHTML = '<option value="original">Original</option>' +
+        Object.entries(PAINT_PACKS)
+          .filter(([packId]) => ownedPacks.has(packId))
+          .map(([packId, pack]) => `<optgroup label="${pack.name}">` +
+            Object.keys(pack.colors).map(color =>
+              `<option value="${color}">${color.replaceAll("_", " ")}</option>`).join("") +
+            "</optgroup>").join("");
+      select.value = current;
       const button = panel.querySelector(`[data-paint-buy="${region}"]`);
       const { cost } = PAINT_REGIONS[region];
       const unlocked = paint.unlocked[region];
@@ -440,7 +461,29 @@ function bindPaintLobby() {
     if (syncColor && S.online && !S.isHost) sendMechChoice();
   }
 
+  const packsRow = document.createElement("div");
+  packsRow.className = "row";
+  packsRow.innerHTML = Object.entries(PAINT_PACKS)
+    .filter(([, pack]) => pack.cost > 0)
+    .map(([packId, pack]) =>
+      `<button data-pack-buy="${packId}">🎨 ${pack.name} — ${pack.cost} Mat</button>`).join("");
+  panel.appendChild(packsRow);
+
   panel.addEventListener("click", event => {
+    const packId = event.target.closest("button[data-pack-buy]")?.dataset.packBuy;
+    if (packId && PAINT_PACKS[packId]) {
+      const owned = new Set(vault.paint?.packs || []);
+      if (owned.has(packId)) return;
+      if (vault.mat < PAINT_PACKS[packId].cost) {
+        refresh("Materiais insuficientes no Cofre.");
+        return;
+      }
+      vault.paint = { ...vault.paint, packs: [...owned, packId] };
+      vault.mat -= PAINT_PACKS[packId].cost;
+      saveVault();
+      refresh(`🎨 Pacote ${PAINT_PACKS[packId].name} desbloqueado: +16 cores!`);
+      return;
+    }
     const region = event.target.closest("button[data-paint-buy]")?.dataset.paintBuy;
     if (!PAINT_KEYS.includes(region)) return;
     const { cost, label } = PAINT_REGIONS[region];
@@ -739,6 +782,7 @@ function buildUI() {
     <option value="Teacher">Teacher</option>
     <option value="Stinger">Stinger</option>
     <option value="Islander">Islander</option>
+    <option value="Opressor">Opressor</option>
   </select>
   <div class="row">
     <button id="b-solo">Jogar Solo</button>
@@ -801,7 +845,16 @@ function buildUI() {
   <div id="term-weapons" class="hide"></div>
   <div class="row">
     <button id="b-repair">🔧 Reparar +80 (20 Mat)</button>
+    <button id="b-travel">🧭 Procurar novo local</button>
     <button id="b-term-close">Fechar</button>
+  </div>
+</div></div>
+<div id="travel-vote" class="ov hide"><div class="box">
+  <h2 id="travel-vote-title"></h2>
+  <p id="travel-vote-info"></p>
+  <div class="row">
+    <button id="b-travel-yes">✅ Sim</button>
+    <button id="b-travel-no">❌ Não</button>
   </div>
 </div></div>
 <div id="pause" class="ov hide"><div class="box">
@@ -872,6 +925,9 @@ function buildUI() {
   $("b-stay").onclick = () => vote("stay");
   $("b-leave").onclick = () => vote("leave");
   $("b-repair").onclick = () => act({ t: "repair" });
+  $("b-travel").onclick = () => act({ t: "travelSearch" });
+  $("b-travel-yes").onclick = () => { act({ t: "travelVote", c: "yes" }); $("travel-vote").classList.add("hide"); };
+  $("b-travel-no").onclick = () => { act({ t: "travelVote", c: "no" }); $("travel-vote").classList.add("hide"); };
   $("b-vault").onclick = () => {
     readLobbySelection();
     vaultConfigIndex = 0;
@@ -1116,6 +1172,12 @@ function hostEvent(data) {
       }
       break;
     }
+    case "travelSearch":
+      requestTravelSearch(getGameCtx());
+      break;
+    case "travelVote":
+      travelVote(getGameCtx(), data.id, data.c);
+      break;
     case "repair": {
       if (!G) break;
       const player = G.players.find(item => item.id === data.id);
@@ -1144,6 +1206,10 @@ function clientEvent(data) {
     case "start":
       S.myId = Net.myId;
       beginGame(data.seed, data.roster);
+      break;
+    case "newMap":
+      MAP = generateMap(BASE, S.roster.length, data.seed, data.biome);
+      log(`🗺️ Novo bioma: ${MAP.biomeName}`, "#7dd3fc");
       break;
     case "log":
       log(data.m, data.c);
@@ -1908,6 +1974,14 @@ function drawMech(player) {
   ctx.textAlign = "center";
   ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
   bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
+  if (player.shield > 0) {
+    bar(point.x, point.y - size * 0.78 - 8,
+      Math.min(1, player.shield / player.maxHp), "#67e8f9");
+    if (player.shield > player.maxHp) {
+      bar(point.x, point.y - size * 0.78 - 15,
+        Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc");
+    }
+  }
 }
 
 function drawPilot(player) {
@@ -2156,6 +2230,20 @@ function render() {
 
   VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
   VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
+  (VIEW.pills || []).forEach(pill => list.push([dk(pill.x, pill.y), () => {
+    const image = img(`sprites/effects/pill_${pill.type === "heat" ? "red" : pill.type === "cold" ? "blue" : "green"}.png`);
+    const point = ws(pill.x, pill.y);
+    if (image) ctx.drawImage(image, point.x - 14 * zoom, point.y - 14 * zoom, 28 * zoom, 28 * zoom);
+    else ell(pill.x, pill.y, 0.3, "#f0abfc");
+  }]));
+  (VIEW.chakrams || []).forEach(disc => list.push([dk(disc.x, disc.y), () =>
+    ell(disc.x, disc.y, 0.45, "#e879f9")]));
+  (VIEW.slaves || []).forEach(slave => list.push([dk(slave.x, slave.y), () =>
+    ell(slave.x, slave.y, 0.55, "#6b7280")]));
+  if (VIEW.alliedMech) list.push([dk(VIEW.alliedMech.x, VIEW.alliedMech.y), () =>
+    drawMech({ ...VIEW.alliedMech, color: "#22c55e", mode: "mecha", wreck: 0, grown: false, aim: 0, id: "ally" })]);
+  if (VIEW.anomaly?.specimen) list.push([dk(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y), () =>
+    ell(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y, 0.6, "#92400e")]);
   (VIEW.enemyMechs || []).forEach(mech => list.push([dk(mech.x, mech.y), () => {
     drawMech({ ...mech, color: "#ef4444", mode: "mecha", wreck: 0, grown: false, id: "enemy-" + mech.id });
     const point = ws(mech.x, mech.y);
@@ -2296,6 +2384,17 @@ function updateHUD(dt) {
       : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
         (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "");
 
+    const travelState = view.travel?.state;
+    if (travelState === "found" || travelState === "anomaly") {
+      $("travel-vote-title").textContent = travelState === "found"
+        ? "🧭 Novo local encontrado!" : `📡 Anomalia tipo ${view.travel.anomalyType}!`;
+      $("travel-vote-info").textContent = travelState === "found"
+        ? `Bioma: ${view.travel.biome}. Viajar para lá?`
+        : "Investigar a anomalia?";
+      $("travel-vote").classList.remove("hide");
+    } else {
+      $("travel-vote").classList.add("hide");
+    }
     const active = actorV(me);
     let promptText = "";
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
