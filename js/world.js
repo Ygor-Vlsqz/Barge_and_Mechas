@@ -30,6 +30,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
+    fertile: { nextWave: 4, area: null },
     nid: 1, _t: []
   };
 
@@ -109,6 +110,7 @@ export function updateWorld(ctx, dt) {
     move: (e, dx, dy) => move(e, dx, dy, e.w, false),
     targetOf: id => G._t.find(t => t.p?.id === id),
     onDeath(e) {
+      if (G.fertile.area?.state === "feeding") G.fertile.area.kills++;
       G.carcasses.push({
         id: G.nid++, x: e.x, y: e.y, by: null,
         type: e.type, elite: e.elite, food: 4, mat: Math.round(5 + e.drop * 2)
@@ -117,7 +119,7 @@ export function updateWorld(ctx, dt) {
         const roll = Math.random();
         const kind = roll < 0.10 ? "wild" : (roll < 0.55 ? "weapon" : "upgrade");
         const sizeRoll = Math.random();
-        const size = sizeRoll < 0.4 ? "S" : sizeRoll < 0.7 ? "M" : sizeRoll < 0.9 ? "L" : "X";
+        const size = sizeRoll < 0.45 ? "S" : sizeRoll < 0.8 ? "M" : "L";
         G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind, size });
       }
       for (const p of G.players) if (p.captured === e.id) p.captured = null;
@@ -133,7 +135,19 @@ export function updateWorld(ctx, dt) {
     if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: radius, k: "mecha", p: player });
     else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
   }
-  for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: barge.size / 2, k: "barge", ref: barge });
+  const cropActive = G.fertile.area && ["feeding", "grace"].includes(G.fertile.area.state);
+  if (cropActive) {
+    for (const furrow of G.fertile.area.furrows) {
+      const alive = furrow.tiles.filter(tile => tile.hp > 0);
+      if (!alive.length) continue;
+      // Comem pelas beiradas: só as pontas vivas são alvo.
+      for (const tile of [alive[0], alive[alive.length - 1]]) {
+        G._t.push({ x: tile.x, y: tile.y, r: 0.5, k: "furrow", ref: tile, furrow });
+      }
+    }
+  } else {
+    for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: barge.size / 2, k: "barge", ref: barge });
+  }
 
   updateBarges(ctx, dt);
   for (const player of G.players) updatePlayer(ctx, player, dt);
@@ -145,6 +159,7 @@ export function updateWorld(ctx, dt) {
   updateMines(ctx, dt);
   updateSplats(ctx, dt);
   updateLoot(ctx, dt);
+  updateCrop(ctx, dt);
   updateWaves(ctx, dt);
 
   G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
@@ -372,6 +387,7 @@ function updatePlayer(ctx, player, dt) {
       }
     }
   }
+  if (!inMecha && input.pickup) plowFertile(ctx, player);
   if (input.drop) dropTow(ctx, player);
 
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
@@ -1266,6 +1282,160 @@ export function craftWeapon(ctx, player, weaponId, configIndex = player.weaponCo
   return true;
 }
 
+// ============== Cultivo fértil ==============
+const WEAPON_WEIGHT = { S: 0.5, M: 1, L: 2, X: 4 };
+export function cropRequirement(G, Wep) {
+  const upgrades = Object.values(G.lvl).reduce((sum, level) => sum + level, 0);
+  const weight = G.players.reduce((sum, player) =>
+    sum + player.loadouts.flat().reduce((acc, weapon) =>
+      acc + (WEAPON_WEIGHT[Wep.WEAPONS[weapon.id]?.size] || 0), 0), 0);
+  return Math.ceil(10 + upgrades + weight / 2);
+}
+
+function spawnFertileArea(ctx) {
+  const { G, MAP, say } = ctx;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const x = 6 + Math.random() * (MAP.w - 12);
+    const y = 6 + Math.random() * (MAP.h - 12);
+    if (G.barges.some(barge => Math.hypot(barge.x - x, barge.y - y) < 14)) continue;
+    if (ctx.blocked(x, y, 2, false, 0)) continue;
+    const kind = Math.random() < 0.3 ? "dome" : "dome_small";
+    G.fertile.area = {
+      x, y, kind, state: "dome", furrows: [], plowedBy: [],
+      required: 0, timer: 0, grace: 0, spawned: 0, kills: 0, readyAnnounced: 0,
+      maxFurrows: kind === "dome" ? 3 + (Math.random() * 3 | 0) : 0
+    };
+    say("🌱 Uma área de crescimento fértil brotou no mapa!", "#6ee7b7");
+    return;
+  }
+}
+
+function plowFertile(ctx, player) {
+  const { G, Wep, say } = ctx;
+  const area = G.fertile.area;
+  if (!area || area.state === "mature") return;
+  if (Math.hypot(player.pilot.x - area.x, player.pilot.y - area.y) > 3) return;
+  if (area.plowedBy.includes(player.id)) return;
+
+  let count;
+  if (area.kind === "dome_small") count = 1 + (Math.random() * 2 | 0);
+  else count = Math.max(0, area.maxFurrows - area.furrows.length);
+  if (!count) return;
+  area.plowedBy.push(player.id);
+
+  if (!area.required) area.required = cropRequirement(G, Wep);
+  for (let i = 0; i < count; i++) {
+    const row = area.furrows.length;
+    const tiles = [-1, 0, 1].map(offset => ({
+      x: area.x + offset, y: area.y + row * 1.2, hp: 20000, maxHp: 20000
+    }));
+    area.furrows.push({ tiles, fed: 0, matGenerated: 0, partsWould: 0, destroyed: false, tier: null });
+    area.timer += area.required * 3;
+  }
+  if (area.state === "dome") {
+    area.state = "feeding";
+    say("🚜 Cultivo iniciado! Os mobs esqueceram a barcaça...", "#6ee7b7");
+  } else {
+    say("🚜 Mais furrows arados!", "#6ee7b7");
+  }
+}
+
+function feedCrop(ctx, carcass) {
+  const { G, say } = ctx;
+  const area = G.fertile.area;
+  const alive = area.furrows.filter(furrow => !furrow.destroyed);
+  const target = alive.find(furrow => furrow.fed < area.required)
+    || alive.find(furrow => furrow.fed < area.required * 2);
+  if (!target) return false;
+  target.fed++;
+  target.matGenerated += carcass.mat || 10;
+  if (carcass.elite || Math.random() < 0.4) target.partsWould++;
+  const ready = alive.filter(furrow => furrow.fed >= area.required).length;
+  if (ready > area.readyAnnounced) {
+    area.readyAnnounced = ready;
+    say(ready === 1 ? "🌱 Um cultivo pronto!" : ready === 2 ? "🌱 Outro cultivo pronto!" : "🌱 Mais um cultivo pronto!", "#6ee7b7");
+  }
+  return true;
+}
+
+function checkCropDestroyed(ctx) {
+  const { G, say } = ctx;
+  const area = G.fertile.area;
+  if (!area || !area.furrows.length) return;
+  if (!area.furrows.every(furrow => furrow.destroyed)) return;
+  say("💀 Todos os cultivos caíram! Os mobs fogem e a onda recomeça.", "#f87171");
+  for (const enemy of G.enemies) { enemy.state = "gone"; enemy.provoked = null; }
+  G.fertile.area = null;
+  G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
+  G.phase = "combat";
+  G.spawnT = 3;
+  G.toSpawn = Math.round((4 + G.wave * 2) * (0.6 + 0.4 * G.players.length));
+}
+
+function finishCrop(ctx) {
+  const { G, say } = ctx;
+  const area = G.fertile.area;
+  area.state = "mature";
+  let notWell = 0, overfed = 0;
+  for (const furrow of area.furrows) {
+    if (furrow.destroyed) continue;
+    furrow.tier = furrow.fed >= area.required * 2 ? "over"
+      : furrow.fed >= area.required ? "enough"
+      : furrow.fed >= area.required / 2 ? "little" : "insufficient";
+    if (furrow.tier === "little" || furrow.tier === "insufficient") notWell++;
+    if (furrow.tier === "over") overfed++;
+  }
+  if (overfed) say(`🌾 Sobralimentação! ${overfed} cultivo(s) transbordando de vida...`, "#fbbf24");
+  if (notWell) say(`🥀 ${notWell} cultivo(s) não foram bem alimentados.`, "#fca5a5");
+  if (!overfed && !notWell) say("🌾 Cultivo maduro, na medida certa.", "#6ee7b7");
+  G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
+}
+
+function updateCrop(ctx, dt) {
+  const { G } = ctx;
+  const area = G.fertile.area;
+  if (!area || !["feeding", "grace"].includes(area.state)) return;
+
+  // Carcaças rebocadas até um furrow alimentam em segredo (sem Mat/partes).
+  for (const player of G.players) {
+    const actor = player.mode === "mecha" ? player : player.pilot;
+    const near = area.furrows.some(furrow => !furrow.destroyed &&
+      furrow.tiles.some(tile => tile.hp > 0 &&
+        Math.hypot(tile.x - actor.x, tile.y - actor.y) < 2.2));
+    if (!near) continue;
+    for (const id of [...towIds(player)]) {
+      const carcass = G.carcasses.find(item => item.id === id);
+      if (carcass && feedCrop(ctx, carcass)) {
+        G.carcasses = G.carcasses.filter(item => item.id !== id);
+        player.tow = towIds(player).filter(item => item !== id);
+      }
+    }
+  }
+
+  if (area.state === "feeding") {
+    area.timer -= dt;
+    // Spawn garantido: o bastante pra alimentar todos; matando rápido, vem mais.
+    const alive = area.furrows.filter(furrow => !furrow.destroyed).length;
+    const needTotal = area.required * alive;
+    const overTotal = needTotal * 2 + 5;
+    const elapsedTarget = Math.min(overTotal,
+      needTotal + Math.max(0, area.kills - needTotal * 0.5));
+    area.spawnT = (area.spawnT || 0) - dt;
+    if (area.spawned < elapsedTarget && area.spawnT <= 0 && G.enemies.length < 40) {
+      spawnEnemy(ctx, null, { x: area.x + (Math.random() - 0.5) * 24, y: area.y + (Math.random() - 0.5) * 24 });
+      area.spawned++;
+      area.spawnT = 0.8;
+    }
+    if (area.timer <= 0) {
+      area.state = "grace";
+      area.grace = 30;
+      ctx.say("🌱 Os mobs pararam de vir. Recolham as carcaças!", "#7dd3fc");
+    }
+  } else if ((area.grace -= dt) <= 0) {
+    finishCrop(ctx);
+  }
+}
+
 // ============== Ondas e votação ==============
 
 export function spawnEnemy(ctx, type = null, at = null) {
@@ -1289,6 +1459,7 @@ function startWave(ctx, number) {
   G.spawnT = 1;
   G.toSpawn = Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length));
   say(`⚠️ Onda ${number} iniciada!`, "#fbbf24");
+  if (number >= G.fertile.nextWave && !G.fertile.area) spawnFertileArea(ctx);
 }
 
 function updateWaves(ctx, dt) {
@@ -1392,6 +1563,15 @@ function hurt(ctx, target, amount) {
   if (target.k === "barge") {
     target.ref.hp -= amount;
     if (target.ref.hp <= 0) gameOver(ctx);
+    return;
+  }
+  if (target.k === "furrow") {
+    target.ref.hp -= amount;
+    if (target.furrow.tiles.every(tile => tile.hp <= 0) && !target.furrow.destroyed) {
+      target.furrow.destroyed = true;
+      say("🥀 Um cultivo foi devorado...", "#f87171");
+      checkCropDestroyed(ctx);
+    }
     return;
   }
   const player = target.p;
@@ -1539,6 +1719,15 @@ export function pack(ctx) {
       kind: p.kind || "upgrade"
     })),
 
+    fertile: G.fertile.area ? {
+      x: G.fertile.area.x, y: G.fertile.area.y, kind: G.fertile.area.kind,
+      state: G.fertile.area.state,
+      timer: Math.ceil(G.fertile.area.state === "grace" ? G.fertile.area.grace : G.fertile.area.timer),
+      furrows: G.fertile.area.furrows.map(furrow => ({
+        destroyed: furrow.destroyed, tier: furrow.tier,
+        tiles: furrow.tiles.map(tile => ({ x: tile.x, y: tile.y, hp: Math.max(0, Math.round(tile.hp)), maxHp: tile.maxHp }))
+      }))
+    } : null,
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),

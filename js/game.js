@@ -532,7 +532,8 @@ function renderVault() {
   const mech = MECHS[mechType];
   const loadouts = mechLoadouts(mechType);
   $("vault-info").textContent =
-    `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}`;
+    `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}` +
+    (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "");
 
   const configsBox = $("vault-configs");
   configsBox.replaceChildren();
@@ -1929,6 +1930,39 @@ function render() {
       && Math.abs((tile.x - tile.y) - actorDiff) < 2;
     list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.4 : 1)]);
   }
+  if (VIEW.fertile) {
+    const area = VIEW.fertile;
+    if (area.state === "dome") {
+      list.push([dk(area.x, area.y), () => {
+        const point = ws(area.x, area.y);
+        const image = img(`sprites/tiles/${area.kind}_S.png`);
+        const size = ISO.W * zoom * 2;
+        if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.75, size, size);
+        else ell(area.x, area.y, 1, "#6ee7b7");
+      }]);
+    }
+    area.furrows.forEach(furrow => {
+      const alive = furrow.tiles.filter(tile => tile.hp > 0);
+      furrow.tiles.forEach((tile, index) => {
+        if (tile.hp <= 0) return;
+        const isEnd = tile === alive[0] || tile === alive[alive.length - 1];
+        const base = area.state === "mature" ? "furrow_crop" : isEnd ? "furrow_end" : "furrow";
+        list.push([dk(tile.x, tile.y) - 0.4, () => {
+          const point = ws(tile.x, tile.y);
+          const image = img(`sprites/tiles/${base}_E.png`);
+          const size = ISO.W * zoom * 1.4;
+          if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.7, size, size);
+          else ell(tile.x, tile.y, 0.5, "#65a30d");
+          if (tile.hp < tile.maxHp) {
+            ctx.fillStyle = "#000a";
+            ctx.fillRect(point.x - 20, point.y - size * 0.75, 40, 5);
+            ctx.fillStyle = "#6ee7b7";
+            ctx.fillRect(point.x - 20, point.y - size * 0.75, 40 * tile.hp / tile.maxHp, 5);
+          }
+        }]);
+      });
+    });
+  }
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
@@ -2094,6 +2128,11 @@ function updateHUD(dt) {
       promptText = `${K().drop} Soltar carcaça(s)`;
     } else if (me.mode === "mecha" && view.carcasses.some(item => Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = `${K().pickup} Rebocar carcaça`;
+    } else if (view.fertile?.state === "dome" && me.mode === "pilot"
+      && Math.hypot(view.fertile.x - active.x, view.fertile.y - active.y) < 3) {
+      promptText = `${K().interact} Arar a área fértil`;
+    } else if (view.fertile && ["feeding", "grace"].includes(view.fertile.state)) {
+      promptText = `🌱 Cultivo: ${view.fertile.timer}s — tragam carcaças!`;
     } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
       promptText = me.mode === "pilot"
