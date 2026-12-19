@@ -11,10 +11,12 @@ function sanitizeInventory(raw, Wep) {
   }
   const unlocked = Array.isArray(raw?.unlockedWeapons)
     ? raw.unlockedWeapons.filter(id => Wep.WEAPONS[id]) : [];
+  // A expedição começa sem recursos: o cofre fica seguro no lobby.
+  // Só os modelos já liberados vêm junto (para poder fabricar em campo).
   return {
-    mat: num(raw?.mat), diag: num(raw?.diag), wildDiag: num(raw?.wildDiag),
-    diagFragments: { S: num(fragments.S), M: num(fragments.M), L: num(fragments.L), X: num(fragments.X) },
-    mobParts,
+    mat: 0, diag: 0, wildDiag: 0,
+    diagFragments: { S: 0, M: 0, L: 0, X: 0 },
+    mobParts: {},
     unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])]
   };
 }
@@ -69,10 +71,16 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
 
       weaponConfigIndex: 0,
       inventory: sanitizeInventory(entry.vault, Wep),
-      vaultStart: sanitizeInventory(entry.vault, Wep),
-      // Um loadout por configuração; A começa com 1 pistola.
-      loadouts: (baseStats.configs || [{}]).map((_, i) =>
-        i === 0 ? [Wep.createWeaponInstance("blaster-a")] : []),
+      craftedWeapons: [],
+      // Um loadout por configuração, montado no lobby; A tem a pistola reserva.
+      loadouts: (baseStats.configs || [{}]).map((config, i) => {
+        const ids = (Array.isArray(entry.loadouts?.[i]) ? entry.loadouts[i] : [])
+          .filter(id => Wep.WEAPONS[id]);
+        const weapons = (Wep.canFitWeapons(ids, config) ? ids : [])
+          .map(id => Wep.createWeaponInstance(id));
+        if (i === 0 && !weapons.length) weapons.push(Wep.createWeaponInstance("blaster-a"));
+        return weapons;
+      }),
       furyHive: 0,
       grown: false,
       grownTimer: 0
@@ -1253,6 +1261,7 @@ export function craftWeapon(ctx, player, weaponId, configIndex = player.weaponCo
   player.inventory.mat -= recipe.mat;
   for (const [key, take] of plan) player.inventory.mobParts[key] -= take;
   loadout.push(Wep.createWeaponInstance(weaponId));
+  player.craftedWeapons.push(weaponId);
   say(`🛠️ ${def.name} fabricada na configuração ${config.letter}! (-${recipe.mat} Mat)`, "#38bdf8");
   return true;
 }
@@ -1309,6 +1318,13 @@ function updateWaves(ctx, dt) {
   }
 }
 
+export function unequipWeapon(ctx, player, configIndex, slotIndex) {
+  const loadout = player.loadouts[configIndex];
+  if (!loadout || !loadout[slotIndex]) return false;
+  loadout.splice(slotIndex, 1);
+  return true;
+}
+
 export function handleVote(ctx, id, choice) {
   const { G, Net, say } = ctx;
   if (!G || G.phase !== "vote") return;
@@ -1318,7 +1334,7 @@ export function handleVote(ctx, id, choice) {
     if (!player) return;
     dropTow(ctx, player);
     G.players = G.players.filter(item => item !== player);
-    Net.sendTo(id, { t: "extracted", inventory: player.inventory });
+    Net.sendTo(id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons });
     say(`🚀 ${player.name} extraiu`, "#fbbf24");
   } else G.votes[id] = "stay";
   if (G.players.every(player => G.votes[player.id])) endVote(ctx);
@@ -1341,12 +1357,12 @@ export function hostEnd(ctx) {
   setTimeout(() => {
     G.players.forEach(player => {
       if (player.id !== S.myId) {
-        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory });
+        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons });
       }
     });
     G.over = true;
     const host = G.players.find(player => player.id === S.myId);
-    extracted({ inventory: host?.inventory });
+    extracted({ inventory: host?.inventory, craftedWeapons: host?.craftedWeapons });
   }, S.online ? 5000 : 0);
 }
 
@@ -1355,14 +1371,15 @@ export function gameOver(ctx) {
   if (G.over) return;
   G.over = true;
   const message = { t: "end", title: "💀 Barcaça destruída", desc: `Loot da expedição perdido. Ondas: ${G.wave}` };
-  // Derrota: cada um mantém só o cofre que trouxe.
+  // Derrota: diagramas e armas fabricadas vêm junto; Mat e partes se perdem.
   G.players.forEach(player => {
     if (player.id !== ctx.S.myId) {
-      Net.sendTo(player.id, { ...message, inventory: player.vaultStart });
+      Net.sendTo(player.id, { ...message, inventory: player.inventory,
+        craftedWeapons: player.craftedWeapons, defeat: true });
     }
   });
   const host = G.players.find(player => player.id === ctx.S.myId);
-  if (host) ctx.saveInventory?.(host.vaultStart);
+  if (host) ctx.saveInventory?.(host.inventory, host.craftedWeapons, true);
   showEnd(message.title, message.desc);
 }
 

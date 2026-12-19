@@ -16,7 +16,7 @@ import {
 import {
   createGameState, updateWorld, pack,
   spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon
 } from "./world.js";
 
 
@@ -56,21 +56,39 @@ vault.wildDiag = Number(vault.wildDiag) || 0;
 vault.diagFragments = { S: 0, M: 0, L: 0, X: 0, ...(vault.diagFragments || {}) };
 vault.mobParts = vault.mobParts || {};
 vault.unlockedWeapons = Array.isArray(vault.unlockedWeapons) ? vault.unlockedWeapons : [];
+vault.arsenal = vault.arsenal && typeof vault.arsenal === "object" ? vault.arsenal : {};
+if (!vault.arsenal["blaster-a"]) vault.arsenal["blaster-a"] = 1;
+vault.loadouts = vault.loadouts && typeof vault.loadouts === "object" ? vault.loadouts : {};
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
   diagFragments: vault.diagFragments, mobParts: vault.mobParts,
   unlockedWeapons: vault.unlockedWeapons
 }));
-function saveInventory(inventory) {
+// Soma os ganhos da expedição ao cofre. Na derrota, Mat e partes se perdem;
+// diagramas (fragmentos/modelos) e armas fabricadas vêm junto.
+function saveInventory(inventory, craftedWeapons = [], defeat = false) {
   if (!inventory) return;
-  vault.mat = Number(inventory.mat) || 0;
-  vault.diag = Number(inventory.diag) || 0;
-  vault.wildDiag = Number(inventory.wildDiag) || 0;
-  vault.diagFragments = { S: 0, M: 0, L: 0, X: 0, ...(inventory.diagFragments || {}) };
-  vault.mobParts = inventory.mobParts || {};
-  vault.unlockedWeapons = Array.isArray(inventory.unlockedWeapons)
-    ? inventory.unlockedWeapons : vault.unlockedWeapons;
+  if (!defeat) {
+    vault.mat += Number(inventory.mat) || 0;
+    vault.diag += Number(inventory.diag) || 0;
+    for (const [key, value] of Object.entries(inventory.mobParts || {})) {
+      vault.mobParts[key] = (vault.mobParts[key] || 0) + (Number(value) || 0);
+    }
+  }
+  vault.wildDiag += Number(inventory.wildDiag) || 0;
+  for (const size of ["S", "M", "L", "X"]) {
+    vault.diagFragments[size] =
+      (vault.diagFragments[size] || 0) + (Number(inventory.diagFragments?.[size]) || 0);
+  }
+  for (const id of inventory.unlockedWeapons || []) {
+    if (Wep.WEAPONS[id] && !vault.unlockedWeapons.includes(id)) {
+      vault.unlockedWeapons.push(id);
+    }
+  }
+  for (const id of craftedWeapons || []) {
+    if (Wep.WEAPONS[id]) vault.arsenal[id] = (vault.arsenal[id] || 0) + 1;
+  }
   saveVault();
 }
 
@@ -447,6 +465,146 @@ function s2w(sx, sy) {
   return { x: (a + b) / 2, y: (b - a) / 2 };
 }
 
+// ===================== COFRE / ARSENAL =====================
+const SIZE_LABEL = { S: "P", M: "M", L: "G", X: "X" };
+const PART_LABEL = Object.fromEntries(Wep.MOB_PARTS.map(part => [part.id, part.name]));
+const COLOR_LABEL = { pink: "rosa", red: "vermelho", blue: "azul", green: "verde", orange: "laranja" };
+let vaultConfigIndex = 0;
+let termConfigIndex = 0;
+
+function mechLoadouts(mechType) {
+  const configs = MECHS[mechType].configs;
+  if (!Array.isArray(vault.loadouts[mechType])) vault.loadouts[mechType] = [];
+  configs.forEach((_, index) => {
+    if (!Array.isArray(vault.loadouts[mechType][index])) vault.loadouts[mechType][index] = [];
+  });
+  return vault.loadouts[mechType];
+}
+const equippedCount = (mechType, weaponId) =>
+  mechLoadouts(mechType).flat().filter(id => id === weaponId).length;
+const freeCopies = (mechType, weaponId) =>
+  (vault.arsenal[weaponId] || 0) - equippedCount(mechType, weaponId);
+
+function recipeText(def) {
+  const recipe = Wep.weaponRecipe(def);
+  const parts = recipe.parts.map(need =>
+    `${need.qty}× ${PART_LABEL[need.part] || need.part}${need.color ? " " + COLOR_LABEL[need.color] : ""}`);
+  return `${recipe.mat} Mat${parts.length ? " + " + parts.join(" + ") : ""}`;
+}
+function partsHave(mobParts, need) {
+  const colors = need.color ? [need.color] : Wep.MOB_COLORS;
+  return colors.reduce((sum, color) => sum + (mobParts[`${need.part}:${color}`] || 0), 0);
+}
+function canAfford(mat, mobParts, def) {
+  const recipe = Wep.weaponRecipe(def);
+  return mat >= recipe.mat && recipe.parts.every(need => partsHave(mobParts, need) >= need.qty);
+}
+function payRecipe(matHolder, mobParts, def) {
+  const recipe = Wep.weaponRecipe(def);
+  matHolder.mat -= recipe.mat;
+  for (const need of recipe.parts) {
+    let remaining = need.qty;
+    for (const color of need.color ? [need.color] : Wep.MOB_COLORS) {
+      if (!remaining) break;
+      const key = `${need.part}:${color}`;
+      const take = Math.min(mobParts[key] || 0, remaining);
+      mobParts[key] = (mobParts[key] || 0) - take;
+      remaining -= take;
+    }
+  }
+}
+function fragmentsText(fragments, wildDiag = 0) {
+  return ["S", "M", "L", "X"].map(size =>
+    `${SIZE_LABEL[size]} ${Math.min((fragments?.[size] || 0) + wildDiag, Wep.DIAGRAM_FRAGMENTS[size])}/${Wep.DIAGRAM_FRAGMENTS[size]}`
+  ).join(" • ");
+}
+function partsText(mobParts) {
+  const entries = Object.entries(mobParts || {}).filter(([, qty]) => qty > 0);
+  if (!entries.length) return "nenhuma parte";
+  return entries.map(([key, qty]) => {
+    const [part, color] = key.split(":");
+    return `${qty}× ${PART_LABEL[part] || part} ${COLOR_LABEL[color] || color}`;
+  }).join(", ");
+}
+
+function renderVault() {
+  const mechType = S.selectedMech;
+  const mech = MECHS[mechType];
+  const loadouts = mechLoadouts(mechType);
+  $("vault-info").textContent =
+    `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}`;
+
+  const configsBox = $("vault-configs");
+  configsBox.replaceChildren();
+  mech.configs.forEach((config, index) => {
+    const card = document.createElement("div");
+    card.className = "card" + (index === vaultConfigIndex ? " sel" : "");
+    const title = document.createElement("b");
+    title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`;
+    card.append(title);
+    loadouts[index].forEach((weaponId, slot) => {
+      const row = document.createElement("div");
+      row.textContent = `• ${Wep.WEAPONS[weaponId]?.name || weaponId} `;
+      const remove = document.createElement("button");
+      remove.textContent = "Remover";
+      remove.onclick = () => {
+        loadouts[index].splice(slot, 1);
+        saveVault(); renderVault();
+      };
+      row.append(remove);
+      card.append(row);
+    });
+    const select = document.createElement("button");
+    select.textContent = index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
+    select.disabled = index === vaultConfigIndex;
+    select.onclick = () => { vaultConfigIndex = index; renderVault(); };
+    card.append(select);
+    configsBox.append(card);
+  });
+
+  const sizeFilter = $("vault-filter-size").value;
+  const kindFilter = $("vault-filter-kind").value;
+  const search = $("vault-filter-search").value.trim().toLowerCase();
+  const list = $("vault-list");
+  list.replaceChildren();
+  const config = mech.configs[vaultConfigIndex];
+  Object.values(Wep.WEAPONS)
+    .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
+    .filter(def => !sizeFilter || def.size === sizeFilter)
+    .filter(def => !kindFilter || def.kind === kindFilter)
+    .filter(def => !search || def.name.toLowerCase().includes(search))
+    .forEach(def => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const owned = vault.arsenal[def.id] || 0;
+      const free = freeCopies(mechType, def.id);
+      const title = document.createElement("b");
+      title.textContent = `${def.name} (${SIZE_LABEL[def.size]} • ${def.kind === "melee" ? "corpo a corpo" : "distância"})`;
+      const info = document.createElement("div");
+      info.textContent = `Cópias: ${owned} (${free} livres) • Receita: ${recipeText(def)}`;
+      const craft = document.createElement("button");
+      craft.textContent = "Fabricar";
+      craft.disabled = !canAfford(vault.mat, vault.mobParts, def);
+      craft.onclick = () => {
+        if (!canAfford(vault.mat, vault.mobParts, def)) return;
+        payRecipe(vault, vault.mobParts, def);
+        vault.arsenal[def.id] = (vault.arsenal[def.id] || 0) + 1;
+        saveVault(); renderVault();
+      };
+      const equip = document.createElement("button");
+      equip.textContent = `Equipar na ${config.letter}`;
+      equip.disabled = free <= 0 ||
+        !Wep.canFitWeapons([...loadouts[vaultConfigIndex], def.id], config);
+      equip.onclick = () => {
+        loadouts[vaultConfigIndex].push(def.id);
+        saveVault(); renderVault();
+      };
+      card.append(title, info, craft, equip);
+      list.append(card);
+    });
+  if (!list.children.length) list.textContent = "Nenhuma arma com esses filtros.";
+}
+
 // ===================== INTERFACE =====================
 function buildUI() {
 
@@ -454,6 +612,7 @@ function buildUI() {
 <div id="lobby" class="ov"><div class="box">
   <h1>MECHA <b>BARGE</b></h1>
   <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
+  <button id="b-vault">🎒 Cofre / Arsenal</button>
   <input id="in-name" placeholder="Seu nome" maxlength="12">
   ${$("tpl-mech-paint")?.innerHTML ?? ""}
   <label for="sel-dev">Plataforma</label>
@@ -504,10 +663,37 @@ function buildUI() {
     <button id="b-leave">🚀 Extrair (N / B2)</button>
   </div>
 </div></div>
+<div id="vault" class="ov hide"><div class="box wide">
+  <h2>Cofre / Arsenal</h2>
+  <p id="vault-info"></p>
+  <div class="row">
+    <select id="vault-filter-size">
+      <option value="">Todos os tamanhos</option>
+      <option value="S">Pequenas (P)</option>
+      <option value="M">Médias (M)</option>
+      <option value="L">Grandes (G)</option>
+      <option value="X">Exaltadas (X)</option>
+    </select>
+    <select id="vault-filter-kind">
+      <option value="">Todos os tipos</option>
+      <option value="ranged">Distância</option>
+      <option value="melee">Corpo a corpo</option>
+    </select>
+    <input id="vault-filter-search" placeholder="Buscar arma">
+  </div>
+  <div id="vault-configs" class="grid"></div>
+  <div id="vault-list" class="grid"></div>
+  <button id="b-vault-close">Fechar</button>
+</div></div>
 <div id="term" class="ov hide"><div class="box wide">
   <h2>Terminal da Barcaça</h2>
   <p id="term-info"></p>
+  <div class="row">
+    <button id="b-tab-upgrades">Upgrades</button>
+    <button id="b-tab-weapons">Armas</button>
+  </div>
   <div id="term-list" class="grid"></div>
+  <div id="term-weapons" class="hide"></div>
   <div class="row">
     <button id="b-repair">🔧 Reparar +80 (20 Mat)</button>
     <button id="b-term-close">Fechar</button>
@@ -540,7 +726,7 @@ function buildUI() {
     readLobbySelection();
     S.online = false;
     S.isHost = true;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot() }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech) }];
     startAsHost();
   };
   $("b-host").onclick = () => {
@@ -581,6 +767,31 @@ function buildUI() {
   $("b-stay").onclick = () => vote("stay");
   $("b-leave").onclick = () => vote("leave");
   $("b-repair").onclick = () => act({ t: "repair" });
+  $("b-vault").onclick = () => {
+    readLobbySelection();
+    vaultConfigIndex = 0;
+    renderVault();
+    $("vault").classList.remove("hide");
+  };
+  $("b-vault-close").onclick = () => {
+    $("vault").classList.add("hide");
+    $("v-mat").textContent = vault.mat;
+    if (S.online && !S.isHost) sendMechChoice();
+  };
+  for (const id of ["vault-filter-size", "vault-filter-kind"]) {
+    $(id).onchange = renderVault;
+  }
+  $("vault-filter-search").oninput = renderVault;
+  $("b-tab-upgrades").onclick = () => {
+    $("term-list").classList.remove("hide");
+    $("term-weapons").classList.add("hide");
+  };
+  $("b-tab-weapons").onclick = () => {
+    $("term-list").classList.add("hide");
+    $("term-weapons").classList.remove("hide");
+    termWeaponsSignature = "";
+    renderTerminalWeapons();
+  };
   $("b-term-close").onclick = () => $("term").classList.add("hide");
   $("term-list").onclick = e => {
     const upgrade = e.target.dataset?.buy;
@@ -609,7 +820,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot() });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech) });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -662,7 +873,7 @@ function showEnd(title, description) {
 }
 
 function extracted(data) {
-  saveInventory(data?.inventory);
+  saveInventory(data?.inventory, data?.craftedWeapons, false);
   showEnd("🚀 Extração concluída!",
     `Cofre salvo: ${vault.mat} Mat • Ondas: ${VIEW?.wave || 0}`);
 }
@@ -758,6 +969,7 @@ function hostEvent(data) {
         if (!G) {
           player.paint = normalizePaintColors(data.paint);
           if (data.vault) player.vault = data.vault;
+          if (Array.isArray(data.loadouts)) player.loadouts = data.loadouts;
         }
       }
       const gamePlayer = G?.players.find(item => item.id === data.id);
@@ -782,6 +994,20 @@ function hostEvent(data) {
     case "buy": {
       const buyer = G?.players.find(item => item.id === data.id);
       if (buyer && canUseBarge(buyer)) buy(getGameCtx(), data.u, buyer);
+      break;
+    }
+    case "craft": {
+      const player = G?.players.find(item => item.id === data.id);
+      if (player && canUseBarge(player)) {
+        craftWeapon(getGameCtx(), player, data.weaponId, data.configIndex | 0);
+      }
+      break;
+    }
+    case "unequip": {
+      const player = G?.players.find(item => item.id === data.id);
+      if (player && canUseBarge(player)) {
+        unequipWeapon(getGameCtx(), player, data.configIndex | 0, data.slotIndex | 0);
+      }
       break;
     }
     case "repair": {
@@ -824,7 +1050,7 @@ function clientEvent(data) {
       Net.peer?.destroy();
       break;
     case "end":
-      saveInventory(data.inventory);
+      saveInventory(data.inventory, data.craftedWeapons, data.defeat);
       showEnd(data.title, data.desc);
       break;
     case "devPermission": {
@@ -864,6 +1090,7 @@ function startAsHost() {
     host.mechType = S.selectedMech;
     host.paint = readVaultPaint().colors;
     host.vault = vaultSnapshot();
+    host.loadouts = mechLoadouts(S.selectedMech);
   }
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
@@ -2004,10 +2231,71 @@ function setupTerminalShop() {
   return true;
 }
 
+let termWeaponsSignature = "";
+function renderTerminalWeapons() {
+  const me = myP();
+  const box = $("term-weapons");
+  if (!me || box.classList.contains("hide")) return;
+  const signature = JSON.stringify([me.mechType, me.loadouts, me.inventory, termConfigIndex]);
+  if (signature === termWeaponsSignature) return;
+  termWeaponsSignature = signature;
+
+  const mech = MECHS[me.mechType] || MECHS.Watcher;
+  const inventory = me.inventory;
+  box.replaceChildren();
+  const info = document.createElement("p");
+  info.textContent =
+    `Expedição: ${inventory.mat} Mat • Fragmentos: ${fragmentsText(inventory.diagFragments, inventory.wildDiag)} • Partes: ${partsText(inventory.mobParts)}`;
+  box.append(info);
+
+  mech.configs.forEach((config, index) => {
+    const card = document.createElement("div");
+    card.className = "card" + (index === termConfigIndex ? " sel" : "");
+    const title = document.createElement("b");
+    title.textContent = `${config.letter} — ${config.name} (${me.loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`;
+    card.append(title);
+    me.loadouts[index].forEach((weaponId, slot) => {
+      const row = document.createElement("div");
+      row.textContent = `• ${Wep.WEAPONS[weaponId]?.name || weaponId} `;
+      const remove = document.createElement("button");
+      remove.textContent = "Remover";
+      remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
+      row.append(remove);
+      card.append(row);
+    });
+    const select = document.createElement("button");
+    select.textContent = index === termConfigIndex ? "Config selecionada" : "Selecionar config";
+    select.disabled = index === termConfigIndex;
+    select.onclick = () => { termConfigIndex = index; termWeaponsSignature = ""; renderTerminalWeapons(); };
+    card.append(select);
+    box.append(card);
+  });
+
+  const config = mech.configs[termConfigIndex];
+  Object.values(Wep.WEAPONS)
+    .filter(def => inventory.unlockedWeapons.includes(def.id))
+    .forEach(def => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const title = document.createElement("b");
+      title.textContent = `${def.name} (${SIZE_LABEL[def.size]})`;
+      const infoLine = document.createElement("div");
+      infoLine.textContent = `Receita: ${recipeText(def)}`;
+      const craft = document.createElement("button");
+      craft.textContent = `Fabricar na ${config.letter}`;
+      craft.disabled = !canAfford(inventory.mat, inventory.mobParts, def) ||
+        !Wep.canFitWeapons([...me.loadouts[termConfigIndex], def.id], config);
+      craft.onclick = () => act({ t: "craft", weaponId: def.id, configIndex: termConfigIndex });
+      card.append(title, infoLine, craft);
+      box.append(card);
+    });
+}
+
 function renderTerminal() {
   const view = VIEW;
   if (!view || !setupTerminalShop()) return;
 
+  renderTerminalWeapons();
   const mat = myP()?.inventory?.mat || 0;
   const info = $("term-info");
   const summary = `Seu cofre: ${mat} Mat`;
