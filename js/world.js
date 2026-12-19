@@ -44,6 +44,10 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     const spawn = MAP.bases[baseIndex].spawns[index % 4] || MAP.bases[baseIndex].spawns[0];
     const mechType = Object.hasOwn(MECHS, entry.mechType) ? entry.mechType : "Watcher";
     const baseStats = MECHS[mechType];
+    const upgrades = entry.upgrades || {};
+    const mechBonus = upgrades.mechBonus?.[mechType] || {};
+    const maxHp = Math.round(baseStats.hp * (1 + (mechBonus.hp || 0)));
+    const pilotMaxHp = Math.round(PMAX * (upgrades.fruitEffect === "perfeito" || upgrades.fruitEffect === "raro" ? 1.5 : 1));
 
     return {
       id: entry.id,
@@ -58,11 +62,12 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       vz: 0,
       ang: -Math.PI / 2,
       aim: 0,
-      hp: baseStats.hp,
-      maxHp: baseStats.hp,
+      hp: maxHp,
+      maxHp,
+      upgrades,
       wreck: 0,
       respawn: 0,
-      pilot: { x: spawn.x, y: spawn.y, hp: PMAX, ang: 0 },
+      pilot: { x: spawn.x, y: spawn.y, hp: pilotMaxHp, maxHp: pilotMaxHp, ang: 0 },
       cd: 0,
       specialCd: 0,
       special2Cd: 0,
@@ -236,7 +241,8 @@ function updatePlayer(ctx, player, dt) {
   }
   if (player.respawn > 0) {
     if ((player.respawn -= dt) <= 0) respawnPilot(ctx, player);
-    for (const key of ctx.EDGES) input[key] = 0;
+    player.prevFire = !!input.fire;
+  for (const key of ctx.EDGES) input[key] = 0;
     return;
   }
 
@@ -282,7 +288,9 @@ function updatePlayer(ctx, player, dt) {
   player.special2Cd = Math.max(0, player.special2Cd - dt);
 
   if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) {
-    player.vz = 6 + L(ctx, "jump") * 0.8;
+    player.vz = (mechType === "Skipper" && player.weaponConfigIndex === 2 ? 11 : 6)
+      + L(ctx, "jump") * 0.8;
+    if (mechType === "Skipper") player.skipperJumped = true;
   }
   if (inMecha && mechType === "Teacher" && input.jump && player.z <= 0) {
     player.vz = Math.max(player.vz, 5);
@@ -303,6 +311,10 @@ function updatePlayer(ctx, player, dt) {
       } else {
         player.z = 0;
         player.vz = 0;
+        if (player.skipperJumped) {
+          player.skipperJumped = false;
+          if (player.weaponConfigIndex === 1) player.skipperBuffShots = 10;
+        }
         if (player.skipperLanding) {
           damageEnemiesInRadius(ctx, player.x, player.y, 2.8, st.dmg * 2.5, player.id);
           player.skipperLanding = false;
@@ -315,14 +327,26 @@ function updatePlayer(ctx, player, dt) {
   const isFlying = inMecha && (mechType === "Roamer" || mechType === "Stinger" || player.z > 0.15);
   const moving = Math.hypot(input.mx || 0, input.my || 0) > 0.05;
   player.pilot.moving = !inMecha && moving;
-  let speed = (inMecha ? st.spd : 3.2) * (towIds(player).length ? 0.75 : 1);
+  const mechBonus = player.upgrades?.mechBonus?.[mechType] || {};
+  let speed = (inMecha ? st.spd * (1 + (mechBonus.spd || 0))
+    : 3.2 * (player.upgrades?.fruitEffect === "podre" || player.upgrades?.fruitEffect === "raro" ? 1.3 : 1))
+    * (towIds(player).length ? 0.75 : 1);
+  if (!inMecha && player.upgrades?.fruitEffect === "raro") {
+    player.pilot.hp = Math.min(player.pilot.maxHp || ctx.PMAX, player.pilot.hp + 2 * dt);
+  }
   if (inMecha && mechType === "Roamer" && moving) {
     const desired = Math.atan2(input.my, input.mx);
     const turn = Math.abs(Math.atan2(Math.sin(desired - player.ang), Math.cos(desired - player.ang)));
     speed *= Math.max(0.35, 1 - turn / Math.PI * 0.65);
   }
 
-  if (moving && player.dash <= 0) {
+  const activeConfig = getPlayerConfig(ctx, player);
+  if (inMecha && activeConfig.bonus?.spd) speed *= activeConfig.bonus.spd;
+  if (inMecha && mechType === "Juggler" && player.weaponConfigIndex === 2
+    && activeWeapons(player).some(inst => inst.reloading)) speed *= 0.55;
+  const cannotWalk = inMecha && ((mechType === "Skipper" && player.weaponConfigIndex === 2)
+    || (mechType === "Islander" && player.weaponConfigIndex === 2 && !player.grown));
+  if (moving && player.dash <= 0 && !cannotWalk) {
     move(activeActor, input.mx * speed * dt, input.my * speed * dt, actorWidth, isFlying, ignoreHeight);
     activeActor.ang = Math.atan2(input.my, input.mx);
     if (inMecha) player.ang = activeActor.ang;
@@ -350,10 +374,42 @@ function updatePlayer(ctx, player, dt) {
 
   const equipped = activeWeapons(player);
   updatePlayerWeapons(ctx, player, dt, !!input.fire);
+  // Tiros pendentes (sequência dupla do Teacher A)
+  if (player.pendingShots?.length) {
+    for (const pending of player.pendingShots) pending.t -= dt;
+    const ready = player.pendingShots.filter(pending => pending.t <= 0);
+    player.pendingShots = player.pendingShots.filter(pending => pending.t > 0);
+    for (const pending of ready) fireEquippedWeapon(ctx, player, pending.inst, pending.aim, true);
+  }
   if (equipped.length > 0) {
     if (input.fire && jugglerRateFactor > 0) {
-      for (const inst of equipped) {
-        if (inst.active) fireEquippedWeapon(ctx, player, inst, player.aim);
+      const mode = activeConfig.fireMode || "simultaneous";
+      if (mode === "cycle") {
+        player.cycleIndex = (player.cycleIndex || 0) % equipped.length;
+        const inst = equipped[player.cycleIndex];
+        if (inst.active && inst.cooldown <= 0) {
+          fireEquippedWeapon(ctx, player, inst, player.aim);
+          player.cycleIndex = (player.cycleIndex + 1) % equipped.length;
+        }
+      } else if (mode === "alternate") {
+        if (!player.prevFire) {
+          player.altIndex = (player.altIndex || 0) % equipped.length;
+          const inst = equipped[player.altIndex];
+          if (inst.active) fireEquippedWeapon(ctx, player, inst, player.aim);
+          player.altIndex = (player.altIndex + 1) % equipped.length;
+        }
+      } else if (mode === "drone") {
+        // Teacher Y: em vez de atirar, ordena a posição do drone.
+        if (!player.prevFire) orderDrone(ctx, player);
+      } else {
+        for (const inst of equipped) {
+          if (!inst.active) continue;
+          const fired = fireEquippedWeapon(ctx, player, inst, player.aim);
+          if (fired && mode === "doubleSequence") {
+            player.pendingShots = player.pendingShots || [];
+            player.pendingShots.push({ inst, aim: player.aim, t: 0.18 });
+          }
+        }
       }
     }
   } else {
@@ -393,6 +449,7 @@ function updatePlayer(ctx, player, dt) {
     plowFertile(ctx, player);
     organizeCrop(ctx, player);
     harvestCrop(ctx, player);
+    offerFruit(ctx, player);
   }
   if (input.drop) dropTow(ctx, player);
 
@@ -476,7 +533,27 @@ function getPlayerConfig(ctx, player) {
   return configs[index];
 }
 
-function fireEquippedWeapon(ctx, player, inst, aimAngle) {
+function orderDrone(ctx, player) {
+  const { G, say } = ctx;
+  const tx = player.x + Math.cos(player.aim) * 6;
+  const ty = player.y + Math.sin(player.aim) * 6;
+  let drone = G.drones.find(item => item.owner === player.id && !item.inside);
+  if (!drone) {
+    drone = G.drones.find(item => item.owner === player.id);
+    if (drone) { drone.inside = false; drone.x = player.x; drone.y = player.y; }
+  }
+  if (!drone) {
+    drone = { id: G.nid++, owner: player.id, x: player.x, y: player.y,
+      hp: 300, maxHp: 300, color: player.color, sprite: null, fury: 0, shootCd: 0 };
+    G.drones.push(drone);
+  }
+  drone.orderX = tx; drone.orderY = ty;
+  const weapon = activeWeapons(player)[0];
+  if (weapon) drone.weaponId = weapon.id;
+  say("🛸 Drone posicionado!", "#7dd3fc");
+}
+
+function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   const { G, MAP, Wep, UPG, fx } = ctx;
   const def = Wep.WEAPONS[inst.id];
   const config = getPlayerConfig(ctx, player);
@@ -485,7 +562,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
   if (def.reloadType === "magazine" && inst.reloading) {
     fx(player.x, player.y, "TRAVADO", "#ef4444");
     inst.reloadProgress = 0;
-    return;
+    return false;
   }
 
   if (inst.ammo <= 0) {
@@ -493,17 +570,71 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
       inst.reloading = true;
       inst.reloadProgress = 0;
     }
-    return;
+    return false;
   }
 
-  if (inst.cooldown > 0) return;
+  if (inst.cooldown > 0) return false;
+  // Islander Y na forma pequena: só 10 tiros.
+  if (player.mechType === "Islander" && player.weaponConfigIndex === 2 && !player.grown) {
+    player.islanderYShots = (player.islanderYShots || 0);
+    if (player.islanderYShots >= 10) return false;
+    player.islanderYShots++;
+  }
 
-  const fireRateMult = bonus.fireRate || 1.0;
+  let fireRateMult = bonus.fireRate || 1.0;
+  if (player.mechType === "Roamer" && player.weaponConfigIndex === 0 && !towIds(player).length) {
+    fireRateMult *= 1.35;
+  }
+  const nearbyEnemies = G.enemies.filter(enemy =>
+    Math.hypot(enemy.x - player.x, enemy.y - player.y) < 10).length;
+  if (player.mechType === "Watcher" && player.weaponConfigIndex === 1 && nearbyEnemies >= 5) {
+    fireRateMult *= 1.5;
+  }
   inst.cooldown = def.fireRate / fireRateMult;
+  if (def.kind === "melee") {
+    const dmg = Math.round(def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg")));
+    for (const enemy of G.enemies) {
+      const dx = enemy.x - player.x, dy = enemy.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > def.reach + enemy.w / 2) continue;
+      const angleDiff = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - aimAngle),
+        Math.cos(Math.atan2(dy, dx) - aimAngle)));
+      if (angleDiff > def.arc / 2) continue;
+      damageEnemy(ctx, enemy, dmg, "#fbbf24", player.id);
+      enemy.kx = (enemy.kx || 0) + Math.cos(aimAngle) * def.knockback;
+      enemy.ky = (enemy.ky || 0) + Math.sin(aimAngle) * def.knockback;
+    }
+    for (const mech of G.enemyMechs || []) {
+      if (Math.hypot(mech.x - player.x, mech.y - player.y) <= def.reach + 0.8) {
+        mech.hp -= dmg;
+        if (mech.hp <= 0) killEnemyMech(ctx, mech);
+      }
+    }
+    fx(player.x + Math.cos(aimAngle) * def.reach * 0.6,
+      player.y + Math.sin(aimAngle) * def.reach * 0.6, "⚔️", "#fbbf24");
+    return;
+  }
   inst.ammo--;
 
-  const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"));
-  const dmg = Math.round(def.dmg * dmgMult);
+  const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"))
+    * (1 + (player.upgrades?.weaponBonus?.[inst.id] || 0))
+    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0));
+  let dmg = Math.round(def.dmg * dmgMult);
+  if (player.mechType === "Skipper" && player.skipperBuffShots > 0) {
+    dmg = Math.round(dmg * 1.5);
+    player.skipperBuffShots--;
+  }
+  if (player.mechType === "Watcher" && player.weaponConfigIndex === 2) {
+    dmg = Math.round(dmg * (1 + (player.chainStacks || 0) * 0.02));
+  }
+  const shotTags = {
+    pierceBonus: bonus.pierce || 0,
+    chain: player.mechType === "Watcher" && player.weaponConfigIndex >= 1,
+    chainY: player.mechType === "Watcher" && player.weaponConfigIndex === 2,
+    jugglerB: player.mechType === "Juggler" && player.weaponConfigIndex === 1,
+    watcherA: player.mechType === "Watcher" && player.weaponConfigIndex === 0,
+    watcherCrowd: player.mechType === "Watcher" && player.weaponConfigIndex === 1 && nearbyEnemies >= 5
+  };
   const z0 = (MAP.gz ? MAP.gz(player.x, player.y) : 0) + (player.z || 0) + 0.5;
   const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue02.png";
 
@@ -517,6 +648,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
         vx: Math.cos(angle) * def.spd,
         vy: Math.sin(angle) * def.spd,
         dmg, life: def.range * (bonus.range || 1), f: "p", by: player.id,
+        pierce: (def.pierce || 0) + shotTags.pierceBonus, tags: shotTags,
         sprite: bulletSprite
       });
     }
@@ -543,6 +675,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
     inst.reloading = true;
     inst.reloadProgress = 0;
   }
+  return true;
 }
 
 function useSpecial1(ctx, player, input) {
@@ -893,6 +1026,11 @@ function updateDrones(ctx, dt) {
         });
       }
     }
+    if (drone.orderX != null) {
+      const dx = drone.orderX - drone.x, dy = drone.orderY - drone.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.3) ctx.move(drone, dx / dist * 5 * dt, dy / dist * 5 * dt, 0.5, true);
+    }
     drone.shootCd = Math.max(0, (drone.shootCd || 0) - dt);
   }
 }
@@ -928,6 +1066,11 @@ function updateClones(ctx, dt) {
           enemy.y += edy / edist * 0.25;
         }
       }
+    } else if (owner.mechType === "Stinger" && owner.weaponConfigIndex === 1) {
+      const dx = owner.x - clone.x, dy = owner.y - clone.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (dist > 2) ctx.move(clone, dx / dist * 5 * dt, dy / dist * 5 * dt, 0.6, false);
+      clone.shootCd = Math.max(0, (clone.shootCd || 0) - dt);
     } else if (clone.type === "swarm") {
       const target = nearestEnemy(ctx, clone, 8);
       if (target) {
@@ -993,7 +1136,44 @@ function updateShots(ctx, dt) {
       const enemy = G.enemies.find(item => !item.capturedBy && item.hp > 0
         && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
       if (enemy) {
-        damageEnemy(ctx, enemy, shot.dmg, "#fde047", shot.by);
+        let hitDmg = shot.dmg;
+        if (shot.tags?.watcherA) {
+          const clustered = G.enemies.some(other => other !== enemy && other.hp > 0
+            && Math.hypot(other.x - enemy.x, other.y - enemy.y) < 3);
+          if (clustered) hitDmg = Math.round(hitDmg * 1.4);
+        }
+        if (shot.tags?.watcherCrowd) hitDmg = Math.round(hitDmg * 1.3);
+        const wasAlive = enemy.hp > 0;
+        damageEnemy(ctx, enemy, hitDmg, "#fde047", shot.by);
+        if (shot.tags?.jugglerB) {
+          enemy.jugglerHits = (enemy.jugglerHits || 0) + 1;
+          if (enemy.jugglerHits >= 2) {
+            enemy.jugglerHits = 0;
+            const ang = Math.atan2(shot.vy, shot.vx);
+            enemy.kx = (enemy.kx || 0) + Math.cos(ang) * 14;
+            enemy.ky = (enemy.ky || 0) + Math.sin(ang) * 14;
+          }
+        }
+        if (shot.tags?.chain) {
+          let current = enemy, chainDmg = hitDmg;
+          const visited = new Set([enemy]);
+          for (let jump = 0; jump < 4; jump++) {
+            const next = G.enemies
+              .filter(other => !visited.has(other) && other.hp > 0
+                && Math.hypot(other.x - current.x, other.y - current.y) < 4)
+              .sort((a, b) => Math.hypot(a.x - current.x, a.y - current.y)
+                - Math.hypot(b.x - current.x, b.y - current.y))[0];
+            if (!next) break;
+            visited.add(next);
+            chainDmg = Math.round(chainDmg * 0.7);
+            damageEnemy(ctx, next, chainDmg, "#67e8f9", shot.by);
+            current = next;
+          }
+          if (shot.tags.chainY && wasAlive && enemy.hp <= 0) {
+            const owner = G.players.find(item => item.id === shot.by);
+            if (owner) owner.chainStacks = Math.min(25, (owner.chainStacks || 0) + 1);
+          }
+        }
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
         if (shot.pierce > 0) {
           shot.pierce--;
@@ -1600,6 +1780,23 @@ function updateCrop(ctx, dt) {
   }
 }
 
+function offerFruit(ctx, player) {
+  const { G, MAP, say } = ctx;
+  const offerings = player.upgrades?.offerings || {};
+  const quality = ["raro", "perfeito", "podre"].find(item => offerings[item] > 0);
+  if (!quality) return;
+  const tile = MAP.layers[0]?.[Math.floor(player.pilot.y)]?.[Math.floor(player.pilot.x)];
+  const nearWater = tile && String(tile.base).includes("water");
+  if (!nearWater) return;
+  offerings[quality]--;
+  const count = { podre: 4, perfeito: 8, raro: 14 }[quality];
+  for (let i = 0; i < count; i++) {
+    spawnEnemy(ctx, null, { x: player.pilot.x + (Math.random() - 0.5) * 18,
+      y: player.pilot.y + (Math.random() - 0.5) * 18 });
+  }
+  say(`🍎 Oferenda aceita! ${count} mobs famintos se aproximam...`, "#fbbf24");
+}
+
 // ============== Mechas inimigos do cultivo ==============
 const BASIC_WEAPON = { S: "blaster-a", M: "blaster-d", L: "blaster-h", X: "blaster-n" };
 export function enemyMechLoadout(mechType, MECHS) {
@@ -1910,6 +2107,7 @@ export function pack(ctx) {
       captured: player.captured,
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
+      chainStacks: player.chainStacks || 0,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),

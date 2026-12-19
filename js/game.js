@@ -62,6 +62,10 @@ vault.loadouts = vault.loadouts && typeof vault.loadouts === "object" ? vault.lo
 vault.crystals = vault.crystals || {};
 vault.glands = vault.glands || {};
 vault.fruits = vault.fruits || {};
+vault.weaponBonus = vault.weaponBonus || {};
+vault.mechBonus = vault.mechBonus || {};
+vault.fruitEffect = vault.fruitEffect || null;
+vault.offerings = vault.offerings || {};
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
@@ -557,6 +561,60 @@ function planetaryText() {
     + fmt("🍎", "Frutos", vault.fruits);
 }
 
+const upgradesSnapshot = () => JSON.parse(JSON.stringify({
+  weaponBonus: vault.weaponBonus, mechBonus: vault.mechBonus,
+  fruitEffect: vault.fruitEffect, offerings: vault.offerings
+}));
+
+function renderVaultUpgrades() {
+  const box = $("vault-upgrades");
+  box.replaceChildren();
+  const mechType = S.selectedMech;
+  const bonus = vault.mechBonus[mechType] || {};
+  const info = document.createElement("div");
+  info.textContent = `Melhorias do ${mechType}: HP +${Math.round((bonus.hp || 0) * 100)}% • ` +
+    `Dano +${Math.round((bonus.dmg || 0) * 100)}% • Velocidade +${Math.round((bonus.spd || 0) * 100)}%` +
+    (vault.fruitEffect ? ` • Fruto ativo: ${vault.fruitEffect}` : "") +
+    (Object.values(vault.offerings).some(qty => qty > 0)
+      ? ` • Oferendas: ${Object.entries(vault.offerings).filter(([, q]) => q > 0).map(([q, qty]) => `${qty} ${q}`).join(", ")}` : "");
+  box.append(info);
+
+  const addButton = (label, enabled, action) => {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.disabled = !enabled;
+    button.onclick = () => { action(); saveVault(); renderVault(); };
+    box.append(button);
+  };
+  for (const [quality, pct] of [["aspero", 0.02], ["perfeito", 0.04], ["rutilado", 0.08]]) {
+    addButton(`💎 Cristal ${quality} no ${mechType} (+${pct * 100}% HP)`, vault.crystals[quality] > 0, () => {
+      vault.crystals[quality]--;
+      vault.mechBonus[mechType] = vault.mechBonus[mechType] || {};
+      vault.mechBonus[mechType].hp = (vault.mechBonus[mechType].hp || 0) + pct;
+    });
+  }
+  for (const [quality, effect] of [["apatica", { spd: 0.03 }], ["perfeita", { dmg: 0.05 }],
+      ["mutagenica", { hp: 0.05, spd: 0.03 }]]) {
+    addButton(`🧬 Glândula ${quality} no ${mechType}`, vault.glands[quality] > 0, () => {
+      vault.glands[quality]--;
+      vault.mechBonus[mechType] = vault.mechBonus[mechType] || {};
+      for (const [key, value] of Object.entries(effect)) {
+        vault.mechBonus[mechType][key] = (vault.mechBonus[mechType][key] || 0) + value;
+      }
+    });
+  }
+  for (const quality of ["podre", "perfeito", "raro"]) {
+    addButton(`🍎 Comer fruto ${quality}`, vault.fruits[quality] > 0, () => {
+      vault.fruits[quality]--;
+      vault.fruitEffect = quality;
+    });
+    addButton(`🍎 Levar fruto ${quality} de oferenda`, vault.fruits[quality] > 0, () => {
+      vault.fruits[quality]--;
+      vault.offerings[quality] = (vault.offerings[quality] || 0) + 1;
+    });
+  }
+}
+
 function renderVault() {
   const mechType = S.selectedMech;
   const mech = MECHS[mechType];
@@ -566,6 +624,7 @@ function renderVault() {
     (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "") +
     planetaryText();
 
+  renderVaultUpgrades();
   const configsBox = $("vault-configs");
   configsBox.replaceChildren();
   mech.configs.forEach((config, index) => {
@@ -631,7 +690,20 @@ function renderVault() {
         loadouts[vaultConfigIndex].push(def.id);
         saveVault(); renderVault();
       };
-      card.append(title, info, craft, equip);
+      const crystal = document.createElement("button");
+      const quality = ["rutilado", "perfeito", "aspero"].find(item => vault.crystals[item] > 0);
+      const bonusPct = Math.round((vault.weaponBonus[def.id] || 0) * 100);
+      crystal.textContent = quality
+        ? `💎 Cristal ${quality} (+dano${bonusPct ? `, atual +${bonusPct}%` : ""})`
+        : "💎 Sem cristais";
+      crystal.disabled = !quality;
+      crystal.onclick = () => {
+        vault.crystals[quality]--;
+        vault.weaponBonus[def.id] = (vault.weaponBonus[def.id] || 0)
+          + { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 }[quality];
+        saveVault(); renderVault();
+      };
+      card.append(title, info, craft, equip, crystal);
       list.append(card);
     });
   if (!list.children.length) list.textContent = "Nenhuma arma com esses filtros.";
@@ -713,6 +785,7 @@ function buildUI() {
     </select>
     <input id="vault-filter-search" placeholder="Buscar arma">
   </div>
+  <div id="vault-upgrades"></div>
   <div id="vault-configs" class="grid"></div>
   <div id="vault-list" class="grid"></div>
   <button id="b-vault-close">Fechar</button>
@@ -758,7 +831,7 @@ function buildUI() {
     readLobbySelection();
     S.online = false;
     S.isHost = true;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech) }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() }];
     startAsHost();
   };
   $("b-host").onclick = () => {
@@ -852,7 +925,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech) });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -1002,6 +1075,7 @@ function hostEvent(data) {
           player.paint = normalizePaintColors(data.paint);
           if (data.vault) player.vault = data.vault;
           if (Array.isArray(data.loadouts)) player.loadouts = data.loadouts;
+          if (data.upgrades) player.upgrades = data.upgrades;
         }
       }
       const gamePlayer = G?.players.find(item => item.id === data.id);
@@ -1123,6 +1197,7 @@ function startAsHost() {
     host.paint = readVaultPaint().colors;
     host.vault = vaultSnapshot();
     host.loadouts = mechLoadouts(S.selectedMech);
+    host.upgrades = upgradesSnapshot();
   }
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
@@ -2160,7 +2235,8 @@ function updateHUD(dt) {
 
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
-      : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}`;
+      : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
+        (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "");
 
     const active = actorV(me);
     let promptText = "";
