@@ -516,7 +516,7 @@ function bindPaintLobby() {
 function w2s(x, y, z = 0) {
   return {
     x: ((x - y) - (cam.x - cam.y)) * ISO.W / 2 * zoom + cv.width / 2,
-    y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - z * ISO.Z * zoom + cv.height / 2
+    y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - (z - (cam.z || 0)) * ISO.Z * zoom + cv.height / 2
   };
 }
 const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
@@ -2134,6 +2134,8 @@ function render() {
   if (actor) {
     cam.x += (actor.x - cam.x) * 0.12;
     cam.y += (actor.y - cam.y) * 0.12;
+    const actorZ = MAP.gz(actor.x, actor.y) + (me.mode === "mecha" ? (me.z || 0) : 0);
+    cam.z = (cam.z || 0) + (actorZ - (cam.z || 0)) * 0.12;
   }
 
   const kx = ISO.W / 2 * zoom, ky = ISO.H / 2 * zoom;
