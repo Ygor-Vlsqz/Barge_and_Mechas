@@ -201,6 +201,17 @@ function updatePlayer(ctx, player, dt) {
   }
 
   const inMecha = player.mode === "mecha";
+
+  if (inMecha && (input.mechPrev || input.mechNext || input.mechConfig)) {
+    const configs = (ctx.MECHS[mechType] || ctx.MECHS.Watcher).configs || [];
+    if (configs.length > 1) {
+      const dir = input.mechPrev ? -1 : 1;
+      player.weaponConfigIndex =
+        ((player.weaponConfigIndex || 0) + dir + configs.length) % configs.length;
+      ctx.fx(player.x, player.y, configs[player.weaponConfigIndex].name, "#7dd3fc");
+    }
+  }
+
   const activeActor = inMecha ? player : player.pilot;
   const actorWidth = inMecha ? mechWidth(mechType) : ctx.PW;
   const ignoreHeight = inMecha && (mechType === "Juggler" || mechType === "Teacher");
@@ -388,10 +399,12 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
 }
 
 function getPlayerConfig(ctx, player) {
-  const { Wep } = ctx;
+  const { Wep, MECHS } = ctx;
   if (player.mode === "pilot") return Wep.PILOT_CONFIG;
-  const mechConfigs = Wep.MECH_CONFIGS[player.mechType] || Wep.MECH_CONFIGS["Watcher"];
-  return mechConfigs[player.weaponConfigIndex || 0];
+  const configs = (MECHS[player.mechType] || MECHS.Watcher).configs || [];
+  if (!configs.length) return Wep.PILOT_CONFIG;
+  const index = ((player.weaponConfigIndex || 0) % configs.length + configs.length) % configs.length;
+  return configs[index];
 }
 
 function fireEquippedWeapon(ctx, player, inst, aimAngle) {
@@ -434,7 +447,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
         x: player.x, y: player.y, z0,
         vx: Math.cos(angle) * def.spd,
         vy: Math.sin(angle) * def.spd,
-        dmg, life: def.range, f: "p", by: player.id,
+        dmg, life: def.range * (bonus.range || 1), f: "p", by: player.id,
         sprite: bulletSprite
       });
     }
@@ -444,7 +457,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
       x: player.x, y: player.y, z0,
       vx: Math.cos(aimAngle) * def.spd,
       vy: Math.sin(aimAngle) * def.spd,
-      dmg, life: def.range, aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
+      dmg, life: def.range * (bonus.range || 1), aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
       sprite: bulletSprite
     });
   } else {
@@ -452,7 +465,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
       x: player.x, y: player.y, z0,
       vx: Math.cos(aimAngle) * def.spd,
       vy: Math.sin(aimAngle) * def.spd,
-      dmg, life: def.range, pierce: def.pierce || 0, f: "p", by: player.id,
+      dmg, life: def.range * (bonus.range || 1), pierce: def.pierce || 0, f: "p", by: player.id,
       sprite: bulletSprite
     });
   }
@@ -720,7 +733,8 @@ function stats(ctx, player) {
   const { MECHS } = ctx;
   const mech = MECHS[player.mechType] || MECHS.Watcher;
   const fireRateMult = player.furyHive > 0 ? 2.0 : 1.0;
-  const speedMult = player.furyHive > 0 ? 1.5 : 1.0;
+  const configBonus = getPlayerConfig(ctx, player).bonus || {};
+  const speedMult = (player.furyHive > 0 ? 1.5 : 1.0) * (configBonus.spd || 1);
   return {
     dmg: mech.damage * (1 + 0.15 * L(ctx, "dmg")),
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
@@ -1330,6 +1344,7 @@ export function pack(ctx) {
       special2Cd: player.special2Cd,
       captured: player.captured,
       grown: !!player.grown,
+      weaponConfigIndex: player.weaponConfigIndex || 0,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),

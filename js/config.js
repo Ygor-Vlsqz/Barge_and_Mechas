@@ -18,7 +18,7 @@ export const PMAX = 60;
 export const MW = 1.6;   // largura do mecha
 export const PW = 0.5;   // largura do piloto
 
-export const EDGES = ["toggle", "pickup", "drop", "special1", "jump"];
+export const EDGES = ["toggle", "pickup", "drop", "special1", "jump", "mechPrev", "mechNext", "mechConfig"];
 export const FISH = "sprites/actors/enemies/fish_";
 
 export const PAINT_REGIONS = {

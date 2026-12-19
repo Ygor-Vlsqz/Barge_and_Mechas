@@ -1853,6 +1853,12 @@ function updateHUD(dt) {
       ? (typeof mainWep.reloadProgress === "number" ? Math.max(0.05, 1 - mainWep.reloadProgress) : 1)
       : 0;
 
+    const mechConfigs = MECHS[me.mechType]?.configs || [];
+    if (hud._configMech !== me.mechType) {
+      hud._configMech = me.mechType;
+      hud.setMechConfigs(mechConfigs.map((_, i) => "abxy"[i] || "a"));
+    }
+    hud.setMechConfig(me.weaponConfigIndex || 0);
     hud.setCarrying(towCount);
     hud.setEnabled("pickup", inMecha);
     hud.setEnabled("jump", inMecha);
