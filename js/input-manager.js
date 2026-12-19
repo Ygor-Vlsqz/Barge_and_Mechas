@@ -176,7 +176,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       const nearB = barge && Math.abs(actor.x - barge.x) < barge.size / 2 + 1.6
         && Math.abs(actor.y - barge.y) < barge.size / 2 + 1.6;
       const nearCarcass = view.carcasses.some(c => Math.hypot(c.x - actor.x, c.y - actor.y) < 2);
-      if (nearB && !nearCarcass && !me.tow?.length) {
+      if (nearB && me.mode === "pilot" && !nearCarcass && !me.tow?.length) {
         edges.pickup = 0;
         onTerminal?.();
       }

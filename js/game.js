@@ -655,9 +655,39 @@ function togglePause() {
   S.paused = !$("pause").classList.toggle("hide");
 }
 
+function canUseTerminal() {
+  const me = myP();
+  if (!me || me.mode !== "pilot" || me.respawn > 0) return false;
+  const barge = VIEW.barges[me.base];
+  return !!barge
+    && Math.abs(me.pilot.x - barge.x) < barge.size / 2 + 1.6
+    && Math.abs(me.pilot.y - barge.y) < barge.size / 2 + 1.6;
+}
+
 function toggleTerminal() {
-  $("term").classList.toggle("hide");
+  const term = $("term");
+  if (!term.classList.contains("hide")) {
+    term.classList.add("hide");
+    return;
+  }
+  if (!VIEW) return;
+  if (!canUseTerminal()) {
+    const me = myP();
+    log(me && me.mode === "mecha"
+      ? "🚶 Saia do mecha para usar o terminal da barcaça."
+      : "🚢 Aproxime-se da barcaça a pé para usar o terminal.", "#fbbf24");
+    return;
+  }
+  term.classList.remove("hide");
   renderTerminal();
+}
+
+function canUseBarge(player) {
+  if (!G || player.mode !== "pilot" || player.respawn > 0) return false;
+  const barge = G.barges[player.base];
+  return !!barge
+    && Math.abs(player.pilot.x - barge.x) < barge.size / 2 + 1.6
+    && Math.abs(player.pilot.y - barge.y) < barge.size / 2 + 1.6;
 }
 
 function act(message) {
@@ -725,14 +755,16 @@ function hostEvent(data) {
     case "vote":
       handleVote(getGameCtx(), data.id, data.c);
       break;
-    case "buy":
-      if (G) buy(getGameCtx(), data.u);
+    case "buy": {
+      const buyer = G?.players.find(item => item.id === data.id);
+      if (buyer && canUseBarge(buyer)) buy(getGameCtx(), data.u);
       break;
+    }
     case "repair": {
       if (!G || G.loot.mat < 20) break;
       const player = G.players.find(item => item.id === data.id);
       const barge = G.barges[player?.base || 0];
-      if (!barge) break;
+      if (!barge || !player || !canUseBarge(player)) break;
       G.loot.mat -= 20;
       barge.hp = Math.min(barge.maxHp, barge.hp + 80);
       break;
@@ -1504,8 +1536,8 @@ function drawCarcass(carcass) {
     return ell(carcass.x, carcass.y, 0.4, "#94a3b8");
   }
   const point = ws(carcass.x, carcass.y);
-  const w = image.naturalWidth * zoom;
-  const h = image.naturalHeight * zoom;
+  const w = ISO.W * zoom * 0.85;
+  const h = w * (image.naturalHeight / image.naturalWidth);
   ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
 }
 
@@ -1526,8 +1558,9 @@ function drawEnemy(enemy) {
   let top = point.y - 30;
 
   if (image && image.complete && image.naturalWidth > 0) {
-    const w = image.naturalWidth * zoom;
-    const h = image.naturalHeight * zoom;
+    // Tamanho visual proporcional à hitbox (enemy.w em tiles)
+    const w = ISO.W * zoom * (enemy.w || 0.6) * 1.3;
+    const h = w * (image.naturalHeight / image.naturalWidth);
     ctx.save();
     ctx.translate(point.x, point.y - h / 2);
     if (enemy.face > 0) ctx.scale(-1, 1);
@@ -1557,20 +1590,43 @@ function drawEnemy(enemy) {
   if (inWater) ctx.globalAlpha = prevAlpha;
 }
 
+const SPLAT_CACHE = new Map();
+
+function tintedSplat(image, path, color) {
+  const key = `${path}|${color}`;
+  if (SPLAT_CACHE.has(key)) {
+    const cached = SPLAT_CACHE.get(key);
+    SPLAT_CACHE.delete(key);
+    SPLAT_CACHE.set(key, cached);
+    return cached;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 256;
+  const tintCtx = canvas.getContext("2d");
+  if (!tintCtx) return image;
+  tintCtx.drawImage(image, 0, 0, 256, 256);
+  tintCtx.globalCompositeOperation = "source-in";
+  tintCtx.fillStyle = color;
+  tintCtx.fillRect(0, 0, 256, 256);
+  SPLAT_CACHE.set(key, canvas);
+  if (SPLAT_CACHE.size > 80) SPLAT_CACHE.delete(SPLAT_CACHE.keys().next().value);
+  return canvas;
+}
+
 function drawSplat(splat) {
   const point = ws(splat.x, splat.y, splat.z ?? 0);
   const image = splat.sprite ? img(splat.sprite) : null;
   if (!image) return ell(splat.x, splat.y, 0.3, splat.color || "#cc0000");
-  const alpha = splat.life > 1 ? 1 : Math.max(0, splat.life);
-  const w = image.naturalWidth * zoom * (splat.scale || 1);
-  const h = image.naturalHeight * zoom * (splat.scale || 1) * 0.6;
+  const alpha = (splat.life > 1 ? 1 : Math.max(0, splat.life)) * 0.85;
+  // Largura em tiles (scale vem do tamanho do inimigo), achatado 2:1 no chão iso
+  const w = ISO.W * zoom * (splat.scale || 0.7);
+  const h = w / 2;
   const previousAlpha = ctx.globalAlpha;
   ctx.globalAlpha = alpha;
   ctx.save();
   ctx.translate(point.x, point.y);
   if (splat.flip) ctx.scale(-1, 1);
-  ctx.rotate((splat.angle || 0) * 0.3);
-  ctx.drawImage(image, -w / 2, -h / 2, w, h);
+  ctx.drawImage(tintedSplat(image, splat.sprite, splat.color || "#cc0000"), -w / 2, -h / 2, w, h);
   ctx.restore();
   ctx.globalAlpha = previousAlpha;
 }
@@ -1780,7 +1836,9 @@ function updateHUD(dt) {
       promptText = `${K().pickup} Rebocar carcaça`;
     } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
       && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
-      promptText = `${K().interact} Terminal da barcaça`;
+      promptText = me.mode === "pilot"
+        ? `${K().interact} Terminal da barcaça`
+        : `${K().toggle} Sair do mecha para usar a barcaça`;
     }
     $("prompt").textContent = promptText.trim();
     $("prompt").classList.toggle("hide", !promptText);
@@ -1807,7 +1865,10 @@ function updateHUD(dt) {
       `Ondas sobrevividas: ${view.wave}. Quem extrair leva sua parte do loot. Tempo: ${Math.ceil(view.timer)}s`
       + (S.isHost ? " — Você é o host: se extrair, a partida acaba para todos." : "");
   }
-  if (!$("term").classList.contains("hide")) renderTerminal();
+  if (!$("term").classList.contains("hide")) {
+    if (canUseTerminal()) renderTerminal();
+    else $("term").classList.add("hide");
+  }
 }
 
 

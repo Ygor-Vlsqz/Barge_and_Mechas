@@ -124,6 +124,7 @@ function spawnBloodSplats(ctx, enemy, count) {
   const series = ["b", "c", "d"];
 
   for (let i = 0; i < count; i++) {
+    if (G.splats.length >= 120) G.splats.shift();
     const seriesName = series[Math.floor(Math.random() * series.length)];
     const maxFrame = seriesName === "b" ? 11 : seriesName === "c" ? 14 : 11;
     const frame = 1 + Math.floor(Math.random() * maxFrame);
@@ -138,7 +139,7 @@ function spawnBloodSplats(ctx, enemy, count) {
       sprite: `sprites/effects/Splats/splat ${seriesName} (${frame}).png`,
       color: enemy.bleedColor || "#cc0000",
       angle: Math.random() * Math.PI * 2,
-      scale: 0.7 + Math.random() * 0.6,
+      scale: (enemy.w || 0.6) * (0.9 + Math.random() * 0.6),
       life: 5,
       maxLife: 5,
       flip: Math.random() < 0.5
@@ -1163,7 +1164,7 @@ function startWave(ctx, number) {
   G.wave = number;
   G.phase = "combat";
   G.spawnT = 1;
-  G.toSpawn = Math.round((5 + number * 3) * (0.6 + 0.4 * G.players.length));
+  G.toSpawn = Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length));
   say(`⚠️ Onda ${number} iniciada!`, "#fbbf24");
 }
 
@@ -1175,7 +1176,7 @@ function updateWaves(ctx, dt) {
     if (G.toSpawn > 0 && (G.spawnT -= dt) <= 0) {
       spawnEnemy(ctx);
       G.toSpawn--;
-      G.spawnT = Math.max(0.25, 1.1 - G.wave * 0.05);
+      G.spawnT = Math.max(0.35, 1.25 - G.wave * 0.05);
     }
     if (G.toSpawn === 0 && !G.enemies.length) {
       if (G.wave % 3 === 0) {

@@ -285,7 +285,7 @@ export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isB
   // Se já tiver posição fixa definida (ex: clique do mouse em modo dev)
   if (at) {
     if (type === "pink") {
-      const n = 3 + Math.min(5, wave >> 1);
+      const n = 2 + Math.min(3, wave >> 1);
       spawnPinkGroup(at.x, at.y, n, elite, maxMul);
       if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
     } else {
@@ -308,7 +308,7 @@ export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isB
     if (isBlocked && isBlocked(x, y, 1, false, targetZ)) continue;
 
     if (type === "pink") {
-      const n = 3 + Math.min(5, wave >> 1);
+      const n = 2 + Math.min(3, wave >> 1);
       spawnPinkGroup(x, y, n, elite, maxMul);
       if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
     } else {
