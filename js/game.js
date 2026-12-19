@@ -13,14 +13,12 @@ import {
   ISO, DEV_CODE, SAVE_KEY, EDGES, COLORS, PMAX, MW, PW, FISH,
   PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, UPG
 } from "./config.js";
-import { createFactory } from "./factory.js";
 import {
   createGameState, updateWorld, pack,
   spawnEnemy, buy, onBlueprint,
   handleVote, endVote, hostEnd, gameOver
 } from "./world.js";
 
-const factory = createFactory();
 
 // Câmera e zoom precisam ser acessíveis ao input manager
 window.__mbarge_cam = { x: 30, y: 30 };
@@ -40,7 +38,8 @@ const PAINT_CACHE = new Map();
 const S = {
   myId: "host", online: false, isHost: true, code: null, roster: [],
   device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
-  dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false }
+  dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false,
+    allowClients: false, allowedByHost: false }
 };
 
 let fps = 60;
@@ -56,7 +55,7 @@ const mouse = { x: 0, y: 0 };
 cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
-const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/items/crate-medium.png", wild: "sprites/items/crate-wide.png" };
+const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/objects/crate-medium.png", wild: "sprites/objects/crate-wide.png" };
 
 const BARGE_SPRITE = "sprites/actors/barge.png";
 
@@ -550,7 +549,7 @@ function buildUI() {
       $("devp").classList.add("hide");
       return;
     }
-    if (prompt("Código de acesso Dev:") !== DEV_CODE) {
+    if (!(!S.isHost && S.dev.allowedByHost) && prompt("Código de acesso Dev:") !== DEV_CODE) {
       e.target.checked = false;
       return alert("Código inválido");
     }
@@ -696,6 +695,7 @@ function hostEvent(data) {
       if (S.roster.length >= 8) return Net.sendTo(data.id, { t: "full" });
       S.roster.push({ id: data.id, name: (data.name || "Piloto").slice(0, 12), mechType: "Watcher" });
       syncRoster();
+      Net.sendTo(data.id, { t: "devPermission", allowed: S.dev.allowClients });
       break;
     }
     case "mechSelect": {
@@ -738,10 +738,11 @@ function hostEvent(data) {
       break;
     }
     case "dev":
-      devAction(data);
+      if (data.id === S.myId || S.dev.allowClients) devAction(data);
       break;
     case "devflag":
-      if (data.k in S.dev) S.dev[data.k] = data.v;
+      if ((data.id === S.myId || S.dev.allowClients)
+        && ["god", "freeze", "oneshot"].includes(data.k)) S.dev[data.k] = !!data.v;
       break;
   }
 }
@@ -769,6 +770,22 @@ function clientEvent(data) {
     case "end":
       showEnd(data.title, data.desc);
       break;
+    case "devPermission": {
+      S.dev.allowedByHost = !!data.allowed;
+      const chk = $("chk-dev");
+      if (S.dev.allowedByHost) {
+        log("🛠️ O host permitiu comandos dev para os jogadores.", "#c084fc");
+        if (chk) chk.checked = true;
+        S.dev.on = true;
+        buildDev();
+      } else {
+        log("🛠️ O host revogou a permissão de comandos dev.", "#fbbf24");
+        if (chk) chk.checked = false;
+        S.dev.on = false;
+        $("devp")?.classList.add("hide");
+      }
+      break;
+    }
     case "hostLeft":
       if (!ended) showEnd("📡 Conexão perdida", "O host saiu da partida.");
       break;
@@ -792,6 +809,7 @@ function startAsHost() {
   }
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
+  Net.broadcast({ t: "devPermission", allowed: S.dev.allowClients });
   beginGame(seed, S.roster);
 }
 
@@ -1081,7 +1099,8 @@ function buildDev() {
         { id: "oneshot", label: "1-Hit Kill", type: "toggle", net: true },
         { id: "nums", label: "Dano Flutuante", type: "toggle" },
         { id: "hitbox", label: "Hitboxes", type: "toggle" },
-        { id: "fps", label: "Info / FPS", type: "toggle" }
+        { id: "fps", label: "Info / FPS", type: "toggle" },
+        ...(S.isHost ? [{ id: "allowClients", label: "Permitir dev dos jogadores", type: "toggle" }] : [])
       ]
     },
     resources: {
@@ -1144,6 +1163,12 @@ function buildDev() {
           toggle.classList.toggle("on");
           S.dev[item.id] = toggle.classList.contains("on");
           if (item.net && !S.isHost) Net.send({ t: "devflag", k: item.id, v: S.dev[item.id] });
+          if (item.id === "allowClients" && S.isHost) {
+            Net.broadcast({ t: "devPermission", allowed: S.dev.allowClients });
+            say(S.dev.allowClients
+              ? "🛠️ Host permitiu comandos dev para todos os jogadores."
+              : "🛠️ Host revogou a permissão de comandos dev.", "#c084fc");
+          }
         };
         row.append(label, toggle);
         grp.appendChild(row);
@@ -1169,6 +1194,8 @@ function buildDev() {
 
   panel.appendChild(dropdown);
 
+  if (panel.dataset.listenerBound) return;
+  panel.dataset.listenerBound = "1";
   document.addEventListener("pointerdown", e => {
     if (!devDropdownOpen) return;
     if (panel.contains(e.target)) return;
@@ -1189,7 +1216,10 @@ function toggleDevDropdown() {
 }
 
 function devAction(data) {
-  if (!G) return;
+  if (!G || typeof data?.a !== "string") return;
+  data = { ...data,
+    x: Number.isFinite(data.x) ? data.x : 0,
+    y: Number.isFinite(data.y) ? data.y : 0 };
   if (data.a.startsWith("fish_")) {
     return spawnEnemy(getGameCtx(), data.a.slice(5), { x: data.x, y: data.y });
   }
@@ -1432,13 +1462,39 @@ function drawMech(player) {
 
 function drawPilot(player) {
   if (player.respawn > 0) return;
-  ell(player.pilot.x, player.pilot.y, 0.25, "#fbbf24");
-  const point = ws(player.pilot.x, player.pilot.y, 0.3);
-  ctx.beginPath();
-  ctx.arc(point.x, point.y, 7, 0, 6.29);
-  ctx.fillStyle = player.color;
-  ctx.fill();
-  bar(point.x, point.y - 18, player.pilot.hp / PMAX, "#fbbf24");
+  const pilot = player.pilot;
+  const point = ws(pilot.x, pilot.y);
+  // Anel colorido no chão para identificar o jogador
+  ell(pilot.x, pilot.y, 0.35, player.color + "66");
+
+  // Direção na tela a partir do ângulo no mundo (projeção isométrica)
+  const ang = pilot.ang || 0;
+  const screenX = Math.cos(ang) - Math.sin(ang);
+  const screenY = (Math.cos(ang) + Math.sin(ang)) / 2;
+  const dir = screenY < -0.35 ? 0 : (Math.abs(screenX) > 0.9 && Math.abs(screenY) <= 0.35 ? 1 : 3);
+  const flip = screenX < 0;
+  const frame = pilot.moving ? Math.floor(performance.now() / 110) % 10 : 0;
+  const anim = pilot.moving ? `Run${frame}` : "Idle0";
+  const image = img(`sprites/actors/agent/Human_${dir}_${anim}.png`);
+
+  if (!image) {
+    ctx.beginPath();
+    ctx.arc(point.x, point.y - 14 * zoom, Math.max(4, 14 * zoom), 0, 6.29);
+    ctx.fillStyle = player.color;
+    ctx.fill();
+    bar(point.x, point.y - 34 * zoom, pilot.hp / PMAX, "#fbbf24");
+    return;
+  }
+
+  // Sprite 256x512 com o personagem na parte inferior (pés ~89% da altura)
+  const h = 354 * zoom;
+  const w = h / 2;
+  ctx.save();
+  ctx.translate(point.x, point.y);
+  if (flip) ctx.scale(-1, 1);
+  ctx.drawImage(image, -w / 2, -h * 0.894, w, h);
+  ctx.restore();
+  bar(point.x, point.y - h * 0.894 + h * 0.62, pilot.hp / PMAX, "#fbbf24");
 }
 
 function drawCarcass(carcass) {
@@ -1499,6 +1555,24 @@ function drawEnemy(enemy) {
     ctx.fillText("PACIFICADO", point.x, top - 18);
   }
   if (inWater) ctx.globalAlpha = prevAlpha;
+}
+
+function drawSplat(splat) {
+  const point = ws(splat.x, splat.y, splat.z ?? 0);
+  const image = splat.sprite ? img(splat.sprite) : null;
+  if (!image) return ell(splat.x, splat.y, 0.3, splat.color || "#cc0000");
+  const alpha = splat.life > 1 ? 1 : Math.max(0, splat.life);
+  const w = image.naturalWidth * zoom * (splat.scale || 1);
+  const h = image.naturalHeight * zoom * (splat.scale || 1) * 0.6;
+  const previousAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha;
+  ctx.save();
+  ctx.translate(point.x, point.y);
+  if (splat.flip) ctx.scale(-1, 1);
+  ctx.rotate((splat.angle || 0) * 0.3);
+  ctx.drawImage(image, -w / 2, -h / 2, w, h);
+  ctx.restore();
+  ctx.globalAlpha = previousAlpha;
 }
 
 const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + (MAP.gz(x, y) + 0.5) * 0.01;
@@ -1572,8 +1646,9 @@ function render() {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
-  G.drones?.forEach(d => list.push([dk(d.x, d.y), () => ell(d.x, d.y, 0.35, d.color)]));
-  G.clones?.forEach(c => list.push([dk(c.x, c.y), () => ell(c.x, c.y, 0.45, c.color + "aa")]));
+  VIEW.splats?.forEach(splat => list.push([dk(splat.x, splat.y) - 0.5, () => drawSplat(splat)]));
+  VIEW.drones?.forEach(d => list.push([dk(d.x, d.y), () => ell(d.x, d.y, 0.35, d.color)]));
+  VIEW.clones?.forEach(c => list.push([dk(c.x, c.y), () => ell(c.x, c.y, 0.45, c.color + "aa")]));
 
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const groundZ = MAP.gz ? MAP.gz(shot.x, shot.y) : 0;

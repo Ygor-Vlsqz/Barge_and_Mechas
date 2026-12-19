@@ -244,6 +244,7 @@ function updatePlayer(ctx, player, dt) {
 
   const isFlying = inMecha && (mechType === "Roamer" || mechType === "Stinger" || player.z > 0.15);
   const moving = Math.hypot(input.mx || 0, input.my || 0) > 0.05;
+  player.pilot.moving = !inMecha && moving;
   let speed = (inMecha ? st.spd : 3.2) * (towIds(player).length ? 0.75 : 1);
   if (inMecha && mechType === "Roamer" && moving) {
     const desired = Math.atan2(input.my, input.mx);
@@ -399,7 +400,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle) {
   const bonus = config.bonus || {};
 
   if (def.reloadType === "magazine" && inst.reloading) {
-    fx(ctx, player.x, player.y, "TRAVADO", "#ef4444");
+    fx(player.x, player.y, "TRAVADO", "#ef4444");
     inst.reloadProgress = 0;
     return;
   }
@@ -480,7 +481,7 @@ function useSpecial1(ctx, player, input) {
         if (consumedValue >= 50) break;
       }
       if (consumedValue < 50) {
-        fx(ctx, player.x, player.y, "MATERIAL INSUFICIENTE", "#f87171");
+        fx(player.x, player.y, "MATERIAL INSUFICIENTE", "#f87171");
         return;
       }
       G.carcasses = G.carcasses.filter(c => !toConsume.includes(c.id));
@@ -502,7 +503,7 @@ function useSpecial1(ctx, player, input) {
         });
       }
       player.specialCd = 3;
-      fx(ctx, player.x, player.y, "PROLE", "#c084fc");
+      fx(player.x, player.y, "PROLE", "#c084fc");
       return;
     }
     case "Stinger": {
@@ -520,7 +521,7 @@ function useSpecial1(ctx, player, input) {
         color: player.color
       });
       player.specialCd = 8;
-      fx(ctx, player.x, player.y, "ISCA VIVA", "#fbbf24");
+      fx(player.x, player.y, "ISCA VIVA", "#fbbf24");
       return;
     }
     case "Islander": {
@@ -535,7 +536,7 @@ function useSpecial1(ctx, player, input) {
         }
       }
       player.specialCd = 12;
-      fx(ctx, player.x, player.y, `PACIFICOU ${pacified}`, "#6ee7b7");
+      fx(player.x, player.y, `PACIFICOU ${pacified}`, "#6ee7b7");
       return;
     }
     case "Juggler": {
@@ -544,7 +545,7 @@ function useSpecial1(ctx, player, input) {
       if (MAP.isSolid(bx | 0, by | 0)) return;
       G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20 });
       player.specialCd = 5;
-      fx(ctx, bx, by, "BLOCO", "#a3e635");
+      fx(bx, by, "BLOCO", "#a3e635");
       return;
     }
     case "Roamer": {
@@ -553,7 +554,7 @@ function useSpecial1(ctx, player, input) {
       player.specialCd = 5;
       pushEnemiesFrom(ctx, player.x + Math.cos(player.aim) * 2, player.y + Math.sin(player.aim) * 2,
         3.5, 2.2, st.dmg * 1.5, player.id);
-      fx(ctx, player.x, player.y, "RASANTE", "#38bdf8");
+      fx(player.x, player.y, "RASANTE", "#38bdf8");
       return;
     }
     case "Skipper": {
@@ -587,7 +588,7 @@ function useSpecial2(ctx, player, input) {
     case "Teacher": {
       player.furyHive = 5;
       player.special2Cd = 10;
-      fx(ctx, player.x, player.y, "FÚRIA DA COLMEIA", "#c084fc");
+      fx(player.x, player.y, "FÚRIA DA COLMEIA", "#c084fc");
       return;
     }
     case "Stinger": {
@@ -608,7 +609,7 @@ function useSpecial2(ctx, player, input) {
         });
       }
       player.special2Cd = 12;
-      fx(ctx, player.x, player.y, "ENXAME", "#fbbf24");
+      fx(player.x, player.y, "ENXAME", "#fbbf24");
       return;
     }
     case "Islander": {
@@ -618,7 +619,7 @@ function useSpecial2(ctx, player, input) {
       player.maxHp = Math.max(player.maxHp, grownStats.hp);
       player.hp = Math.min(player.hp + grownStats.hp * 0.5, player.maxHp);
       player.special2Cd = 16;
-      fx(ctx, player.x, player.y, "CRESCIMENTO", "#6ee7b7");
+      fx(player.x, player.y, "CRESCIMENTO", "#6ee7b7");
       return;
     }
     case "Juggler": {
@@ -648,7 +649,7 @@ function useSpecial2(ctx, player, input) {
         enemy.vx = 0;
         enemy.vy = 0;
         player.special2Cd = 1;
-        fx(ctx, enemy.x, enemy.y, "CAPTURADO", "#7dd3fc");
+        fx(enemy.x, enemy.y, "CAPTURADO", "#7dd3fc");
       }
       return;
     }
@@ -666,7 +667,7 @@ function useSpecial2(ctx, player, input) {
       damageEnemiesInRadius(ctx, player.x, player.y, 3.2, st.dmg * 1.5, player.id);
       player.hp = Math.min(player.maxHp, player.hp + 55);
       player.special2Cd = 10;
-      fx(ctx, player.x, player.y, "CALOR + REPARO", "#fb923c");
+      fx(player.x, player.y, "CALOR + REPARO", "#fb923c");
       return;
     }
   }
@@ -821,7 +822,7 @@ function updateClones(ctx, dt) {
     if (clone.life <= 0 || clone.hp <= 0) {
       if (clone.type === "bait" && clone.hp <= 0) {
         damageEnemiesInRadius(ctx, clone.x, clone.y, 2.5, 40, clone.owner);
-        fx(ctx, clone.x, clone.y, "EXPLOSÃO", "#ef4444");
+        fx(clone.x, clone.y, "EXPLOSÃO", "#ef4444");
       }
       G.clones.splice(i, 1);
       continue;
@@ -913,7 +914,7 @@ function updateShots(ctx, dt) {
           for (const t of G._t) {
             if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(ctx, t, shot.dmg);
           }
-          fx(ctx, shot.x, shot.y, "BOOM", "#ff8a2a");
+          fx(shot.x, shot.y, "BOOM", "#ff8a2a");
         } else {
           hurt(ctx, target, shot.dmg);
         }
@@ -930,7 +931,7 @@ function splitBomb(ctx, bomb) {
   for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
     G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
   }
-  fx(ctx, bomb.x, bomb.y, "MINAS", "#fb923c");
+  fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
 
 function updateImpacts(ctx, dt) {
@@ -1251,7 +1252,7 @@ export function gameOver(ctx) {
 function hurt(ctx, target, amount) {
   const { G, S, fx, say } = ctx;
   if (target.k !== "barge" && S.dev.god) return;
-  fx(ctx, target.x, target.y, Math.round(amount), "#fca5a5");
+  fx(target.x, target.y, Math.round(amount), "#fca5a5");
   if (target.k === "barge") {
     target.ref.hp -= amount;
     if (target.ref.hp <= 0) gameOver(ctx);
@@ -1327,7 +1328,9 @@ export function pack(ctx) {
       specialCd: player.specialCd,
       special2Cd: player.special2Cd,
       captured: player.captured,
-      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp) },
+      grown: !!player.grown,
+      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), hp: Math.round(player.pilot.hp),
+        ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
       weapons: (player.equippedWeapons || []).map(w => ({
         id: w.id,
@@ -1347,7 +1350,8 @@ export function pack(ctx) {
       w: enemy.w,
       hp: Math.round(enemy.hp),
       maxHp: Math.round(enemy.maxHp),
-      capturedBy: enemy.capturedBy
+      capturedBy: enemy.capturedBy,
+      pacified: !!enemy.pacified
     })),
 
     drones: G.drones.map(d => ({
@@ -1358,6 +1362,11 @@ export function pack(ctx) {
       color: d.color,
       sprite: d.sprite,
       fury: d.fury
+    })),
+
+    clones: (G.clones || []).map(c => ({
+      id: c.id, owner: c.owner, x: r2(c.x), y: r2(c.y),
+      hp: Math.round(c.hp), maxHp: Math.round(c.maxHp), color: c.color, type: c.type
     })),
 
     shots: G.shots.map(shot => ({
