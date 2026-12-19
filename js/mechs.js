@@ -17,8 +17,9 @@ export const MECHS = {
     tags: ["heavy", "tank", "armor"],
 
     configs: [
-      { name: "Baluarte Defensivo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, reloadSpd: 1.25 } },
-      { name: "Artilharia Brutal", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.2, aoeRadius: 1.25 } }
+      { letter: "A", name: "Baluarte Defensivo", slots: 4, weaponSize: ["S"], weaponKind: ["ranged", "melee"], fireMode: "cycle", bonus: { spd: 1.1, reloadSpd: 1.25 } },
+      { letter: "B", name: "Artilharia Brutal", slots: 2, weaponSize: ["M"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", bonus: { dmg: 1.2, aoeRadius: 1.25, knockback: 1.5 } },
+      { letter: "Y", name: "Cerco Pesado", slots: 1, weaponSize: ["L"], weaponKind: ["ranged"], fireMode: "single", reloadWhileInactive: 1, bonus: { dmg: 1.3 } }
     ],
 
     corpseAttractionMultiplier: 5,
@@ -67,8 +68,8 @@ export const MECHS = {
     tags: ["light", "fast", "tech"],
 
     configs: [
-      { name: "Interceptor Veloz", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.1, fireRate: 1.25 } },
-      { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.4, reloadSpd: 1.3 } }
+      { letter: "A", name: "Interceptor Veloz", slots: 2, weaponSize: ["S", "M"], weaponKind: ["ranged"], fireMode: "simultaneous", bonus: { spd: 1.1, fireRate: 1.25 } },
+      { letter: "B", name: "Assalto Leve", slots: 2, weaponSize: ["S"], weaponKind: ["ranged"], fireMode: "simultaneous", bonus: { spd: 1.2, fireRate: 1.4, reloadSpd: 1.3, pierce: 1 } }
     ],
 
     movement: { flies: true, fastInStraightLines: true, slowInTurns: true },
@@ -106,8 +107,9 @@ export const MECHS = {
     tags: ["ranged", "tech", "energy"],
 
     configs: [
-      { name: "Cerco Pesado", maxCapacity: 4, maxWeaponSize: "L", bonus: { dmg: 1.3, knockback: 1.5 } },
-      { name: "Titã Demolidor", maxCapacity: 4, maxWeaponSize: "X", bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 } }
+      { letter: "A", name: "Cerco Pesado", compositions: [{ slots: 2, weaponSize: ["M"] }, { slots: 1, weaponSize: ["L"] }], weaponKind: ["ranged"], fireMode: "alternate", bonus: { dmg: 1.3, knockback: 1.5 } },
+      { letter: "B", name: "Titã Demolidor", slots: 1, weaponSize: ["X"], weaponKind: ["ranged"], fireMode: "single", bonus: { dmg: 1.6, fireRate: 0.8, aoeRadius: 1.4 } },
+      { letter: "Y", name: "Salto Balístico", slots: 1, weaponSize: ["X"], weaponKind: ["ranged"], fireMode: "single", bonus: { dmg: 1.4, pierce: 99 } }
     ],
 
     weapon: { ignoresCover: true },
@@ -133,8 +135,9 @@ export const MECHS = {
     tags: ["tech", "ranged", "explosive"],
 
     configs: [
-      { name: "Tático Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.0, fireRate: 1.15, reloadSpd: 1.1 } },
-      { name: "Atirador Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 } }
+      { letter: "A", name: "Tático Duplo", slots: 2, weaponSize: ["S", "M"], weaponKind: ["ranged"], fireMode: "simultaneous", bonus: { fireRate: 1.15, reloadSpd: 1.1 } },
+      { letter: "B", name: "Atirador Pesado", slots: 1, weaponSize: ["L"], weaponKind: ["ranged"], fireMode: "single", bonus: { dmg: 1.35, range: 1.3, fireRate: 0.9 } },
+      { letter: "Y", name: "Corrente Viva", slots: 1, weaponSize: ["S"], weaponKind: ["ranged"], fireMode: "single", bonus: { dmg: 1.1, range: 1.2 } }
     ],
 
     movement: { type: "normal" },
@@ -161,8 +164,9 @@ export const MECHS = {
     tags: ["heavy", "tech", "drone", "support"],
 
     configs: [
-      { name: "Colmeia Multi", maxCapacity: 4, maxWeaponSize: "S", bonus: { fireRate: 1.1, reloadSpd: 1.2, droneDmg: 1.15 } },
-      { name: "Guardião Pesado", maxCapacity: 3, maxWeaponSize: "L", bonus: { dmg: 1.2, range: 1.1, droneHp: 1.25 } }
+      { letter: "A", name: "Colmeia Multi", slots: 4, weaponSize: ["S"], weaponKind: ["ranged"], fireMode: "doubleSequence", bonus: { fireRate: 0.8, reloadSpd: 1.2, droneDmg: 1.15 } },
+      { letter: "B", name: "Guardião Pesado", slots: 1, weaponSize: ["L"], weaponKind: ["ranged"], fireMode: "single", reloadWhileInactive: 0.67, bonus: { dmg: 1.2, range: 1.1, droneHp: 1.25, aoeRadius: 1.3 } },
+      { letter: "Y", name: "Pastor de Drones", slots: 1, weaponSize: ["M"], weaponKind: ["ranged"], fireMode: "drone", bonus: { droneDmg: 1.3 } }
     ],
 
     movement: { canClimbWalls: true },
@@ -206,8 +210,8 @@ export const MECHS = {
     tags: ["light", "fast", "biologic", "melee"],
 
     configs: [
-      { name: "Interceptor de Vespas", maxCapacity: 3, maxWeaponSize: "M", bonus: { spd: 1.15, fireRate: 1.2, cloneLife: 1.3 } },
-      { name: "Assalto Leve", maxCapacity: 2, maxWeaponSize: "S", bonus: { fireRate: 1.35, reloadSpd: 1.25, cloneDmg: 1.2 } }
+      { letter: "A", name: "Interceptor de Vespas", slots: 2, weaponSize: ["S", "M"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", bonus: { spd: 1.15, fireRate: 1.2, cloneLife: 1.3 } },
+      { letter: "B", name: "Assalto Leve", slots: 2, weaponSize: ["S"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", bonus: { spd: 1.25, fireRate: 1.35, reloadSpd: 1.25, cloneDmg: 1.2 } }
     ],
 
     movement: { flies: true },
@@ -249,8 +253,9 @@ export const MECHS = {
     tags: ["heavy", "tank", "armor", "spikes"],
 
     configs: [
-      { name: "Bastião Médio", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.1, hp: 1.15, knockback: 1.2 } },
-      { name: "Titã Duplo", maxCapacity: 4, maxWeaponSize: "M", bonus: { dmg: 1.25, hp: 1.4, fireRate: 0.85 } }
+      { letter: "A", name: "Bastião Médio", slots: 2, weaponSize: ["S", "M"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", autoForm: "small", bonus: { dmg: 1.1, hp: 1.15, knockback: 1.2 } },
+      { letter: "B", name: "Titã Duplo", slots: 2, weaponSize: ["M", "L"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", autoForm: "grown", bonus: { dmg: 1.25, hp: 1.4, fireRate: 0.85 } },
+      { letter: "Y", name: "Arma de Cerco", slots: 1, weaponSize: ["X"], weaponKind: ["ranged"], fireMode: "single", manualOnly: true, bonus: { dmg: 1.5 } }
     ],
 
     specials: {
@@ -281,8 +286,9 @@ export const MECH_CONFIGS = Object.fromEntries(
 
 export const PILOT_CONFIG = {
   name: "Piloto",
-  maxCapacity: 1,
-  maxWeaponSize: "S",
+  slots: 1,
+  weaponSize: ["S"],
+  weaponKind: ["ranged", "melee"],
   bonus: { dmg: 0.8, fireRate: 0.9, reloadSpd: 0.9 },
   tags: ["pilot", "light", "support"]
 };

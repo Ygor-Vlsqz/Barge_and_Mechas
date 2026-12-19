@@ -49,7 +49,30 @@ try {
 } catch {
   vault = { mat: 0, diag: 0 };
 }
+if (!vault || typeof vault !== "object" || Array.isArray(vault)) vault = { mat: 0, diag: 0 };
+vault.mat = Number(vault.mat) || 0;
+vault.diag = Number(vault.diag) || 0;
+vault.wildDiag = Number(vault.wildDiag) || 0;
+vault.diagFragments = { S: 0, M: 0, L: 0, X: 0, ...(vault.diagFragments || {}) };
+vault.mobParts = vault.mobParts || {};
+vault.unlockedWeapons = Array.isArray(vault.unlockedWeapons) ? vault.unlockedWeapons : [];
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
+const vaultSnapshot = () => JSON.parse(JSON.stringify({
+  mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
+  diagFragments: vault.diagFragments, mobParts: vault.mobParts,
+  unlockedWeapons: vault.unlockedWeapons
+}));
+function saveInventory(inventory) {
+  if (!inventory) return;
+  vault.mat = Number(inventory.mat) || 0;
+  vault.diag = Number(inventory.diag) || 0;
+  vault.wildDiag = Number(inventory.wildDiag) || 0;
+  vault.diagFragments = { S: 0, M: 0, L: 0, X: 0, ...(inventory.diagFragments || {}) };
+  vault.mobParts = inventory.mobParts || {};
+  vault.unlockedWeapons = Array.isArray(inventory.unlockedWeapons)
+    ? inventory.unlockedWeapons : vault.unlockedWeapons;
+  saveVault();
+}
 
 const mouse = { x: 0, y: 0 };
 cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
@@ -75,7 +98,7 @@ function getGameCtx() {
     Net,
     blocked, fixPos, pushOut, move,
     mechWidth,
-    fx, say, extracted, showEnd,
+    fx, say, extracted, showEnd, saveInventory,
     EDGES, PW, MW, PMAX
   };
 }
@@ -426,7 +449,6 @@ function s2w(sx, sy) {
 
 // ===================== INTERFACE =====================
 function buildUI() {
-  if (!vault || typeof vault !== "object" || Array.isArray(vault)) vault = { mat: 0, diag: 0 };
 
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
@@ -518,7 +540,7 @@ function buildUI() {
     readLobbySelection();
     S.online = false;
     S.isHost = true;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot() }];
     startAsHost();
   };
   $("b-host").onclick = () => {
@@ -587,7 +609,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot() });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -639,11 +661,10 @@ function showEnd(title, description) {
   $("end").classList.remove("hide");
 }
 
-function extracted(share) {
-  vault.mat += share.mat;
-  vault.diag += share.diag;
-  saveVault();
-  showEnd("🚀 Extração concluída!", `+${share.mat} Mat • +${share.diag} Diag • Ondas: ${VIEW?.wave || 0}`);
+function extracted(data) {
+  saveInventory(data?.inventory);
+  showEnd("🚀 Extração concluída!",
+    `Cofre salvo: ${vault.mat} Mat • Ondas: ${VIEW?.wave || 0}`);
 }
 
 function togglePause() {
@@ -734,7 +755,10 @@ function hostEvent(data) {
         ? data.mechType : "Watcher";
       if (player) {
         player.mechType = type;
-        if (!G) player.paint = normalizePaintColors(data.paint);
+        if (!G) {
+          player.paint = normalizePaintColors(data.paint);
+          if (data.vault) player.vault = data.vault;
+        }
       }
       const gamePlayer = G?.players.find(item => item.id === data.id);
       if (gamePlayer) gamePlayer.mechType = type;
@@ -757,15 +781,15 @@ function hostEvent(data) {
       break;
     case "buy": {
       const buyer = G?.players.find(item => item.id === data.id);
-      if (buyer && canUseBarge(buyer)) buy(getGameCtx(), data.u);
+      if (buyer && canUseBarge(buyer)) buy(getGameCtx(), data.u, buyer);
       break;
     }
     case "repair": {
-      if (!G || G.loot.mat < 20) break;
+      if (!G) break;
       const player = G.players.find(item => item.id === data.id);
       const barge = G.barges[player?.base || 0];
-      if (!barge || !player || !canUseBarge(player)) break;
-      G.loot.mat -= 20;
+      if (!barge || !player || !canUseBarge(player) || player.inventory.mat < 20) break;
+      player.inventory.mat -= 20;
       barge.hp = Math.min(barge.maxHp, barge.hp + 80);
       break;
     }
@@ -800,6 +824,7 @@ function clientEvent(data) {
       Net.peer?.destroy();
       break;
     case "end":
+      saveInventory(data.inventory);
       showEnd(data.title, data.desc);
       break;
     case "devPermission": {
@@ -838,6 +863,7 @@ function startAsHost() {
   if (host) {
     host.mechType = S.selectedMech;
     host.paint = readVaultPaint().colors;
+    host.vault = vaultSnapshot();
   }
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
@@ -1284,7 +1310,7 @@ function devAction(data) {
       }
     },
 
-    mat100: () => { G.loot.mat += 500; say("🛠️ DEV: +500 Mat adicionados", "#38bdf8"); },
+    mat100: () => { G.players.forEach(p => p.inventory.mat += 500); say("🛠️ DEV: +500 Mat adicionados", "#38bdf8"); },
     spawn_carcass: () => {
       G.carcasses.push({
         id: G.nid++,
@@ -1314,13 +1340,13 @@ function devAction(data) {
 
     unlock_wep: () => {
       if (player && Wep?.WEAPONS) {
-        player.unlockedBlueprints = Object.keys(Wep.WEAPONS);
+        player.inventory.unlockedWeapons = Object.keys(Wep.WEAPONS);
         say("🔓 DEV: Todos os blueprints de armas liberados!", "#38bdf8");
       }
     },
     refill_ammo: () => {
-      if (player?.equippedWeapons) {
-        player.equippedWeapons.forEach(w => {
+      if (player?.loadouts) {
+        player.loadouts.flat().forEach(w => {
           w.ammo = w.maxAmmo ?? w.ammo;
           w.reloading = false;
           w.reloadProgress = 0;
@@ -1807,7 +1833,10 @@ function updateHUD(dt) {
     vote: `votação ${Math.ceil(view.timer)}s`
   }[view.phase];
   $("h-wave").textContent = `Onda ${view.wave} • ${phaseText}`;
-  $("h-loot").textContent = `📦 ${view.loot.mat} Mat • 📘 ${view.loot.diag} Diag`;
+  const myInventory = view.players.find(player => player.id === S.myId)?.inventory;
+  $("h-loot").textContent = myInventory
+    ? `📦 ${myInventory.mat} Mat • 🧩 ${Object.values(myInventory.mobParts || {}).reduce((a, b) => a + b, 0)} partes`
+    : "";
 
   const me = myP();
   if (me) {
@@ -1856,7 +1885,7 @@ function updateHUD(dt) {
     const mechConfigs = MECHS[me.mechType]?.configs || [];
     if (hud._configMech !== me.mechType) {
       hud._configMech = me.mechType;
-      hud.setMechConfigs(mechConfigs.map((_, i) => "abxy"[i] || "a"));
+      hud.setMechConfigs(mechConfigs.map(config => (config.letter || "A").toLowerCase()));
     }
     hud.setMechConfig(me.weaponConfigIndex || 0);
     hud.setCarrying(towCount);
@@ -1979,9 +2008,9 @@ function renderTerminal() {
   const view = VIEW;
   if (!view || !setupTerminalShop()) return;
 
-  const { mat, diag } = view.loot;
+  const mat = myP()?.inventory?.mat || 0;
   const info = $("term-info");
-  const summary = `Materiais da expedição: ${mat} Mat • Diagramas: ${diag}`;
+  const summary = `Seu cofre: ${mat} Mat`;
   if (info.textContent !== summary) info.textContent = summary;
   $("b-repair").disabled = mat < 20;
 

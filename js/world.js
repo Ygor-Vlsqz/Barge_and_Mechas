@@ -2,12 +2,29 @@ import { UPG } from "./config.js";
 
 // ============== Criação do estado da partida ==============
 
+function sanitizeInventory(raw, Wep) {
+  const num = value => Math.max(0, Math.min(999999, Math.floor(Number(value) || 0)));
+  const fragments = raw?.diagFragments || {};
+  const mobParts = {};
+  for (const [key, value] of Object.entries(raw?.mobParts || {})) {
+    if (/^[a-z]+:(pink|red|blue|green|orange)$/.test(key)) mobParts[key] = num(value);
+  }
+  const unlocked = Array.isArray(raw?.unlockedWeapons)
+    ? raw.unlockedWeapons.filter(id => Wep.WEAPONS[id]) : [];
+  return {
+    mat: num(raw?.mat), diag: num(raw?.diag), wildDiag: num(raw?.wildDiag),
+    diagFragments: { S: num(fragments.S), M: num(fragments.M), L: num(fragments.L), X: num(fragments.X) },
+    mobParts,
+    unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])]
+  };
+}
+
 export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX }) {
   Fish.enemies.length = 0;
 
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
-    loot: { mat: 15, diag: 0, weaponDiag: 0, wildDiag: 0 }, lvl: {}, parts: {},
+    loot: { mat: 0, diag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
@@ -51,8 +68,11 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       input: {},
 
       weaponConfigIndex: 0,
-      unlockedBlueprints: ["blaster-a", "blaster-b"],
-      equippedWeapons: [Wep.createWeaponInstance("blaster-a")],
+      inventory: sanitizeInventory(entry.vault, Wep),
+      vaultStart: sanitizeInventory(entry.vault, Wep),
+      // Um loadout por configuração; A começa com 1 pistola.
+      loadouts: (baseStats.configs || [{}]).map((_, i) =>
+        i === 0 ? [Wep.createWeaponInstance("blaster-a")] : []),
       furyHive: 0,
       grown: false,
       grownTimer: 0
@@ -60,6 +80,10 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   });
 
   return game;
+}
+
+export function activeWeapons(player) {
+  return player.loadouts?.[player.weaponConfigIndex || 0] || [];
 }
 
 // ============== Atualização do mundo ==============
@@ -84,7 +108,9 @@ export function updateWorld(ctx, dt) {
       if (Math.random() < (e.elite ? 0.35 : 0.08)) {
         const roll = Math.random();
         const kind = roll < 0.10 ? "wild" : (roll < 0.55 ? "weapon" : "upgrade");
-        G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind });
+        const sizeRoll = Math.random();
+        const size = sizeRoll < 0.4 ? "S" : sizeRoll < 0.7 ? "M" : sizeRoll < 0.9 ? "L" : "X";
+        G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind, size });
       }
       for (const p of G.players) if (p.captured === e.id) p.captured = null;
     }
@@ -202,13 +228,20 @@ function updatePlayer(ctx, player, dt) {
 
   const inMecha = player.mode === "mecha";
 
+  const mechConfigs = (ctx.MECHS[mechType] || ctx.MECHS.Watcher).configs || [];
+  if (mechType === "Islander" && player.weaponConfigIndex !== 2) {
+    // A/B automáticas pela forma; Y só ao tentar trocar de configuração.
+    player.weaponConfigIndex = player.grown ? 1 : 0;
+  }
   if (inMecha && (input.mechPrev || input.mechNext || input.mechConfig)) {
-    const configs = (ctx.MECHS[mechType] || ctx.MECHS.Watcher).configs || [];
-    if (configs.length > 1) {
+    if (mechType === "Islander") {
+      player.weaponConfigIndex = player.weaponConfigIndex === 2 ? (player.grown ? 1 : 0) : 2;
+      ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
+    } else if (mechConfigs.length > 1) {
       const dir = input.mechPrev ? -1 : 1;
       player.weaponConfigIndex =
-        ((player.weaponConfigIndex || 0) + dir + configs.length) % configs.length;
-      ctx.fx(player.x, player.y, configs[player.weaponConfigIndex].name, "#7dd3fc");
+        ((player.weaponConfigIndex || 0) + dir + mechConfigs.length) % mechConfigs.length;
+      ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
     }
   }
 
@@ -290,10 +323,11 @@ function updatePlayer(ctx, player, dt) {
   const carcassCount = towIds(player).length;
   const jugglerRateFactor = mechType === "Juggler" ? Math.max(0.2, 1 - carcassCount * 0.04) : 1;
 
-  if (player.equippedWeapons && player.equippedWeapons.length > 0) {
-    updatePlayerWeapons(ctx, player, dt, !!input.fire);
+  const equipped = activeWeapons(player);
+  updatePlayerWeapons(ctx, player, dt, !!input.fire);
+  if (equipped.length > 0) {
     if (input.fire && jugglerRateFactor > 0) {
-      for (const inst of player.equippedWeapons) {
+      for (const inst of equipped) {
         if (inst.active) fireEquippedWeapon(ctx, player, inst, player.aim);
       }
     }
@@ -353,49 +387,54 @@ function updatePlayer(ctx, player, dt) {
 }
 
 function updatePlayerWeapons(ctx, player, dt, isShooting) {
-  const { Wep } = ctx;
-  const config = getPlayerConfig(ctx, player);
-  const bonus = config.bonus || {};
-  const reloadMultiplier = bonus.reloadSpd || 1.0;
+  const { Wep, MECHS } = ctx;
+  const configs = (MECHS[player.mechType] || MECHS.Watcher).configs || [];
+  (player.loadouts || []).forEach((loadout, configIndex) => {
+    const isActive = configIndex === (player.weaponConfigIndex || 0);
+    const config = isActive && player.mode !== "pilot"
+      ? getPlayerConfig(ctx, player)
+      : configs[configIndex] || {};
+    const bonus = config.bonus || {};
+    const reloadMultiplier = (bonus.reloadSpd || 1.0) *
+      (isActive ? 1 : (config.reloadWhileInactive ?? 1));
 
-  for (const inst of player.equippedWeapons) {
-    const def = Wep.WEAPONS[inst.id];
-    if (!def) continue;
-
-    inst.cooldown = Math.max(0, inst.cooldown - dt);
-
-    if (def.reloadType === "magazine") {
-      if (inst.reloading) {
-        inst.reloadProgress += dt * reloadMultiplier;
-        if (inst.reloadProgress >= def.reloadTime) {
-          inst.ammo = def.magSize;
-          inst.reloading = false;
-          inst.reloadProgress = 0;
+    for (const inst of loadout) {
+      const def = Wep.WEAPONS[inst.id];
+      if (!def) continue;
+      inst.cooldown = Math.max(0, inst.cooldown - dt);
+      if (def.reloadType === "magazine") {
+        if (inst.reloading) {
+          inst.reloadProgress += dt * reloadMultiplier;
+          if (inst.reloadProgress >= def.reloadTime) {
+            inst.ammo = def.magSize;
+            inst.reloading = false;
+            inst.reloadProgress = 0;
+          }
         }
-      }
-    } else if (def.reloadType === "bullet") {
-      if (inst.ammo < def.magSize) {
-        inst.reloadProgress += dt * reloadMultiplier;
-        if (inst.reloadProgress >= def.reloadTime) {
-          inst.ammo++;
-          inst.reloadProgress = 0;
-        }
-      }
-    } else if (def.reloadType === "belt") {
-      if (isShooting) {
-        inst.idleTimer = 0;
-      } else {
-        inst.idleTimer += dt;
-        if (inst.idleTimer >= 0.3 && inst.ammo < def.magSize) {
+      } else if (def.reloadType === "bullet") {
+        if (inst.ammo < def.magSize) {
           inst.reloadProgress += dt * reloadMultiplier;
           if (inst.reloadProgress >= def.reloadTime) {
             inst.ammo++;
             inst.reloadProgress = 0;
           }
         }
+      } else if (def.reloadType === "belt") {
+        if (isActive && isShooting) {
+          inst.idleTimer = 0;
+        } else {
+          inst.idleTimer += dt;
+          if (inst.idleTimer >= 0.3 && inst.ammo < def.magSize) {
+            inst.reloadProgress += dt * reloadMultiplier;
+            if (inst.reloadProgress >= def.reloadTime) {
+              inst.ammo++;
+              inst.reloadProgress = 0;
+            }
+          }
+        }
       }
     }
-  }
+  });
 }
 
 function getPlayerConfig(ctx, player) {
@@ -1047,7 +1086,7 @@ function updateLoot(ctx, dt) {
       return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
     if (collected) {
-      onBlueprint(ctx, pickup.kind || "upgrade");
+      onBlueprint(ctx, pickup.kind || "upgrade", pickup.size);
     }
     return !collected;
   });
@@ -1060,7 +1099,8 @@ function updateLoot(ctx, dt) {
       const edge = barge.size / 2;
       if (distance < edge + (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
-        G.loot.mat += value;
+        for (const player of G.players) player.inventory.mat += value;
+        rollMobParts(ctx, carcass);
         for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
         say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
         return false;
@@ -1074,27 +1114,76 @@ function updateLoot(ctx, dt) {
   });
 }
 
-export function onBlueprint(ctx, kind = "upgrade") {
-  const { G, UPG, say } = ctx;
-  G.loot.weaponDiag = G.loot.weaponDiag || 0;
-  G.loot.wildDiag = G.loot.wildDiag || 0;
+export function rollMobParts(ctx, carcass) {
+  const { G, Wep, say } = ctx;
+  const rolls = carcass.elite ? 2 : 1; // elite: 1 garantida + 1 rolagem extra
+  for (let i = 0; i < rolls; i++) {
+    const guaranteed = carcass.elite && i === 0;
+    if (!guaranteed && Math.random() >= 0.4) continue;
+    const totalWeight = Wep.MOB_PARTS.reduce((sum, part) => sum + part.weight, 0);
+    let roll = Math.random() * totalWeight;
+    const part = Wep.MOB_PARTS.find(item => (roll -= item.weight) < 0) || Wep.MOB_PARTS[0];
+    const color = Wep.MOB_COLORS.includes(carcass.type) ? carcass.type : "pink";
+    const key = `${part.id}:${color}`;
+    for (const player of G.players) {
+      player.inventory.mobParts[key] = (player.inventory.mobParts[key] || 0) + 1;
+    }
+    say(`🦴 Parte obtida: ${part.name} (${color})`, "#fbbf24");
+  }
+}
+
+export function onBlueprint(ctx, kind = "upgrade", size = "S") {
+  const { G, UPG, Wep, say } = ctx;
 
   if (kind === "wild") {
-    G.loot.wildDiag++;
-    say("🌟 Diagrama Curinga obtido! (Pode substituir qualquer diagrama)", "#fbbf24");
+    for (const player of G.players) player.inventory.wildDiag++;
+    say("🌟 Diagrama Curinga obtido para todos!", "#fbbf24");
     return;
   }
 
   if (kind === "weapon") {
-    G.loot.weaponDiag++;
-    say(`⚪ Diagrama de Arma coletado! Total: ${G.loot.weaponDiag}`, "#e2e8f0");
+    const fragSize = Wep.DIAGRAM_FRAGMENTS[size] ? size : "S";
+    const needed = Wep.DIAGRAM_FRAGMENTS[fragSize];
+    for (const player of G.players) player.inventory.diagFragments[fragSize]++;
+    // Cada jogador completa a própria coleção; o modelo liberado é o mesmo pra todos.
+    const completers = G.players.filter(player =>
+      player.inventory.diagFragments[fragSize] + player.inventory.wildDiag >= needed);
+    if (!completers.length) {
+      const best = Math.max(...G.players.map(player =>
+        player.inventory.diagFragments[fragSize] + player.inventory.wildDiag));
+      say(`⚪ Fragmento de diagrama ${fragSize}: ${Math.min(best, needed)}/${needed}`, "#e2e8f0");
+      return;
+    }
+    const locked = Object.values(Wep.WEAPONS).filter(def =>
+      def.size === fragSize &&
+      G.players.some(player => !player.inventory.unlockedWeapons.includes(def.id)));
+    if (!locked.length) {
+      for (const player of completers) {
+        player.inventory.diagFragments[fragSize] = 0;
+        player.inventory.mat += 25;
+      }
+      say(`📘 Todos os modelos ${fragSize} já liberados: +25 Mat`);
+      return;
+    }
+    const def = locked[Math.floor(Math.random() * locked.length)];
+    for (const player of completers) {
+      const fromFragments = Math.min(player.inventory.diagFragments[fragSize], needed);
+      player.inventory.diagFragments[fragSize] -= fromFragments;
+      player.inventory.wildDiag -= needed - fromFragments;
+    }
+    for (const player of G.players) {
+      if (!player.inventory.unlockedWeapons.includes(def.id)) {
+        player.inventory.unlockedWeapons.push(def.id);
+      }
+    }
+    say(`🔓 Modelo liberado para todos: ${def.name} (${fragSize})!`, "#38bdf8");
     return;
   }
 
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
-    G.loot.mat += 25;
-    say("📘 Diagrama convertido em 25 Mat");
+    for (const player of G.players) player.inventory.mat += 25;
+    say("📘 Diagrama convertido em 25 Mat para todos");
     return;
   }
   let roll = Math.random() * pool.reduce((sum, upgrade) => sum + upgrade.w, 0);
@@ -1113,47 +1202,58 @@ export function onBlueprint(ctx, kind = "upgrade") {
   }
 }
 
-export function buy(ctx, id) {
+export function buy(ctx, id, buyer = ctx.G.players[0]) {
   const { G, UPG, say } = ctx;
   const upgrade = UPG.find(item => item.id === id);
   const level = G.lvl[id] || 0;
-  if (!upgrade || !level || level >= upgrade.max || G.loot.mat < upgrade.cost * level) return;
-  G.loot.mat -= upgrade.cost * level;
+  if (!upgrade || !level || level >= upgrade.max || !buyer ||
+      buyer.inventory.mat < upgrade.cost * level) return;
+  buyer.inventory.mat -= upgrade.cost * level;
   G.lvl[id] = level + 1;
   if (id === "hull") G.players.forEach(player => player.hp += 40);
   if (id === "barge") G.barges.forEach(barge => barge.hp += 100);
   say(`⬆️ ${upgrade.name} Nv.${level + 1}`, "#7dd3fc");
 }
 
-export function craftWeapon(ctx, player, weaponId) {
-  const { G, Wep, say } = ctx;
+export function craftWeapon(ctx, player, weaponId, configIndex = player.weaponConfigIndex || 0) {
+  const { G, Wep, MECHS, say } = ctx;
   const def = Wep.WEAPONS[weaponId];
   if (!def) return false;
-
-  const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
-  const size = def.size || "medium";
-  const cost = WEAPON_SIZE_COSTS[size] ?? 3;
-
-  const weaponDiag = G.loot.weaponDiag || 0;
-  const wildDiag = G.loot.wildDiag || 0;
-  const totalAvailable = weaponDiag + wildDiag;
-
-  if (totalAvailable < cost) {
-    say(`❌ Diagramas insuficientes para ${def.name} (Porte ${size}): precisa de ${cost}`, "#f87171");
+  if (!player.inventory.unlockedWeapons.includes(weaponId)) {
+    say(`🔒 Modelo não liberado: ${def.name}`, "#f87171");
     return false;
   }
-
-  const usedWeaponDiag = Math.min(weaponDiag, cost);
-  const usedWildDiag = cost - usedWeaponDiag;
-
-  G.loot.weaponDiag -= usedWeaponDiag;
-  G.loot.wildDiag -= usedWildDiag;
-
-  if (!player.unlockedBlueprints.includes(weaponId)) {
-    player.unlockedBlueprints.push(weaponId);
+  const config = (MECHS[player.mechType] || MECHS.Watcher).configs[configIndex];
+  const loadout = player.loadouts[configIndex] || (player.loadouts[configIndex] = []);
+  if (!config || !Wep.canFitWeapons([...loadout.map(w => w.id), weaponId], config)) {
+    say(`❌ ${def.name} não cabe na configuração ${config?.letter || "?"}`, "#f87171");
+    return false;
   }
-
-  say(`🛠️ ${def.name} fabricada! (-${usedWeaponDiag} Prata, -${usedWildDiag} Curinga)`, "#38bdf8");
+  const recipe = Wep.weaponRecipe(def);
+  if (player.inventory.mat < recipe.mat) {
+    say(`❌ Mat insuficiente para ${def.name}: precisa de ${recipe.mat}`, "#f87171");
+    return false;
+  }
+  // Planeja o consumo de partes antes de gastar qualquer coisa.
+  const plan = [];
+  for (const need of recipe.parts) {
+    let remaining = need.qty;
+    const colors = need.color ? [need.color] : Wep.MOB_COLORS;
+    for (const color of colors) {
+      if (!remaining) break;
+      const key = `${need.part}:${color}`;
+      const take = Math.min(player.inventory.mobParts[key] || 0, remaining);
+      if (take > 0) { plan.push([key, take]); remaining -= take; }
+    }
+    if (remaining > 0) {
+      say(`❌ Partes insuficientes para ${def.name}: ${need.part}${need.color ? ` (${need.color})` : ""}`, "#f87171");
+      return false;
+    }
+  }
+  player.inventory.mat -= recipe.mat;
+  for (const [key, take] of plan) player.inventory.mobParts[key] -= take;
+  loadout.push(Wep.createWeaponInstance(weaponId));
+  say(`🛠️ ${def.name} fabricada na configuração ${config.letter}! (-${recipe.mat} Mat)`, "#38bdf8");
   return true;
 }
 
@@ -1216,14 +1316,10 @@ export function handleVote(ctx, id, choice) {
     if (id === ctx.S.myId) return hostEnd(ctx);
     const player = G.players.find(item => item.id === id);
     if (!player) return;
-    const count = G.players.length;
-    const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
-    G.loot.mat -= share.mat;
-    G.loot.diag -= share.diag;
     dropTow(ctx, player);
     G.players = G.players.filter(item => item !== player);
-    Net.sendTo(id, { t: "extracted", ...share });
-    say(`🚀 ${player.name} extraiu com ${share.mat} Mat`, "#fbbf24");
+    Net.sendTo(id, { t: "extracted", inventory: player.inventory });
+    say(`🚀 ${player.name} extraiu`, "#fbbf24");
   } else G.votes[id] = "stay";
   if (G.players.every(player => G.votes[player.id])) endVote(ctx);
 }
@@ -1243,13 +1339,14 @@ export function hostEnd(ctx) {
   Net.broadcast({ t: "hostEnding" });
 
   setTimeout(() => {
-    const count = G.players.length || 1;
-    const share = { mat: Math.floor(G.loot.mat / count), diag: Math.floor(G.loot.diag / count) };
     G.players.forEach(player => {
-      if (player.id !== S.myId) Net.sendTo(player.id, { t: "extracted", ...share });
+      if (player.id !== S.myId) {
+        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory });
+      }
     });
     G.over = true;
-    extracted(share);
+    const host = G.players.find(player => player.id === S.myId);
+    extracted({ inventory: host?.inventory });
   }, S.online ? 5000 : 0);
 }
 
@@ -1257,8 +1354,15 @@ export function gameOver(ctx) {
   const { G, Net, showEnd } = ctx;
   if (G.over) return;
   G.over = true;
-  const message = { t: "end", title: "💀 Barcaça destruída", desc: `Loot perdido. Ondas: ${G.wave}` };
-  Net.broadcast(message);
+  const message = { t: "end", title: "💀 Barcaça destruída", desc: `Loot da expedição perdido. Ondas: ${G.wave}` };
+  // Derrota: cada um mantém só o cofre que trouxe.
+  G.players.forEach(player => {
+    if (player.id !== ctx.S.myId) {
+      Net.sendTo(player.id, { ...message, inventory: player.vaultStart });
+    }
+  });
+  const host = G.players.find(player => player.id === ctx.S.myId);
+  if (host) ctx.saveInventory?.(host.vaultStart);
   showEnd(message.title, message.desc);
 }
 
@@ -1348,12 +1452,14 @@ export function pack(ctx) {
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
-      weapons: (player.equippedWeapons || []).map(w => ({
+      weapons: activeWeapons(player).map(w => ({
         id: w.id,
         ammo: w.ammo,
         maxAmmo: w.maxAmmo,
         reloading: w.reloading
-      }))
+      })),
+      loadouts: (player.loadouts || []).map(loadout => loadout.map(w => w.id)),
+      unlockedBlueprints: player.inventory.unlockedWeapons, inventory: player.inventory
     })),
 
     enemies: G.enemies.map(enemy => ({
