@@ -139,7 +139,7 @@ function getGameCtx() {
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
-        hp: 50000, maxHp: 50000, size: 2, cd: 0 }));
+        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), size: 2, cd: 0 }));
       G.players.forEach((player, index) => {
         const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
         player.mode = travel ? "pilot" : "mecha"; player.x = spawn.x; player.y = spawn.y;

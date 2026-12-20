@@ -36,7 +36,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 50000, maxHp: 50000, size: 2, cd: 0
+    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, size: 2, cd: 0
   }));
 
   game.players = roster.map((entry, index) => {
@@ -1043,7 +1043,8 @@ function updateBarges(ctx, dt) {
   G.barges.forEach((barge, index) => {
     const players = G.players.filter(player => player.base === index);
     barge.size = Math.min(5, 2 + Math.floor(players.length / 2));
-    barge.maxHp = 500 + 100 * L(ctx, "barge");
+    barge.maxHp = 5000 + 500 * L(ctx, "barge");
+    barge.hp = Math.min(barge.hp, barge.maxHp);
     if (L(ctx, "turret") && (barge.cd -= dt) <= 0) {
       const enemy = nearestEnemy(ctx, barge, 8);
       if (enemy) {
@@ -1561,8 +1562,9 @@ export function buy(ctx, id, buyer = ctx.G.players[0]) {
       buyer.inventory.mat < upgrade.cost * level) return;
   buyer.inventory.mat -= upgrade.cost * level;
   G.lvl[id] = level + 1;
+  if (id === "barge") for (const barge of G.barges) barge.hp += 100;
   if (id === "hull") G.players.forEach(player => player.hp += 40);
-  if (id === "barge") G.barges.forEach(barge => barge.hp += 100);
+  if (id === "barge") G.barges.forEach(barge => barge.hp += 500);
   say(`⬆️ ${upgrade.name} Nv.${level + 1}`, "#7dd3fc");
 }
 
