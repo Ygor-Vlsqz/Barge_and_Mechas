@@ -967,7 +967,7 @@ function useSpecial2(ctx, player, input) {
     }
     case "Watcher": {
       damageEnemiesInRadius(ctx, player.x, player.y, 3.2, st.dmg * 1.5, player.id);
-      player.hp = Math.min(player.maxHp, player.hp + 55);
+      player.hp = Math.min(player.maxHp, player.hp + player.maxHp * 0.15);
       player.special2Cd = 10;
       fx(player.x, player.y, "CALOR + REPARO", "#fb923c");
       return;
@@ -1562,7 +1562,6 @@ export function buy(ctx, id, buyer = ctx.G.players[0]) {
       buyer.inventory.mat < upgrade.cost * level) return;
   buyer.inventory.mat -= upgrade.cost * level;
   G.lvl[id] = level + 1;
-  if (id === "barge") for (const barge of G.barges) barge.hp += 100;
   if (id === "hull") G.players.forEach(player => player.hp += 40);
   if (id === "barge") G.barges.forEach(barge => barge.hp += 500);
   say(`⬆️ ${upgrade.name} Nv.${level + 1}`, "#7dd3fc");
