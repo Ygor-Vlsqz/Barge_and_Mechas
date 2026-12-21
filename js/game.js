@@ -10,7 +10,7 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 
 import { createInputManager } from "./input-manager.js";
 import {
-  ISO, DEV_CODE, SAVE_KEY, EDGES, COLORS, PMAX, MW, PW, FISH,
+  ISO, DEV_CODE, SAVE_KEY, GAME_VERSION, EDGES, COLORS, PMAX, MW, PW, FISH,
   PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, PAINT_PACKS, UPG
 } from "./config.js";
 import {
@@ -815,6 +815,7 @@ function buildUI() {
   <div id="room"></div>
   <button id="b-start" class="hide">🚀 Iniciar Expedição</button>
   <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
+  <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
 </div></div>
 <div id="hud" class="hide">
   <span id="h-wave"></span>
