@@ -123,8 +123,10 @@
     const biome = BIOMES[opts.biome] ? opts.biome : keys[Math.floor(rng() * keys.length)];
     const B = BIOMES[biome];
 
-    // Tamanho: mínimo 20 + 20*jogadores; um dos eixos pode ser até 50% maior
-    const base = 20 + 20 * players;
+    // Tamanho: 3x as dimensões antigas (mínimo 60 + 60*jogadores; solo 120x120,
+    // um dos eixos pode ser até 50% maior). Área 9x: features escalam por AREA_K,
+    // renderização já é recortada pela câmera, então o custo é na geração.
+    const base = (20 + 20 * players) * 3;
     let W = base, H = base;
     const ext = Math.round(base * rng() * .5);
     if (rng() < .5) W += ext; else H += ext;

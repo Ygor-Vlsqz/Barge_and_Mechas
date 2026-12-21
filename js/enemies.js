@@ -275,7 +275,7 @@ export function pickTypeForWave(wave = 1) {
 /**
  * Spawna um inimigo ou bando decentralizado, lidando com tentativas de mapa e posicionamento.
  */
-export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isBlocked = null, fixPos = null, forcedType = null }) {
+export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isBlocked = null, fixPos = null, forcedType = null, sectorAngle = null, minDistance = 0 }) {
   const type = forcedType || pickTypeForWave(wave);
   if (!TYPES[type]) return null;
 
@@ -299,11 +299,19 @@ export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isB
   if (!anchor || !map) return;
   const targetZ = map.gz ? map.gz(anchor.x, anchor.y) : 0;
 
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const angle = Math.random() * Math.PI * 2;
-    const distance = 18 + Math.random() * 8;
-    const x = Math.max(1.5, Math.min(map.w - 1.5, anchor.x + Math.cos(angle) * distance));
-    const y = Math.max(1.5, Math.min(map.h - 1.5, anchor.y + Math.sin(angle) * distance));
+  // Leva ocupa um ângulo/setor por vez (sectorAngle ± ~20°) e nasce a pelo
+  // menos minDistance tiles da barcaça (40 nas ondas). Sem clamp: posição
+  // fora do mapa ou perto demais é rejeitada, não puxada pra dentro.
+  const baseDistance = Math.max(18, minDistance);
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const angle = sectorAngle == null
+      ? Math.random() * Math.PI * 2
+      : sectorAngle + (Math.random() * 2 - 1) * 0.35;
+    const distance = baseDistance + Math.random() * 8;
+    const x = anchor.x + Math.cos(angle) * distance;
+    const y = anchor.y + Math.sin(angle) * distance;
+    if (x < 1.5 || y < 1.5 || x > map.w - 1.5 || y > map.h - 1.5) continue;
+    if (Math.hypot(x - anchor.x, y - anchor.y) < minDistance) continue;
 
     if (isBlocked && isBlocked(x, y, 1, false, targetZ)) continue;
 

@@ -66,6 +66,7 @@ vault.weaponBonus = vault.weaponBonus || {};
 vault.mechBonus = vault.mechBonus || {};
 vault.fruitEffect = vault.fruitEffect || null;
 vault.offerings = vault.offerings || {};
+vault.pilotColor = /^#[0-9a-f]{6}$/i.test(vault.pilotColor || "") ? vault.pilotColor : COLORS[0];
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
@@ -139,7 +140,8 @@ function getGameCtx() {
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
-        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0 }));
+        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0,
+        shield: G.barges[0]?.shield ?? 1000, maxShield: 1000, shieldCd: G.barges[0]?.shieldCd || 0 }));
       G.players.forEach((player, index) => {
         const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
         player.mode = travel ? "pilot" : "mecha"; player.x = spawn.x; player.y = spawn.y;
@@ -782,6 +784,8 @@ function buildUI() {
   <button id="b-vault">🎒 Cofre / Arsenal</button>
   <input id="in-name" placeholder="Seu nome" maxlength="12">
   ${$("tpl-mech-paint")?.innerHTML ?? ""}
+  <label for="sel-pilot-color">Cor do piloto</label>
+  <select id="sel-pilot-color"></select>
   <label for="sel-dev">Plataforma</label>
   <select id="sel-dev">
     <option value="auto">Dispositivo: Auto</option>
@@ -894,6 +898,20 @@ function buildUI() {
   $("v-diag").textContent = vault.diag;
   $("in-name").value = localStorage.getItem("mbarge_name") || "";
   $("sel-mech").value = S.selectedMech;
+  const pilotColorSelect = $("sel-pilot-color");
+  COLORS.forEach((color, index) => {
+    const option = document.createElement("option");
+    option.value = color;
+    option.textContent = `■ Cor ${index + 1}`;
+    option.style.color = color;
+    pilotColorSelect.append(option);
+  });
+  pilotColorSelect.value = vault.pilotColor;
+  pilotColorSelect.onchange = e => {
+    vault.pilotColor = e.target.value;
+    saveVault();
+    if (S.online && !S.isHost) sendMechChoice();
+  };
   bindPaintLobby();
 
   $("sel-input").onchange = e => S.inputMode = e.target.value;
@@ -905,7 +923,7 @@ function buildUI() {
     readLobbySelection();
     S.online = false;
     S.isHost = true;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() }];
     startAsHost();
   };
   $("b-host").onclick = () => {
@@ -1002,7 +1020,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, pilotColor: vault.pilotColor, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -1093,6 +1111,8 @@ function toggleTerminal() {
     return;
   }
   term.classList.remove("hide");
+  activeHud().disable();
+  updateHUD._controlsOn = false;
   act({ t: "terminalOpen" }); // apaga a luz roxa de novidade
   renderTerminal();
 }
@@ -1150,6 +1170,7 @@ function hostEvent(data) {
       if (player) {
         player.mechType = type;
         if (!G) {
+          if (/^#[0-9a-f]{6}$/i.test(data.pilotColor || "")) player.pilotColor = data.pilotColor;
           player.paint = normalizePaintColors(data.paint);
           if (data.vault) player.vault = data.vault;
           if (Array.isArray(data.loadouts)) player.loadouts = data.loadouts;
@@ -1289,6 +1310,7 @@ function startAsHost() {
   const host = S.roster.find(item => item.id === S.myId);
   if (host) {
     host.mechType = S.selectedMech;
+    host.pilotColor = vault.pilotColor;
     host.paint = readVaultPaint().colors;
     host.vault = vaultSnapshot();
     host.loadouts = mechLoadouts(S.selectedMech);
@@ -1308,6 +1330,7 @@ function beginGame(seed, roster) {
   mobileHud.disable();
   pcHud.disable();
   activeHud().enable();
+  updateHUD._controlsOn = true;
 
 
   const localIndex = Math.max(0, roster.findIndex(item => item.id === S.myId));
@@ -1367,7 +1390,7 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
   for (const block of G.blocks) {
     if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
-  for (const barge of G.barges) {
+  for (const barge of air ? [] : G.barges) {
     const halfW = (barge.w || 6) / 2, halfD = (barge.d || 8) / 2;
     if (x + half > barge.x - halfW && x - half < barge.x + halfW
       && y + half > barge.y - halfD && y - half < barge.y + halfD) return true;
@@ -1931,6 +1954,11 @@ function drawTile(tile, gx, gy, z, alpha) {
   } else {
     diamond(point.x, point.y, ISO.W * zoom, height, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
+  // Chão xadrez sem sprite novo: tile ímpar ganha véu suave sobre o sprite.
+  if ((gx + gy) % 2 !== 0) {
+    ctx.globalAlpha = alpha;
+    diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,0,0,0.10)", null);
+  }
   ctx.globalAlpha = previousAlpha;
 }
 
@@ -1982,18 +2010,52 @@ function drawBarge(barge) {
     diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
   }
 
+  // Escudo ao redor da barcaça (gráfico existente), opacidade pelo nível.
+  const shieldFrac = Math.max(0, Math.min(1,
+    (barge.shield || 0) / (barge.maxShield || 1000)));
+  if (shieldFrac > 0) {
+    const shieldImage = img("sprites/effects/shield1.png");
+    if (shieldImage) {
+      ctx.save();
+      ctx.globalAlpha = 0.18 + 0.5 * shieldFrac;
+      const shieldW = width * 1.12;
+      const shieldH = (baseY - topY) * 1.05;
+      ctx.drawImage(shieldImage, point.x - shieldW / 2,
+        baseY - shieldH, shieldW, shieldH);
+      ctx.restore();
+    }
+  }
+
   // Luzes de estado em flash. Prioridade: vermelha > amarela > roxa.
-  const hostileNear = (VIEW?.enemies || []).some(enemy =>
-    !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
+  // Com hostis por perto, os flashes brilham mais fortes deslocados na
+  // direção de onde eles vêm (vetor médio ponderado pela proximidade).
+  const hostiles = (VIEW?.enemies || []).filter(enemy =>
+    !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 16);
+  const hostileNear = hostiles.some(enemy =>
+    Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
   const light = barge.hp < barge.maxHp * 0.25 ? "#ff2222"
     : hostileNear ? "#ffcc00"
     : barge.novelty ? "#bb55ff" : null;
   if (light) {
     const t = performance.now() / 140;
+    let dirX = 0, dirY = 0;
+    for (const enemy of hostiles) {
+      const dx = enemy.x - barge.x, dy = enemy.y - barge.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const weight = 1 / Math.max(2, dist);
+      // Direção do mundo -> tela isométrica.
+      dirX += (dx - dy) / dist * weight;
+      dirY += (dx + dy) / 2 / dist * weight;
+    }
+    const dirLen = Math.hypot(dirX, dirY);
+    if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
     const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
     spots.forEach(([fx, fy], index) => {
-      drawFlash(point.x + fx * width, topY + fy * (baseY - topY),
-        light, Math.max(6, width * 0.022), t + index * 1.7);
+      const alignment = dirLen > 0 ? Math.max(0, fx * dirX + (fy - 0.45) * dirY) : 0;
+      drawFlash(point.x + (fx + dirX * 0.10) * width,
+        topY + (fy + dirY * 0.08) * (baseY - topY),
+        light, Math.max(6, width * 0.022) * (1 + alignment * 1.6),
+        t + index * 1.7);
     });
   }
 
@@ -2002,6 +2064,9 @@ function drawBarge(barge) {
   ctx.textAlign = "center";
   ctx.fillText("BARCAÇA", point.x, topY - 14);
   bar(point.x, topY - 8, barge.hp / barge.maxHp, "#38bdf8");
+  if ((barge.maxShield || 0) > 0) {
+    bar(point.x, topY - 15, shieldFrac, "#67e8f9");
+  }
 }
 
 function drawMech(player) {
@@ -2063,12 +2128,32 @@ function drawMech(player) {
   }
 }
 
+const PILOT_TINT_CACHE = new Map();
+function tintedPilot(image, path, color) {
+  const key = `${path}|${color}`;
+  if (PILOT_TINT_CACHE.has(key)) return PILOT_TINT_CACHE.get(key);
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth || 256;
+  canvas.height = image.naturalHeight || 512;
+  const tintCtx = canvas.getContext("2d");
+  if (!tintCtx) return image;
+  tintCtx.drawImage(image, 0, 0);
+  tintCtx.globalCompositeOperation = "source-atop";
+  tintCtx.globalAlpha = 0.45;
+  tintCtx.fillStyle = color;
+  tintCtx.fillRect(0, 0, canvas.width, canvas.height);
+  if (PILOT_TINT_CACHE.size > 64) PILOT_TINT_CACHE.clear();
+  PILOT_TINT_CACHE.set(key, canvas);
+  return canvas;
+}
+
 function drawPilot(player) {
   if (player.respawn > 0) return;
   const pilot = player.pilot;
-  const point = ws(pilot.x, pilot.y);
+  const pilotColor = player.pilotColor || player.color;
+  const point = ws(pilot.x, pilot.y, pilot.z || 0);
   // Anel colorido no chão para identificar o jogador
-  ell(pilot.x, pilot.y, 0.35, player.color + "66");
+  ell(pilot.x, pilot.y, 0.35, pilotColor + "66");
 
   // Direção na tela a partir do ângulo no mundo (projeção isométrica)
   const ang = pilot.ang || 0;
@@ -2078,12 +2163,14 @@ function drawPilot(player) {
   const flip = screenX < 0;
   const frame = pilot.moving ? Math.floor(performance.now() / 110) % 10 : 0;
   const anim = pilot.moving ? `Run${frame}` : "Idle0";
-  const image = img(`sprites/actors/agent/Human_${dir}_${anim}.png`);
+  const pilotPath = `sprites/actors/agent/Human_${dir}_${anim}.png`;
+  const rawImage = img(pilotPath);
+  const image = rawImage ? tintedPilot(rawImage, pilotPath, pilotColor) : null;
 
   if (!image) {
     ctx.beginPath();
     ctx.arc(point.x, point.y - 14 * zoom, Math.max(4, 14 * zoom), 0, 6.29);
-    ctx.fillStyle = player.color;
+    ctx.fillStyle = pilotColor;
     ctx.fill();
     bar(point.x, point.y - 34 * zoom, pilot.hp / PMAX, "#fbbf24");
     return;
@@ -2213,7 +2300,8 @@ function render() {
   if (actor) {
     cam.x += (actor.x - cam.x) * 0.12;
     cam.y += (actor.y - cam.y) * 0.12;
-    const actorZ = MAP.gz(actor.x, actor.y) + (me.mode === "mecha" ? (me.z || 0) : 0);
+    const actorZ = MAP.gz(actor.x, actor.y)
+      + (me.mode === "mecha" ? (me.z || 0) : (me.pilot.z || 0));
     cam.z = (cam.z || 0) + (actorZ - (cam.z || 0)) * 0.12;
   }
 
@@ -2472,7 +2560,8 @@ function updateHUD(dt) {
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
       : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
-        (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "");
+        (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "") +
+        ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}`;
 
     const travelState = view.travel?.state;
     if (travelState === "found" || travelState === "anomaly") {
@@ -2531,8 +2620,9 @@ function updateHUD(dt) {
       };
     }));
     hud.setCarrying(towCount);
-    hud.setEnabled("pickup", inMecha);
-    hud.setEnabled("jump", inMecha);
+    hud.setInteractReady?.(canUseTerminal());
+    hud.setEnabled("pickup", true);
+    hud.setEnabled("jump", true);
     hud.setEnabled("special1", inMecha);
     hud.setEnabled("special2", inMecha);
     hud.setEnabled("special3", inMecha);
@@ -2546,9 +2636,19 @@ function updateHUD(dt) {
       `Ondas sobrevividas: ${view.wave}. Quem extrair leva sua parte do loot. Tempo: ${Math.ceil(view.timer)}s`
       + (S.isHost ? " — Você é o host: se extrair, a partida acaba para todos." : "");
   }
-  if (!$("term").classList.contains("hide")) {
+  const termOpen = !$("term").classList.contains("hide");
+  if (termOpen) {
     if (canUseTerminal()) renderTerminal();
     else $("term").classList.add("hide");
+  }
+  // Controles de movimentar/usar somem com o menu da barcaça ativo.
+  const controlsVisible = $("term").classList.contains("hide") && !ended && !!MAP;
+  if (controlsVisible && !updateHUD._controlsOn) {
+    activeHud().enable();
+    updateHUD._controlsOn = true;
+  } else if (!controlsVisible && updateHUD._controlsOn) {
+    activeHud().disable();
+    updateHUD._controlsOn = false;
   }
 }
 
@@ -2582,6 +2682,12 @@ function setupTerminalShop() {
       align-content: start; min-height: 0; overflow-y: auto;
       overscroll-behavior-y: contain; touch-action: pan-y;
     }
+    #term-weapons {
+      display: flex; flex-direction: column; gap: 10px;
+      min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
+      touch-action: pan-y; -webkit-overflow-scrolling: touch; padding-right: 2px;
+    }
+    #term-weapons.hide { display: none; }
     #term .terminal-upgrade {
       display: flex; flex-direction: column; gap: 6px; min-width: 0;
       padding: 10px; border: 1px solid #334155; border-radius: 8px; overflow-wrap: anywhere;

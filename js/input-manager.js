@@ -197,6 +197,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       special1: !!(edges.special1 || mobSpecial1 || keys["1"] || gamepad?.special),
       special2: !!(edges.special2 || mobSpecial2 || keys["2"] || gamepad?.special2),
       special3: !!(edges.special3 || mobSpecial3 || keys["3"] || gamepad?.special3),
+      meleeMode: !!hud.meleeMode,
       mechPrev: !!edges.mechPrev,
       mechConfig: !!edges.mechConfig,
       mechNext: !!edges.mechNext,

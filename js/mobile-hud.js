@@ -42,16 +42,19 @@ const CFG = {
     nub: "joystick_hexagon_nub_b",
     nubHighlight: "joystick_hexagon_nub_highlight"
   },
-  orbit: 150,
+  orbit: 165,
   orbitMove: 150,
   buttons: {
-    special1: { ang: -40, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
+    // Ângulo entre os botões da órbita aumentado pra não se sobreporem.
+    special1: { ang: -55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
     special2: { ang:   0, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_fire",         hold: true },
-    special3: { ang:  40, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
-    pickup:   { ang: -90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved" },
-    drop:     { ang:  90, shape: "button_hexagon",      highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
+    special3: { ang:  55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
+    pickup:   { ang: -115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved" },
+    drop:     { ang:  115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
     jump:     { ang: 180, shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide", icon: "icon_jump" }
   },
+  // Button Bean maior acima dos botões da órbita: ativa o modo corpo a corpo.
+  melee: { shape: "button_bean", highlight: "button_bean_highlight", label: "⚔️" },
   toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
   topBar: {
     top: 155,
@@ -76,6 +79,9 @@ const CSS = `
 #mhud .mh.not-ready{filter:saturate(0.35) brightness(0.7)}
 #mhud .mh.on{filter:brightness(1.25) drop-shadow(0 0 8px #b447fd)}
 #mhud .mh.carry{filter:drop-shadow(0 0 6px #22c55e)}
+#mhud .mh.interact-ready{filter:brightness(2.1) saturate(0.15) drop-shadow(0 0 14px #ffffff)}
+#mhud .mh.melee-on{filter:brightness(1.35) drop-shadow(0 0 14px #f59e0b)}
+#mhud .mh .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:52px;z-index:2;pointer-events:none;text-shadow:0 2px 6px #000}
 #mhud .stick{width:256px;height:256px}
 #mhud .knob{position:absolute;width:128px;height:128px;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
 #mhud .button_bean{width:128px;height:84px;border-radius:42px}
@@ -97,7 +103,7 @@ const CSS = `
 const state = {
   move: { x: 0, y: 0 },
   aim: { x: 0, y: 0, on: false },
-  edges: {}, held: {},
+  edges: {}, held: {}, meleeMode: false,
   mechConfigs: [...MECH_CONFIG_ICONS],
   mechConfigIdx: 0
 };
@@ -182,6 +188,10 @@ function button(name, cfg, onPress) {
     const iconSize = Math.round(Math.min(size.w, size.h) * 0.6);
     setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
   }
+  if (cfg.label) {
+    const label = make("btn-label", el);
+    label.textContent = cfg.label;
+  }
 
   const mask = document.createElement("div");
   mask.className = "cd-mask";
@@ -229,6 +239,12 @@ function build() {
 
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
+  button("melee", CFG.melee, () => {
+    state.meleeMode = !state.meleeMode;
+    els.melee?.classList.toggle("melee-on", state.meleeMode);
+  });
+  els.melee.style.transform =
+    "translate(-50%,-50%) scale(calc(var(--mhud-scale) * 1.45))";
 
   button("mechPrev", CFG.topBar.prev, () => {
     if (!state.mechConfigs.length) return;
@@ -272,6 +288,9 @@ function layout() {
     place(els[name], x, y);
     els[name].style.setProperty("--r", `${cfg.shape.includes("bean") ? cfg.ang : 0}deg`);
   }
+
+  // Button Bean de corpo a corpo: maior, acima dos botões da órbita.
+  if (els.melee) place(els.melee, fx, fy - orbit - 120 * scale);
 
   const orbitMove = CFG.orbitMove * scale;
   const tcfg = CFG.toggle;
@@ -358,7 +377,19 @@ export const mobileHud = {
     root.style.display = "block";
     layout();
   },
-  disable() { if (root) root.style.display = "none"; },
+  disable() {
+    if (root) root.style.display = "none";
+    state.move.x = state.move.y = 0;
+    state.aim.on = false;
+    state.edges = {}; state.held = {};
+  },
+  setInteractReady(ready) {
+    els.pickup?.classList.toggle("interact-ready", !!ready);
+  },
+  setMeleeMode(on) {
+    state.meleeMode = !!on;
+    els.melee?.classList.toggle("melee-on", state.meleeMode);
+  },
   layout,
   setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
   setWeapons(list) { if (els.weapons) setWeapons(list, els.weapons); },
@@ -421,6 +452,7 @@ export const mobileHud = {
       mechPrev: !!state.edges.mechPrev,
       mechConfig: !!state.edges.mechConfig,
       mechNext: !!state.edges.mechNext,
+      meleeMode: !!state.meleeMode,
       mechConfigIndex: state.mechConfigIdx,
       mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };

@@ -36,7 +36,8 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: 6, d: 8, novelty: false, cd: 0
+    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: 6, d: 8, novelty: false, cd: 0,
+    shield: 1000, maxShield: 1000, shieldCd: 0
   }));
 
   game.players = roster.map((entry, index) => {
@@ -53,6 +54,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       id: entry.id,
       name: entry.name,
       color: COLORS[index],
+      pilotColor: /^#[0-9a-f]{6}$/i.test(entry.pilotColor || "") ? entry.pilotColor : COLORS[index],
       base: baseIndex,
       mechType,
       mode: "mecha",
@@ -67,7 +69,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       upgrades,
       wreck: 0,
       respawn: 0,
-      pilot: { x: spawn.x, y: spawn.y, hp: pilotMaxHp, maxHp: pilotMaxHp, ang: 0 },
+      pilot: { x: spawn.x, y: spawn.y, z: 0, vz: 0, onBarge: false, hp: pilotMaxHp, maxHp: pilotMaxHp, ang: 0 },
       cd: 0,
       specialCd: 0,
       special2Cd: 0,
@@ -99,6 +101,14 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
 
 export function activeWeapons(player) {
   return player.loadouts?.[player.weaponConfigIndex || 0] || [];
+}
+
+// Altura do convés da barcaça: quem pula e pousa sobre o footprint 6x8
+// fica em cima dela (z = DECK_Z) e pode andar pelo convés e descer.
+export const DECK_Z = 1.1;
+export function overBargeDeck(barge, actor) {
+  return Math.abs(actor.x - barge.x) < (barge.w || 6) / 2
+    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2;
 }
 
 // ============== Atualização do mundo ==============
@@ -252,7 +262,8 @@ function updatePlayer(ctx, player, dt) {
   if (input.toggle) {
     if (player.mode === "mecha") {
       player.mode = "pilot";
-      Object.assign(player.pilot, { x: player.x, y: player.y + 1.2 });
+      Object.assign(player.pilot, { x: player.x, y: player.y + 1.2,
+        z: player.onBarge ? DECK_Z : 0, vz: 0, onBarge: !!player.onBarge });
       fixPos(player.pilot, ctx.PW);
       dropTow(ctx, player);
     } else if (player.wreck <= 0 && Math.hypot(player.pilot.x - player.x, player.pilot.y - player.y) < 2.2) {
@@ -346,7 +357,31 @@ function updatePlayer(ctx, player, dt) {
       }
     }
   }
-  if (inMecha && input.jump && player.z <= 0 && player.dash <= 0) {
+  // Piloto pula (inclusive pra cima da barcaça).
+  if (!inMecha && input.jump && (player.pilot.z || 0) <= (player.pilot.onBarge ? DECK_Z : 0) + 0.01
+    && !player.pilot.vz) {
+    player.pilot.vz = 7.5;
+    player.pilot.onBarge = false;
+  }
+  if (!inMecha && (player.pilot.z > 0 || player.pilot.vz)) {
+    const pilot = player.pilot;
+    pilot.vz -= 18 * dt;
+    pilot.z += pilot.vz * dt;
+    const deck = G.barges.find(barge => overBargeDeck(barge, pilot));
+    if (deck && pilot.vz <= 0 && pilot.z <= DECK_Z && pilot.z > DECK_Z - 0.6) {
+      pilot.z = DECK_Z; pilot.vz = 0; pilot.onBarge = true;
+    } else if (pilot.z <= 0) {
+      pilot.z = 0; pilot.vz = 0; pilot.onBarge = false;
+    } else if (!deck) {
+      pilot.onBarge = false;
+    }
+  }
+  if (!inMecha && player.pilot.onBarge) {
+    const deck = G.barges.find(barge => overBargeDeck(barge, player.pilot));
+    if (!deck) { player.pilot.onBarge = false; player.pilot.vz = 0; }
+    else player.pilot.z = DECK_Z;
+  }
+  if (inMecha && input.jump && player.z <= (player.onBarge ? DECK_Z : 0) + 0.01 && player.dash <= 0) {
     player.vz = (mechType === "Skipper" && player.weaponConfigIndex === 2 ? 11 : 6)
       + L(ctx, "jump") * 0.8;
     if (mechType === "Skipper") player.skipperJumped = true;
@@ -363,7 +398,11 @@ function updatePlayer(ctx, player, dt) {
   if (player.z > 0 || player.vz) {
     player.vz -= 18 * dt;
     player.z += player.vz * dt;
-    if (player.z <= 0) {
+    const deck = G.barges.find(barge => overBargeDeck(barge, player));
+    if (deck && player.vz <= 0 && player.z <= DECK_Z && player.z > DECK_Z - 0.7) {
+      player.z = DECK_Z; player.vz = 0; player.onBarge = true;
+    } else if (player.z <= 0) {
+      player.onBarge = false;
       if (blocked(player.x, player.y, ctx.MW, false, null)) {
         player.z = 0.05;
         player.vz = 3;
@@ -383,7 +422,9 @@ function updatePlayer(ctx, player, dt) {
     }
   }
 
-  const isFlying = inMecha && (mechType === "Roamer" || mechType === "Stinger" || player.z > 0.15);
+  const isFlying = inMecha
+    ? (mechType === "Roamer" || mechType === "Stinger" || player.z > 0.15)
+    : ((player.pilot.z || 0) > 0.15 || !!player.pilot.onBarge);
   const moving = Math.hypot(input.mx || 0, input.my || 0) > 0.05;
   player.pilot.moving = !inMecha && moving;
   const mechBonus = player.upgrades?.mechBonus?.[mechType] || {};
@@ -419,6 +460,9 @@ function updatePlayer(ctx, player, dt) {
     } else player.captured = null;
   }
 
+  if (inMecha && player.onBarge && !G.barges.some(barge => overBargeDeck(barge, player))) {
+    player.onBarge = false; player.vz = 0;
+  }
   const auto = nearestEnemy(ctx, activeActor, 10);
   player.aim = input.ax != null && (input.ax || input.ay)
     ? Math.atan2(input.ay, input.ax)
@@ -431,16 +475,39 @@ function updatePlayer(ctx, player, dt) {
   const carcassCount = towIds(player).length;
   const jugglerRateFactor = mechType === "Juggler" ? Math.max(0.2, 1 - carcassCount * 0.04) : 1;
 
-  const equipped = activeWeapons(player);
-  updatePlayerWeapons(ctx, player, dt, !!input.fire);
+  const equipped = inMecha ? activeWeapons(player) : [];
+  updatePlayerWeapons(ctx, player, dt, !!input.fire && inMecha);
   // Tiros pendentes (sequência dupla do Teacher A)
-  if (player.pendingShots?.length) {
+  if (inMecha && player.pendingShots?.length) {
     for (const pending of player.pendingShots) pending.t -= dt;
     const ready = player.pendingShots.filter(pending => pending.t <= 0);
     player.pendingShots = player.pendingShots.filter(pending => pending.t > 0);
     for (const pending of ready) fireEquippedWeapon(ctx, player, pending.inst, pending.aim, true);
   }
-    if (input.fire && mechType === "Opressor" && player.weaponConfigIndex === 2) {
+    if (input.fire && inMecha && input.meleeMode) {
+      // Modo corpo a corpo: atirar usa só as armas melee da config ativa;
+      // sem melee equipada, golpe básico do mecha.
+      const meleeWeapons = equipped.filter(inst => ctx.Wep.WEAPONS[inst.id]?.kind === "melee");
+      if (meleeWeapons.length) {
+        for (const inst of meleeWeapons) {
+          if (inst.active) fireEquippedWeapon(ctx, player, inst, player.aim);
+        }
+      } else if ((player.meleeCd = Math.max(0, (player.meleeCd || 0) - dt)) <= 0) {
+        player.meleeCd = 0.45;
+        for (const enemy of G.enemies) {
+          const dx = enemy.x - player.x, dy = enemy.y - player.y;
+          if (Math.hypot(dx, dy) > 2.2 + enemy.w / 2) continue;
+          const diff = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - player.aim),
+            Math.cos(Math.atan2(dy, dx) - player.aim)));
+          if (diff > 0.8) continue;
+          damageEnemy(ctx, enemy, 35, "#fbbf24", player.id);
+          enemy.kx = (enemy.kx || 0) + Math.cos(player.aim) * 4;
+          enemy.ky = (enemy.ky || 0) + Math.sin(player.aim) * 4;
+        }
+        fx(player.x + Math.cos(player.aim) * 1.4, player.y + Math.sin(player.aim) * 1.4,
+          "⚔️", "#fbbf24");
+      }
+    } else if (input.fire && inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2) {
       const maxDiscs = 3 + (player.chakramBonus || 0);
       const mine = G.chakrams.filter(disc => disc.owner === player.id).length;
       player.cd -= dt;
@@ -1044,6 +1111,13 @@ function updateBarges(ctx, dt) {
     barge.w = 6; barge.d = 8; // tamanho fixo 6x8, sem crescer por jogadores
     barge.maxHp = 5000 + 500 * L(ctx, "barge");
     barge.hp = Math.min(barge.hp, barge.maxHp);
+    // Escudo da barcaça: regenera após 5s sem tomar dano.
+    barge.maxShield = 1000;
+    if (barge.shield == null) barge.shield = barge.maxShield;
+    barge.shieldCd = Math.max(0, (barge.shieldCd || 0) - dt);
+    if (barge.shieldCd <= 0) {
+      barge.shield = Math.min(barge.maxShield, barge.shield + 80 * dt);
+    }
     if (L(ctx, "turret") && (barge.cd -= dt) <= 0) {
       const enemy = nearestEnemy(ctx, barge, 8);
       if (enemy) {
@@ -1058,8 +1132,8 @@ function updateBarges(ctx, dt) {
       }
     }
     for (const player of G.players) {
-      ctx.pushOut(player, barge);
-      ctx.pushOut(player.pilot, barge);
+      if (!player.onBarge && (player.z || 0) < DECK_Z) ctx.pushOut(player, barge);
+      if (!player.pilot.onBarge && (player.pilot.z || 0) < DECK_Z) ctx.pushOut(player.pilot, barge);
     }
   });
 }
@@ -2629,13 +2703,38 @@ export function spawnEnemy(ctx, type = null, at = null) {
     map: MAP,
     isBlocked: ctx.blocked,
     fixPos: ctx.fixPos,
-    forcedType: type
+    forcedType: type,
+    // Ondas: um ângulo/setor por leva, nascendo a 40+ tiles da barcaça.
+    // Spawns com posição fixa (cultivo, viagem, anomalia, dev) não usam isto.
+    sectorAngle: at ? null : (G.spawnAngle ?? null),
+    minDistance: at ? 0 : 40
   });
+}
+
+// Ângulo da leva: sorteado entre os setores de onde dá pra nascer a 40+
+// tiles sem sair do mapa (barcaça pode estar perto de um canto).
+function chooseSpawnAngle(ctx) {
+  const { G, MAP } = ctx;
+  const barge = G.barges[0];
+  if (!barge || !MAP) return Math.random() * Math.PI * 2;
+  const feasible = [];
+  for (let i = 0; i < 36; i++) {
+    const angle = i / 36 * Math.PI * 2;
+    const x = barge.x + Math.cos(angle) * 44;
+    const y = barge.y + Math.sin(angle) * 44;
+    if (x > 2 && y > 2 && x < MAP.w - 2 && y < MAP.h - 2) feasible.push(angle);
+  }
+  if (!feasible.length) {
+    return Math.atan2(MAP.h / 2 - barge.y, MAP.w / 2 - barge.x);
+  }
+  return feasible[Math.random() * feasible.length | 0]
+    + (Math.random() * 2 - 1) * 0.15;
 }
 
 function startWave(ctx, number) {
   const { G, say } = ctx;
   G.wave = number;
+  G.spawnAngle = chooseSpawnAngle(ctx);
   G.phase = "combat";
   G.spawnT = 1;
   G.toSpawn = Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length));
@@ -2743,8 +2842,15 @@ function hurt(ctx, target, amount) {
   fx(target.x, target.y, Math.round(amount), "#fca5a5");
   if (target.k === "barge") {
     if (G.travel.state === "traveling") return;
-    target.ref.hp -= amount;
-    if (target.ref.hp <= 0) gameOver(ctx);
+    const barge = target.ref;
+    barge.shieldCd = 5;
+    if (barge.shield > 0) {
+      const absorbed = Math.min(barge.shield, amount);
+      barge.shield -= absorbed;
+      amount -= absorbed;
+    }
+    barge.hp -= amount;
+    if (barge.hp <= 0) gameOver(ctx);
     return;
   }
   if (target.k === "furrow") {
@@ -2827,6 +2933,7 @@ export function pack(ctx) {
       id: player.id,
       name: player.name,
       color: player.color,
+      pilotColor: player.pilotColor || player.color,
       base: player.base,
       mechType: player.mechType,
       mode: player.mode,
@@ -2844,7 +2951,8 @@ export function pack(ctx) {
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
       chainStacks: player.chainStacks || 0,
-      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
+      pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: r2(player.pilot.z || 0),
+        onBarge: !!player.pilot.onBarge, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
       weapons: activeWeapons(player).map(w => {
@@ -2950,7 +3058,9 @@ export function pack(ctx) {
     } : null,
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
-    barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, w: b.w || 6, d: b.d || 8, novelty: !!b.novelty })),
+    barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp,
+      shield: Math.round(b.shield || 0), maxShield: b.maxShield || 1000,
+      w: b.w || 6, d: b.d || 8, novelty: !!b.novelty })),
 
     splats: (G.splats || []).map(s => ({
       x: r2(s.x),

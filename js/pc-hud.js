@@ -33,7 +33,8 @@ const CFG = {
     jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
     pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: false, group: "util" },
     drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
-    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: ["KeyF"],             hold: false, group: "util" }
+    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: ["KeyF"],             hold: false, group: "util" },
+    melee:    { shape: "button_bean",         highlight: "button_bean_highlight",            label: "⚔️",                key: "V",      codes: ["KeyV"],             hold: false, group: "combat" }
   },
   topBar: {
     prev:   { shape: "direction_left",  key: "Z", codes: ["KeyZ"] },
@@ -65,6 +66,9 @@ const CSS = `
 #phud .ph.not-ready{filter:saturate(0.35) brightness(0.7)}
 #phud .ph.on{transform:scale(0.95);filter:brightness(1.25) drop-shadow(0 0 8px #b447fd)}
 #phud .ph.carry{filter:drop-shadow(0 0 8px #22c55e)}
+#phud .ph.interact-ready{filter:brightness(2.1) saturate(0.15) drop-shadow(0 0 14px #ffffff)}
+#phud .ph.melee-on{filter:brightness(1.35) drop-shadow(0 0 14px #f59e0b)}
+#phud .ph .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:52px;pointer-events:none;text-shadow:0 2px 6px #000}
 #phud .button_bean{width:128px;height:84px;border-radius:42px}
 #phud .button_circle{width:128px;height:128px;border-radius:50%}
 #phud .button_hexagon{width:116px;height:128px;border-radius:16px}
@@ -87,7 +91,8 @@ const state = {
   edges: {},
   held: {},
   mechConfigs: [...MECH_CONFIG_ICONS],
-  mechConfigIdx: 0
+  mechConfigIdx: 0,
+  meleeMode: false
 };
 
 let root = null;
@@ -159,6 +164,10 @@ function createButton(name, cfg, parent, onPress) {
     setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
   }
 
+  if (cfg.label) {
+    const label = make("btn-label", el);
+    label.textContent = cfg.label;
+  }
   const mask = document.createElement("div");
   mask.className = "cd-mask";
   el.appendChild(mask);
@@ -236,7 +245,14 @@ function build() {
   let lastGroup = null;
   for (const [name, cfg] of Object.entries(CFG.buttons)) {
     if (lastGroup && cfg.group !== lastGroup) make("phud-sep", barEl);
-    createButton(name, cfg, barEl);
+    createButton(name, cfg, barEl, name === "melee" ? () => {
+      state.meleeMode = !state.meleeMode;
+      els.melee?.classList.toggle("melee-on", state.meleeMode);
+    } : undefined);
+    if (name === "melee" && els.melee) {
+      els.melee.style.width = "186px";
+      els.melee.style.height = "122px";
+    }
     lastGroup = cfg.group;
   }
 
@@ -330,6 +346,13 @@ export const pcHud = {
   },
   layout,
   setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
+  setInteractReady(ready) {
+    els.pickup?.classList.toggle("interact-ready", !!ready);
+  },
+  setMeleeMode(on) {
+    state.meleeMode = !!on;
+    els.melee?.classList.toggle("melee-on", state.meleeMode);
+  },
   setWeapons(list) { if (weaponsEl) setWeapons(list, weaponsEl); },
 
   // fraction = 0 → pronto; 1 → cooldown cheio
@@ -400,6 +423,7 @@ export const pcHud = {
       mechPrev: !!state.edges.mechPrev,
       mechConfig: !!state.edges.mechConfig,
       mechNext: !!state.edges.mechNext,
+      meleeMode: !!state.meleeMode,
       mechConfigIndex: state.mechConfigIdx,
       mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };
