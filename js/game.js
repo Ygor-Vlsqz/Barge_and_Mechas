@@ -25,6 +25,11 @@ window.__mbarge_cam = { x: 30, y: 30 };
 window.__mbarge_zoom = 0.45;
 const cam = window.__mbarge_cam;
 let zoom = window.__mbarge_zoom;
+// Zoom manual escolhido pelo jogador (vale no mecha). No piloto a câmera
+// aproxima pra 1.5x dele com transição suave e volta ao sair, sem perder
+// o zoom manual. window.__mbarge_zoom sempre reflete o zoom atual, que é
+// o que a mira (input-manager) usa pra converter clique em mundo.
+let baseZoom = null;
 
 const cv = document.getElementById("game");
 if (!cv) throw new Error('Não encontrei <canvas id="game"> no HTML.');
@@ -124,9 +129,19 @@ const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1.5;
 
 window.addEventListener("mbarge_zoom", e => {
-  const target = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * e.detail));
-  zoom += (target - zoom) * 0.3;
+  const current = baseZoom ?? zoom;
+  baseZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, current * e.detail));
 });
+
+function updateZoom(dt) {
+  if (baseZoom === null) baseZoom = zoom;
+  const me = typeof myP === "function" ? myP() : null;
+  const target = Math.min(ZOOM_MAX * 1.5,
+    baseZoom * (me?.mode === "pilot" ? 1.5 : 1));
+  zoom += (target - zoom) * Math.min(1, dt * 4);
+  if (Math.abs(target - zoom) < 0.0005) zoom = target;
+  window.__mbarge_zoom = zoom;
+}
 
 // ===================== CONTEXTO COMPARTILHADO COM WORLD.JS =====================
 function getGameCtx() {
@@ -2147,6 +2162,24 @@ function tintedPilot(image, path, color) {
   return canvas;
 }
 
+// Animação de corrida do piloto pela distância andada (não por relógio):
+// guarda posição anterior e distância acumulada por jogador, então o pé
+// acompanha o chão em qualquer velocidade e no multiplayer também.
+const PILOT_ANIM = new Map();
+const PILOT_STRIDE = 0.35; // tiles por frame (ciclo de 10 = 3.5 tiles)
+function pilotRunFrame(player) {
+  const pilot = player.pilot;
+  let anim = PILOT_ANIM.get(player.id);
+  if (!anim) {
+    anim = { x: pilot.x, y: pilot.y, dist: 0 };
+    PILOT_ANIM.set(player.id, anim);
+  }
+  const step = Math.hypot(pilot.x - anim.x, pilot.y - anim.y);
+  if (step < 2) anim.dist += step; // teleporte/respawn não conta como passo
+  anim.x = pilot.x; anim.y = pilot.y;
+  return Math.floor(anim.dist / PILOT_STRIDE) % 10;
+}
+
 function drawPilot(player) {
   if (player.respawn > 0) return;
   const pilot = player.pilot;
@@ -2161,7 +2194,8 @@ function drawPilot(player) {
   const screenY = (Math.cos(ang) + Math.sin(ang)) / 2;
   const dir = screenY < -0.35 ? 0 : (Math.abs(screenX) > 0.9 && Math.abs(screenY) <= 0.35 ? 1 : 3);
   const flip = screenX < 0;
-  const frame = pilot.moving ? Math.floor(performance.now() / 110) % 10 : 0;
+  const frame = pilot.moving ? pilotRunFrame(player) : 0;
+  if (!pilot.moving) pilotRunFrame(player); // mantém a posição anterior em dia
   const anim = pilot.moving ? `Run${frame}` : "Idle0";
   const pilotPath = `sprites/actors/agent/Human_${dir}_${anim}.png`;
   const rawImage = img(pilotPath);
@@ -2353,17 +2387,21 @@ function render() {
       }]);
     }
     area.furrows.forEach(furrow => {
-      const alive = furrow.tiles.filter(tile => tile.hp > 0);
       furrow.tiles.forEach((tile, index) => {
         if (tile.hp <= 0) return;
-        const isEnd = tile === alive[0] || tile === alive[alive.length - 1];
-        const base = furrow.harvested ? "furrow"
-          : area.state === "ready" && furrow.tier !== "insufficient" ? "furrow_cropWheat"
-          : area.state === "maturing" || area.state === "ready" ? "furrow_crop"
-          : isEnd ? "furrow_end" : "furrow";
+        // Uma linha no eixo x: furrow_end em CADA PONTA (end-furrow-end),
+        // com a ponta arredondada pra fora — _N na ponta inicial (noroeste
+        // na tela), _S na final (sudeste) e furrow_N no meio. Antes tudo
+        // era _E e as pontas ficavam dos lados da linha.
+        const last = furrow.tiles.length - 1;
+        const sprite = furrow.harvested ? "furrow_N"
+          : area.state === "ready" && furrow.tier !== "insufficient" ? "furrow_cropWheat_N"
+          : area.state === "maturing" || area.state === "ready" ? "furrow_crop_N"
+          : index === 0 ? "furrow_end_N"
+          : index === last ? "furrow_end_S" : "furrow_N";
         list.push([dk(tile.x, tile.y) + 0.45, () => {
           const point = ws(tile.x, tile.y);
-          const image = img(`sprites/tiles/${base}_E.png`);
+          const image = img(`sprites/tiles/${sprite}.png`);
           const size = ISO.W * zoom * 1.4;
           if (image) {
             const height = size * image.height / image.width;
@@ -2381,6 +2419,20 @@ function render() {
         }]);
       });
     });
+  }
+  // Árvores/pedras de decoração: atravessáveis, desenhadas na ordem de
+  // profundidade (atrás de quem está ao norte, na frente de quem está ao sul).
+  for (const deco of MAP.decor || []) {
+    if (!visible(Math.floor(deco.x), Math.floor(deco.y))) continue;
+    list.push([deco.x + deco.y + (deco.z || 0) * 0.01, () => {
+      const point = ws(deco.x, deco.y); // ws já soma a altura do chão
+      const image = img(`sprites/tiles/${deco.kind}_${deco.dir}.png`);
+      if (!image) return;
+      const size = ISO.W * zoom * (deco.kind === "rocks" ? 1.1 : 1.5);
+      const height = size * image.height / image.width;
+      const baseY = point.y + ISO.H * zoom / 2;
+      ctx.drawImage(image, point.x - size / 2, baseY - height * 0.96, size, height);
+    }]);
   }
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
@@ -2623,6 +2675,8 @@ function updateHUD(dt) {
     hud.setInteractReady?.(canUseTerminal());
     hud.setEnabled("pickup", true);
     hud.setEnabled("jump", true);
+    hud.setSpecial1Buff?.(me.mechType === "Opressor"
+      ? ["heat", "cold", "regen"][me.buffSel || 0] : null);
     hud.setEnabled("special1", inMecha);
     hud.setEnabled("special2", inMecha);
     hud.setEnabled("special3", inMecha);
@@ -2823,7 +2877,7 @@ function renderTerminal() {
   renderTerminalWeapons();
   const mat = myP()?.inventory?.mat || 0;
   const info = $("term-info");
-  const summary = `Seu cofre: ${mat} Mat`;
+  const summary = `Seu cofre: ${mat} Mat • Bioma: ${MAP?.biomeName || "—"}`;
   if (info.textContent !== summary) info.textContent = summary;
   $("b-repair").disabled = mat < 20;
 
@@ -2911,6 +2965,7 @@ function frame(now) {
       clearEdges();
     }
   }
+  updateZoom(dt);
   if (MAP) {
     render();
     updateHUD(dt);
@@ -2921,8 +2976,13 @@ function frame(now) {
 function resize() {
   cv.width = innerWidth;
   cv.height = innerHeight;
-  zoom = Math.max(0.25, Math.min(0.6, Math.min(cv.width, cv.height) / 1500));
-  window.__mbarge_zoom = zoom;
+  // Só o primeiro resize define o zoom; girar/redimensionar a tela não
+  // reseta o zoom manual nem o zoom do piloto.
+  if (baseZoom === null) {
+    zoom = Math.max(0.25, Math.min(0.6, Math.min(cv.width, cv.height) / 1500));
+    baseZoom = zoom;
+    window.__mbarge_zoom = zoom;
+  }
 }
 
 addEventListener("resize", resize);

@@ -1517,8 +1517,27 @@ function updateLoot(ctx, dt) {
   });
 
   const magnetRadius = L(ctx, "magnet") ? 3 + L(ctx, "magnet") * 1.5 : 0;
+  // Com cultivo sendo alimentado, o ímã atrai pro cultivo, não pra barcaça:
+  // alvo é o furrow da vez na ordem de alimentação (um até o bastante,
+  // depois até o dobro). Sem cultivo/alvo, atrai pra barcaça como antes.
+  const cropArea = G.fertile.area?.state === "feeding" ? G.fertile.area : null;
+  const cropAlive = cropArea ? cropArea.furrows.filter(f => !f.destroyed) : [];
+  const cropTarget = cropAlive.find(f => f.fed < cropArea.required)
+    || cropAlive.find(f => f.fed < cropArea.required * 2) || null;
+  const cropPoint = cropTarget
+    ? cropTarget.tiles[Math.floor(cropTarget.tiles.length / 2)] : null;
   G.carcasses = G.carcasses.filter(carcass => {
     if (carcass.food <= 0) return false;
+    if (cropPoint && magnetRadius && !carcass.by) {
+      const dx = cropPoint.x - carcass.x, dy = cropPoint.y - carcass.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1.3) return !feedCrop(ctx, carcass);
+      if (dist < magnetRadius) {
+        carcass.x += dx / (dist || 0.01) * 3 * dt;
+        carcass.y += dy / (dist || 0.01) * 3 * dt;
+        return true;
+      }
+    }
     for (const barge of G.barges) {
       // Distância até a borda do retângulo 6x8 (0 dentro do casco).
       const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || 6) / 2, 0);
@@ -2951,6 +2970,7 @@ export function pack(ctx) {
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
       chainStacks: player.chainStacks || 0,
+      buffSel: player.buffSel || 0,
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: r2(player.pilot.z || 0),
         onBarge: !!player.pilot.onBarge, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },

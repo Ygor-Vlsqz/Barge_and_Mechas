@@ -123,10 +123,10 @@
     const biome = BIOMES[opts.biome] ? opts.biome : keys[Math.floor(rng() * keys.length)];
     const B = BIOMES[biome];
 
-    // Tamanho: 3x as dimensões antigas (mínimo 60 + 60*jogadores; solo 120x120,
-    // um dos eixos pode ser até 50% maior). Área 9x: features escalam por AREA_K,
+    // Tamanho: dobro do anterior (mínimo 120 + 120*jogadores; solo 240x240,
+    // um dos eixos pode ser até 50% maior). Features escalam por AREA_K,
     // renderização já é recortada pela câmera, então o custo é na geração.
-    const base = (20 + 20 * players) * 3;
+    const base = (20 + 20 * players) * 6;
     let W = base, H = base;
     const ext = Math.round(base * rng() * .5);
     if (rng() < .5) W += ext; else H += ext;
@@ -482,9 +482,9 @@ export function generateMap(base, players, seed, biome) {
   const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
   const R = 5, cand = [];
   for (let cy = R + 1; cy < H - R - 1; cy += 2) for (let cx = R + 1; cx < W - R - 1; cx += 2) {
-    const h0 = ground[cy * W + cx]; let ok = true;
+    const h0 = ground[cy * W + cx]; let ok = Number.isInteger(h0);
     for (let y = cy - R; y <= cy + R && ok; y++) for (let x = cx - R; x <= cx + R; x++)
-      if (solid[y * W + x] || ground[y * W + x] !== h0) { ok = false; break; }
+      if (solid[y * W + x] || difficult[y * W + x] || ground[y * W + x] !== h0) { ok = false; break; }
     if (ok) cand.push([cx, cy]);
   }
   if (!cand.length) cand.push([W >> 1, H >> 1]);
@@ -497,14 +497,62 @@ export function generateMap(base, players, seed, biome) {
     }
     picked.push(best);
   }
-  const bases = picked.map(([cx, cy]) => {
-    for (let y = cy - R; y <= cy + R; y++) for (let x = cx - R; x <= cx + R; x++) if (inB(x, y)) solid[y * W + x] = 0;
+  // Chão reto onde a barcaça fica: aplaina a área 11x11 da base (embaixo e
+  // ao redor do casco 6x8) na altura do centro, sem água/rampa/sólido.
+  const baseHeights = picked.map(([cx, cy]) =>
+    Math.max(0, Math.min(NL - 1, Math.round(ground[cy * W + cx] || 0))));
+  const bases = picked.map(([cx, cy], bi) => {
+    const h = baseHeights[bi];
+    const topTile = Ls[h]?.[cy]?.[cx] || { base: "grass_block", dir: "S" };
+    for (let y = cy - R; y <= cy + R; y++) for (let x = cx - R; x <= cx + R; x++) {
+      if (!inB(x, y)) continue;
+      for (let z = 0; z < NL; z++)
+        Ls[z][y][x] = z < h ? (Ls[z][cy][cx] || topTile) : z === h ? topTile : null;
+      ground[y * W + x] = h;
+      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0;
+    }
     const bx = cx + 0.5, by = cy + 0.5;
     return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
   });
+  // Tiles altos removidos pelo aplainamento saem da lista de desenho.
+  const upperFlat = upper.filter(t => !picked.some(([cx, cy], bi) =>
+    Math.abs(t.x - cx) <= R && Math.abs(t.y - cy) <= R && t.z > baseHeights[bi]));
+
+  // Decoração (árvores/pedras): lista separada, NÃO é tile — atravessável,
+  // sem colisão. Sorteada pela mesma seed: host e cliente veem igual.
+  // Fora da base 11x11, da água, das rampas e de sólido; tipo por bioma.
+  const DECOR_BY_BIOME = {
+    tundra: ["tree_pine", "tree_pineLarge", "rocks"],
+    pedregal: ["rocks", "rocks", "tree_pine"],
+    mesas: ["rocks", "rocks", "tree"],
+    dunas: ["rocks", "tree"],
+    canions_rios: ["rocks", "tree"],
+    labirinto: ["rocks", "rocks"],
+    montanhas_cavernas: ["rocks", "tree_pine", "tree_pineLarge"],
+    pantano: ["tree", "trees", "rocks"],
+    arquipelago: ["tree", "trees", "rocks"],
+    planicie_lagos: ["tree", "trees", "rocks"],
+    colinas_rios: ["tree", "trees", "tree_pine"],
+    planalto: ["tree", "rocks", "tree_pine"],
+    terracos: ["tree", "trees", "rocks"],
+  };
+  const decorKinds = DECOR_BY_BIOME[m.biome] || ["tree", "rocks"];
+  const decor = [];
+  const decorTarget = Math.round(W * H / 90);
+  for (let t = 0; t < decorTarget * 30 && decor.length < decorTarget; t++) {
+    const x = 1 + Math.floor(rnd() * (W - 2)), y = 1 + Math.floor(rnd() * (H - 2));
+    const c = y * W + x;
+    if (solid[c] || difficult[c] || rampW[c] || !Number.isInteger(ground[c])) continue;
+    if (picked.some(([cx, cy]) => Math.abs(x - cx) <= R + 1 && Math.abs(y - cy) <= R + 1)) continue;
+    decor.push({
+      x: x + 0.5, y: y + 0.5, z: ground[c],
+      kind: decorKinds[Math.floor(rnd() * decorKinds.length)],
+      dir: "NESW"[Math.floor(rnd() * 4)],
+    });
+  }
 
   return {
-    w: W, h: H, layers: Ls, upper, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper: upperFlat, decor, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

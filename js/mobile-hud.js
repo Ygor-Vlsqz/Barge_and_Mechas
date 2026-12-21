@@ -81,6 +81,9 @@ const CSS = `
 #mhud .mh.carry{filter:drop-shadow(0 0 6px #22c55e)}
 #mhud .mh.interact-ready{filter:brightness(2.1) saturate(0.15) drop-shadow(0 0 14px #ffffff)}
 #mhud .mh.melee-on{filter:brightness(1.35) drop-shadow(0 0 14px #f59e0b)}
+#mhud .mh.buff-heat .icon{filter:sepia(1) saturate(6) hue-rotate(-48deg) brightness(1.1) drop-shadow(0 0 10px #ef4444)}
+#mhud .mh.buff-cold .icon{filter:sepia(1) saturate(5) hue-rotate(165deg) brightness(1.15) drop-shadow(0 0 10px #22d3ee)}
+#mhud .mh.buff-regen .icon{filter:sepia(1) saturate(5) hue-rotate(72deg) brightness(1.1) drop-shadow(0 0 10px #22c55e)}
 #mhud .mh .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:52px;z-index:2;pointer-events:none;text-shadow:0 2px 6px #000}
 #mhud .stick{width:256px;height:256px}
 #mhud .knob{position:absolute;width:128px;height:128px;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
@@ -389,6 +392,14 @@ export const mobileHud = {
   setMeleeMode(on) {
     state.meleeMode = !!on;
     els.melee?.classList.toggle("melee-on", state.meleeMode);
+  },
+  // Opressor: ícone da skill 1 na cor do buff selecionado
+  // (heat vermelho, cold azul/ciano, regen verde; null volta ao branco).
+  setSpecial1Buff(type) {
+    const el = els.special1;
+    if (!el) return;
+    for (const t of ["heat", "cold", "regen"])
+      el.classList.toggle(`buff-${t}`, type === t);
   },
   layout,
   setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },

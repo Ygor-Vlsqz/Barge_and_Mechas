@@ -68,6 +68,9 @@ const CSS = `
 #phud .ph.carry{filter:drop-shadow(0 0 8px #22c55e)}
 #phud .ph.interact-ready{filter:brightness(2.1) saturate(0.15) drop-shadow(0 0 14px #ffffff)}
 #phud .ph.melee-on{filter:brightness(1.35) drop-shadow(0 0 14px #f59e0b)}
+#phud .ph.buff-heat .icon{filter:sepia(1) saturate(6) hue-rotate(-48deg) brightness(1.1) drop-shadow(0 0 10px #ef4444)}
+#phud .ph.buff-cold .icon{filter:sepia(1) saturate(5) hue-rotate(165deg) brightness(1.15) drop-shadow(0 0 10px #22d3ee)}
+#phud .ph.buff-regen .icon{filter:sepia(1) saturate(5) hue-rotate(72deg) brightness(1.1) drop-shadow(0 0 10px #22c55e)}
 #phud .ph .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:52px;pointer-events:none;text-shadow:0 2px 6px #000}
 #phud .button_bean{width:128px;height:84px;border-radius:42px}
 #phud .button_circle{width:128px;height:128px;border-radius:50%}
@@ -352,6 +355,14 @@ export const pcHud = {
   setMeleeMode(on) {
     state.meleeMode = !!on;
     els.melee?.classList.toggle("melee-on", state.meleeMode);
+  },
+  // Opressor: ícone da skill 1 na cor do buff selecionado
+  // (heat vermelho, cold azul/ciano, regen verde; null volta ao branco).
+  setSpecial1Buff(type) {
+    const el = els.special1;
+    if (!el) return;
+    for (const t of ["heat", "cold", "regen"])
+      el.classList.toggle(`buff-${t}`, type === t);
   },
   setWeapons(list) { if (weaponsEl) setWeapons(list, weaponsEl); },
 
