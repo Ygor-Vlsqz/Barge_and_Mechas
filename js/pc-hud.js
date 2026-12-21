@@ -70,7 +70,17 @@ const CSS = `
 #phud .button_hexagon{width:116px;height:128px;border-radius:16px}
 #phud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
 #phud .button_square_wide{width:256px;height:128px;border-radius:20px}
-#phud .direction_left,#phud .direction_right{width:128px;height:128px;border-radius:20px}`;
+#phud .direction_left,#phud .direction_right{width:128px;height:128px;border-radius:20px}
+#phud .phud-top{flex-direction:column}
+#phud .phud-top-row{display:flex;align-items:center;gap:16px}
+#phud .phud-weapons{display:flex;gap:12px;align-items:center;justify-content:center;pointer-events:none}
+#phud .mh-weapon{position:relative;width:92px;height:92px;border-radius:18px;flex-shrink:0;
+  border:3px solid rgba(255,255,255,0.35);box-shadow:0 4px 14px rgba(0,0,0,0.5)}
+#phud .mh-weapon img{position:absolute;left:50%;top:44%;width:76%;height:76%;object-fit:contain;
+  transform:translate(-50%,-50%);image-rendering:pixelated;pointer-events:none}
+#phud .mh-weapon .fb{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);font-size:44px;pointer-events:none}
+#phud .mh-weapon .ammo{position:absolute;left:0;right:0;bottom:2px;text-align:center;color:#fff;
+  font:800 20px system-ui,sans-serif;text-shadow:0 2px 4px #000;pointer-events:none}`;
 
 const state = {
   enabled: false,
@@ -82,6 +92,7 @@ const state = {
 
 let root = null;
 let topEl = null;
+let weaponsEl = null;
 let barEl = null;
 const els = {};
 const cfgMap = {};
@@ -213,10 +224,13 @@ function build() {
   document.body.appendChild(root);
 
   topEl = make("phud-top", root);
-  createButton("mechPrev", CFG.topBar.prev, topEl, () => cycleMechConfig(-1));
-  createButton("mechConfig", CFG.topBar.center, topEl);
-  createButton("mechNext", CFG.topBar.next, topEl, () => cycleMechConfig(1));
+  const topRow = make("phud-top-row", topEl);
+  createButton("mechPrev", CFG.topBar.prev, topRow, () => cycleMechConfig(-1));
+  createButton("mechConfig", CFG.topBar.center, topRow);
+  createButton("mechNext", CFG.topBar.next, topRow, () => cycleMechConfig(1));
   updateMechConfigIcon();
+  // Armas da config ativa logo abaixo da barra da config.
+  weaponsEl = make("phud-weapons", topEl);
 
   barEl = make("phud-bar", root);
   let lastGroup = null;
@@ -247,6 +261,59 @@ function setIconScale(el, fraction, cooldownScale = 0.6) {
   icon.style.setProperty("--icon-scale", f > 0 ? cooldownScale.toFixed(2) : "1");
 }
 
+// Botões das armas da config ativa, abaixo da letra da config.
+// Preenchimento radial (cônico) só no fundo: fração = balas no pente;
+// recarregando, enche pelo progresso da recarga. O gráfico da arma vai
+// por cima, sempre inteiro, sem a máscara aplicada nele.
+let weaponEls = [];
+let weaponSignature = "";
+function setWeapons(list, container) {
+  const weapons = Array.isArray(list) ? list : [];
+  const signature = weapons.map(w => w.id).join(",");
+  if (signature !== weaponSignature) {
+    weaponSignature = signature;
+    container.replaceChildren();
+    weaponEls = weapons.map(w => {
+      const el = document.createElement("div");
+      el.className = "mh-weapon";
+      el.title = w.name || w.id;
+      if (w.sprite) {
+        const img = document.createElement("img");
+        img.src = w.sprite;
+        img.alt = w.name || w.id;
+        img.onerror = () => { img.remove(); el.prepend(fallbackIcon(w)); };
+        el.append(img);
+      } else {
+        el.append(fallbackIcon(w));
+      }
+      const ammo = document.createElement("div");
+      ammo.className = "ammo";
+      el.append(ammo);
+      container.append(el);
+      return el;
+    });
+  }
+  weapons.forEach((w, i) => {
+    const el = weaponEls[i];
+    if (!el) return;
+    const max = Math.max(1, w.maxAmmo || 1);
+    const frac = w.reloading
+      ? Math.max(0, Math.min(1, w.reloadFrac || 0))
+      : Math.max(0, Math.min(1, (w.ammo || 0) / max));
+    const color = w.reloading ? "#f59e0b" : frac <= 0.25 ? "#ef4444" : "#38bdf8";
+    el.style.background =
+      `conic-gradient(${color} ${frac * 360}deg, rgba(10,14,24,0.88) ${frac * 360}deg)`;
+    const ammo = el.querySelector(".ammo");
+    if (ammo) ammo.textContent = w.kind === "melee" ? "∞" : `${w.ammo ?? 0}`;
+  });
+}
+function fallbackIcon(w) {
+  const span = document.createElement("span");
+  span.className = "fb";
+  span.textContent = w.kind === "melee" ? "⚔️" : "🔫";
+  return span;
+}
+
 export const pcHud = {
   CFG,
   enable() {
@@ -263,6 +330,7 @@ export const pcHud = {
   },
   layout,
   setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
+  setWeapons(list) { if (weaponsEl) setWeapons(list, weaponsEl); },
 
   // fraction = 0 → pronto; 1 → cooldown cheio
   setCooldown(name, fraction) {

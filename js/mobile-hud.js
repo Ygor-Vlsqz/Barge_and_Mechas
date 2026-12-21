@@ -83,7 +83,16 @@ const CSS = `
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
 #mhud .button_diamond_wide{width:256px;height:128px;border-radius:20px}
 #mhud .button_square_wide{width:256px;height:128px;border-radius:20px}
-#mhud .direction_left,#mhud .direction_right{width:128px;height:128px;border-radius:20px}`;
+#mhud .direction_left,#mhud .direction_right{width:128px;height:128px;border-radius:20px}
+#mhud .mh-weapons{position:absolute;pointer-events:none;display:flex;gap:12px;align-items:center;justify-content:center;
+  transform:translate(-50%,-50%) scale(var(--mhud-scale))}
+#mhud .mh-weapon{position:relative;width:92px;height:92px;border-radius:18px;flex-shrink:0;
+  border:3px solid rgba(255,255,255,0.35);box-shadow:0 4px 14px rgba(0,0,0,0.5)}
+#mhud .mh-weapon img{position:absolute;left:50%;top:44%;width:76%;height:76%;object-fit:contain;
+  transform:translate(-50%,-50%);image-rendering:pixelated;pointer-events:none}
+#mhud .mh-weapon .fb{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);font-size:44px;pointer-events:none}
+#mhud .mh-weapon .ammo{position:absolute;left:0;right:0;bottom:2px;text-align:center;color:#fff;
+  font:800 20px system-ui,sans-serif;text-shadow:0 2px 4px #000;pointer-events:none}`;
 
 const state = {
   move: { x: 0, y: 0 },
@@ -234,6 +243,8 @@ function build() {
   });
   updateMechConfigIcon();
 
+  els.weapons = make("mh-weapons");
+
   addEventListener("resize", layout);
 }
 
@@ -273,6 +284,8 @@ function layout() {
   place(els.mechPrev, W / 2 - topOffset, topY);
   place(els.mechConfig, W / 2, topY);
   place(els.mechNext, W / 2 + topOffset, topY);
+  // Armas da config ativa logo abaixo do botão da config (128 de altura).
+  if (els.weapons) place(els.weapons, W / 2, topY + (64 + 58) * scale);
 }
 
 function syncButtonReady(el, cooldownScale = 0.55) {
@@ -285,6 +298,59 @@ function syncButtonReady(el, cooldownScale = 0.55) {
   el.classList.toggle("not-ready", notReady);
 }
 
+// Botões das armas da config ativa, abaixo da letra da config.
+// Preenchimento radial (cônico) só no fundo: fração = balas no pente;
+// recarregando, enche pelo progresso da recarga. O gráfico da arma vai
+// por cima, sempre inteiro, sem a máscara aplicada nele.
+let weaponEls = [];
+let weaponSignature = "";
+function setWeapons(list, container) {
+  const weapons = Array.isArray(list) ? list : [];
+  const signature = weapons.map(w => w.id).join(",");
+  if (signature !== weaponSignature) {
+    weaponSignature = signature;
+    container.replaceChildren();
+    weaponEls = weapons.map(w => {
+      const el = document.createElement("div");
+      el.className = "mh-weapon";
+      el.title = w.name || w.id;
+      if (w.sprite) {
+        const img = document.createElement("img");
+        img.src = w.sprite;
+        img.alt = w.name || w.id;
+        img.onerror = () => { img.remove(); el.prepend(fallbackIcon(w)); };
+        el.append(img);
+      } else {
+        el.append(fallbackIcon(w));
+      }
+      const ammo = document.createElement("div");
+      ammo.className = "ammo";
+      el.append(ammo);
+      container.append(el);
+      return el;
+    });
+  }
+  weapons.forEach((w, i) => {
+    const el = weaponEls[i];
+    if (!el) return;
+    const max = Math.max(1, w.maxAmmo || 1);
+    const frac = w.reloading
+      ? Math.max(0, Math.min(1, w.reloadFrac || 0))
+      : Math.max(0, Math.min(1, (w.ammo || 0) / max));
+    const color = w.reloading ? "#f59e0b" : frac <= 0.25 ? "#ef4444" : "#38bdf8";
+    el.style.background =
+      `conic-gradient(${color} ${frac * 360}deg, rgba(10,14,24,0.88) ${frac * 360}deg)`;
+    const ammo = el.querySelector(".ammo");
+    if (ammo) ammo.textContent = w.kind === "melee" ? "∞" : `${w.ammo ?? 0}`;
+  });
+}
+function fallbackIcon(w) {
+  const span = document.createElement("span");
+  span.className = "fb";
+  span.textContent = w.kind === "melee" ? "⚔️" : "🔫";
+  return span;
+}
+
 export const mobileHud = {
   CFG,
   enable() {
@@ -295,6 +361,7 @@ export const mobileHud = {
   disable() { if (root) root.style.display = "none"; },
   layout,
   setCarrying(n) { els.drop?.classList.toggle("carry", n > 0); },
+  setWeapons(list) { if (els.weapons) setWeapons(list, els.weapons); },
 
   // fraction = 0 → pronto; 1 → cooldown cheio
   setCooldown(name, fraction) {

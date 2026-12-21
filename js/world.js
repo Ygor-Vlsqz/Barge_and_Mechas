@@ -2847,12 +2847,20 @@ export function pack(ctx) {
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: player.pilot.z || 0, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
-      weapons: activeWeapons(player).map(w => ({
-        id: w.id,
-        ammo: w.ammo,
-        maxAmmo: w.maxAmmo,
-        reloading: w.reloading
-      })),
+      weapons: activeWeapons(player).map(w => {
+        const def = ctx.Wep?.WEAPONS[w.id];
+        const reloadTotal = w.reloadTotal || def?.reloadTime || 0;
+        return {
+          id: w.id,
+          ammo: w.ammo,
+          maxAmmo: w.maxAmmo,
+          reloading: w.reloading,
+          // 0..1 do progresso da recarga, pra máscara radial do HUD encher.
+          reloadFrac: reloadTotal > 0
+            ? Math.max(0, Math.min(1, (w.reloadProgress || 0) / reloadTotal))
+            : 0
+        };
+      }),
       loadouts: (player.loadouts || []).map(loadout => loadout.map(w => w.id)),
       unlockedBlueprints: player.inventory.unlockedWeapons, inventory: player.inventory
     })),

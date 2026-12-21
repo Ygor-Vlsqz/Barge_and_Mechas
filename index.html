@@ -81,7 +81,63 @@ button {
 }
 
 .card.sel {
-  outline: 2px solid #38bdf8;
+  outline: 3px solid #38bdf8;
+  background: #164e63;
+  box-shadow: 0 0 14px #38bdf866;
+}
+
+/* Configs do cofre: uma abaixo da outra; no PC centralizadas */
+#vault-configs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+#vault-configs .card {
+  width: min(560px, 100%);
+  font-size: 15px;
+}
+
+#vault-configs .card.sel b {
+  color: #7dd3fc;
+  font-size: 17px;
+}
+
+@media (max-width: 700px) {
+  #vault-configs {
+    align-items: stretch;
+  }
+  #vault-configs .card {
+    width: 100%;
+  }
+}
+
+.weapon-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.weapon-icon {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.weapon-row .weapon-icon {
+  width: 44px;
+  height: 44px;
+}
+
+.weapon-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
 }
 
 button,

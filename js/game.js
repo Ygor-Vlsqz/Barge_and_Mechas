@@ -547,6 +547,22 @@ const equippedCount = (mechType, weaponId) =>
 const freeCopies = (mechType, weaponId) =>
   (vault.arsenal[weaponId] || 0) - equippedCount(mechType, weaponId);
 
+// Gráfico da arma (def.sprite); melee/sem sprite cai num ícone de reserva.
+function weaponIcon(def) {
+  if (def?.sprite) {
+    const img = document.createElement("img");
+    img.className = "weapon-icon";
+    img.src = def.sprite;
+    img.alt = def.name;
+    img.onerror = () => img.replaceWith(weaponIcon(null));
+    return img;
+  }
+  const span = document.createElement("span");
+  span.className = "weapon-icon weapon-icon-fallback";
+  span.textContent = def?.kind === "melee" ? "⚔️" : "🔫";
+  return span;
+}
+
 function recipeText(def) {
   const recipe = Wep.weaponRecipe(def);
   const parts = recipe.parts.map(need =>
@@ -678,7 +694,11 @@ function renderVault() {
     card.append(title);
     loadouts[index].forEach((weaponId, slot) => {
       const row = document.createElement("div");
-      row.textContent = `• ${Wep.WEAPONS[weaponId]?.name || weaponId} `;
+      row.className = "weapon-row";
+      row.append(weaponIcon(Wep.WEAPONS[weaponId]));
+      const label = document.createElement("span");
+      label.textContent = Wep.WEAPONS[weaponId]?.name || weaponId;
+      row.append(label);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
       remove.onclick = () => {
@@ -746,7 +766,7 @@ function renderVault() {
           + { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 }[quality];
         saveVault(); renderVault();
       };
-      card.append(title, info, craft, equip, crystal);
+      card.append(weaponIcon(def), title, info, craft, equip, crystal);
       list.append(card);
     });
   if (!list.children.length) list.textContent = "Nenhuma arma com esses filtros.";
@@ -2500,6 +2520,15 @@ function updateHUD(dt) {
       hud.setMechConfigs(mechConfigs.map(config => (config.letter || "A").toLowerCase()));
     }
     hud.setMechConfig(me.weaponConfigIndex || 0);
+    hud.setWeapons?.((me.weapons || []).map(w => {
+      const def = Wep.WEAPONS[w.id];
+      return {
+        id: w.id, name: def?.name || w.id, sprite: def?.sprite || null,
+        kind: def?.kind || "ranged",
+        ammo: w.ammo, maxAmmo: w.maxAmmo || def?.magSize || 1,
+        reloading: !!w.reloading, reloadFrac: w.reloadFrac || 0
+      };
+    }));
     hud.setCarrying(towCount);
     hud.setEnabled("pickup", inMecha);
     hud.setEnabled("jump", inMecha);
@@ -2641,7 +2670,11 @@ function renderTerminalWeapons() {
     card.append(title);
     me.loadouts[index].forEach((weaponId, slot) => {
       const row = document.createElement("div");
-      row.textContent = `• ${Wep.WEAPONS[weaponId]?.name || weaponId} `;
+      row.className = "weapon-row";
+      row.append(weaponIcon(Wep.WEAPONS[weaponId]));
+      const label = document.createElement("span");
+      label.textContent = Wep.WEAPONS[weaponId]?.name || weaponId;
+      row.append(label);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
       remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
@@ -2671,7 +2704,7 @@ function renderTerminalWeapons() {
       craft.disabled = !canAfford(inventory.mat, inventory.mobParts, def) ||
         !Wep.canFitWeapons([...me.loadouts[termConfigIndex], def.id], config);
       craft.onclick = () => act({ t: "craft", weaponId: def.id, configIndex: termConfigIndex });
-      card.append(title, infoLine, craft);
+      card.append(weaponIcon(def), title, infoLine, craft);
       box.append(card);
     });
 }
