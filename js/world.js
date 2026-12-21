@@ -36,7 +36,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, size: 2, cd: 0
+    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: 6, d: 8, novelty: false, cd: 0
   }));
 
   game.players = roster.map((entry, index) => {
@@ -152,7 +152,7 @@ export function updateWorld(ctx, dt) {
       }
     }
   } else {
-    for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: barge.size / 2, k: "barge", ref: barge });
+    for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: Math.max(barge.w, barge.d) / 2, k: "barge", ref: barge });
   }
 
   updateBarges(ctx, dt);
@@ -529,7 +529,7 @@ function updatePlayer(ctx, player, dt) {
     harvestCrop(ctx, player);
     offerFruit(ctx, player);
   }
-  if (input.drop) dropTow(ctx, player);
+  if (input.drop) dropTow(ctx, player, true);
 
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
   ids.forEach((id, index) => {
@@ -1011,7 +1011,7 @@ function getTargetPoint(player, input) {
 function respawnPilot(ctx, player) {
   const { G } = ctx;
   const barge = G.barges[player.base];
-  Object.assign(player.pilot, { x: barge.x, y: barge.y + barge.size / 2 + 0.6, hp: ctx.PMAX });
+  Object.assign(player.pilot, { x: barge.x, y: barge.y + barge.d / 2 + 0.6, hp: ctx.PMAX });
   ctx.fixPos(player.pilot, ctx.PW);
   player.mode = "pilot";
   player.respawn = 0;
@@ -1041,8 +1041,7 @@ function L(ctx, id) {
 function updateBarges(ctx, dt) {
   const { G, MAP } = ctx;
   G.barges.forEach((barge, index) => {
-    const players = G.players.filter(player => player.base === index);
-    barge.size = Math.min(5, 2 + Math.floor(players.length / 2));
+    barge.w = 6; barge.d = 8; // tamanho fixo 6x8, sem crescer por jogadores
     barge.maxHp = 5000 + 500 * L(ctx, "barge");
     barge.hp = Math.min(barge.hp, barge.maxHp);
     if (L(ctx, "turret") && (barge.cd -= dt) <= 0) {
@@ -1067,8 +1066,8 @@ function updateBarges(ctx, dt) {
 
 function nearBarge(ctx, actor, extra) {
   return ctx.G.barges.find(barge =>
-    Math.abs(actor.x - barge.x) < barge.size / 2 + extra
-    && Math.abs(actor.y - barge.y) < barge.size / 2 + extra);
+    Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + extra
+    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + extra);
 }
 
 function nearestEnemy(ctx, actor, radius) {
@@ -1447,9 +1446,12 @@ function updateLoot(ctx, dt) {
   G.carcasses = G.carcasses.filter(carcass => {
     if (carcass.food <= 0) return false;
     for (const barge of G.barges) {
-      const distance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
-      const edge = barge.size / 2;
-      if (distance < edge + (carcass.by ? 1.4 : 0.9)) {
+      // Distância até a borda do retângulo 6x8 (0 dentro do casco).
+      const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || 6) / 2, 0);
+      const rectDy = Math.max(Math.abs(carcass.y - barge.y) - (barge.d || 8) / 2, 0);
+      const distance = Math.hypot(rectDx, rectDy);
+      const centerDistance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
+      if (distance < (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
         for (const player of G.players) player.inventory.mat += value;
         rollMobParts(ctx, carcass);
@@ -1457,9 +1459,9 @@ function updateLoot(ctx, dt) {
         say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
         return false;
       }
-      if (!carcass.by && magnetRadius && distance < edge + magnetRadius) {
-        carcass.x += (barge.x - carcass.x) / distance * 3 * dt;
-        carcass.y += (barge.y - carcass.y) / distance * 3 * dt;
+      if (!carcass.by && magnetRadius && distance < magnetRadius) {
+        carcass.x += (barge.x - carcass.x) / centerDistance * 3 * dt;
+        carcass.y += (barge.y - carcass.y) / centerDistance * 3 * dt;
       }
     }
     return true;
@@ -1528,6 +1530,7 @@ export function onBlueprint(ctx, kind = "upgrade", size = "S") {
         player.inventory.unlockedWeapons.push(def.id);
       }
     }
+    for (const barge of G.barges) barge.novelty = true;
     say(`🔓 Modelo liberado para todos: ${def.name} (${fragSize})!`, "#38bdf8");
     return;
   }
@@ -1544,12 +1547,14 @@ export function onBlueprint(ctx, kind = "upgrade", size = "S") {
     G.parts[upgrade.id] = (G.parts[upgrade.id] || 0) + 1;
     if (G.parts[upgrade.id] >= upgrade.parts) {
       G.lvl[upgrade.id] = 1;
+      for (const barge of G.barges) barge.novelty = true;
       say(`⭐ ${upgrade.name} desbloqueado!`, "#c084fc");
     } else {
       say(`🧩 Parte de ${upgrade.name} (${G.parts[upgrade.id]}/${upgrade.parts})`, "#c084fc");
     }
   } else {
     G.lvl[upgrade.id] = 1;
+    for (const barge of G.barges) barge.novelty = true;
     say(`📘 ${upgrade.name} desbloqueado!`, "#c084fc");
   }
 }
@@ -2786,11 +2791,19 @@ function towIds(player) {
   return player.tow == null ? [] : [player.tow];
 }
 
-function dropTow(ctx, player) {
-  for (const id of towIds(player)) {
+function dropTow(ctx, player, inFront = false) {
+  towIds(player).forEach((id, index) => {
     const carcass = ctx.G.carcasses.find(item => item.id === id);
-    if (carcass) carcass.by = null;
-  }
+    if (!carcass) return;
+    carcass.by = null;
+    if (inFront) {
+      // Botão de soltar: carcaças na frente do mecha, na direção da mira.
+      const actor = player.mode === "mecha" ? player : player.pilot;
+      const distance = 1.8 + index * 0.6;
+      carcass.x = actor.x + Math.cos(player.aim) * distance;
+      carcass.y = actor.y + Math.sin(player.aim) * distance;
+    }
+  });
   player.tow = [];
 }
 
@@ -2929,7 +2942,7 @@ export function pack(ctx) {
     } : null,
     blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
-    barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, size: b.size })),
+    barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp, w: b.w || 6, d: b.d || 8, novelty: !!b.novelty })),
 
     splats: (G.splats || []).map(s => ({
       x: r2(s.x),

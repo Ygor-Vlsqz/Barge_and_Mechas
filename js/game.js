@@ -117,7 +117,7 @@ cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
 const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/objects/crate-medium.png", wild: "sprites/objects/crate-wide.png" };
 
-const BARGE_SPRITE = "sprites/actors/barge.png";
+const BARGE_SPRITE = "sprites/actors/barge.svg";
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1.5;
@@ -139,7 +139,7 @@ function getGameCtx() {
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
-        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), size: 2, cd: 0 }));
+        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0 }));
       G.players.forEach((player, index) => {
         const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
         player.mode = travel ? "pilot" : "mecha"; player.x = spawn.x; player.y = spawn.y;
@@ -1053,8 +1053,8 @@ function canUseTerminal() {
   if (!me || me.mode !== "pilot" || me.respawn > 0) return false;
   const barge = VIEW.barges[me.base];
   return !!barge
-    && Math.abs(me.pilot.x - barge.x) < barge.size / 2 + 1.6
-    && Math.abs(me.pilot.y - barge.y) < barge.size / 2 + 1.6;
+    && Math.abs(me.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
+    && Math.abs(me.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
 }
 
 function toggleTerminal() {
@@ -1072,6 +1072,7 @@ function toggleTerminal() {
     return;
   }
   term.classList.remove("hide");
+  act({ t: "terminalOpen" }); // apaga a luz roxa de novidade
   renderTerminal();
 }
 
@@ -1079,8 +1080,8 @@ function canUseBarge(player) {
   if (!G || player.mode !== "pilot" || player.respawn > 0) return false;
   const barge = G.barges[player.base];
   return !!barge
-    && Math.abs(player.pilot.x - barge.x) < barge.size / 2 + 1.6
-    && Math.abs(player.pilot.y - barge.y) < barge.size / 2 + 1.6;
+    && Math.abs(player.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
+    && Math.abs(player.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
 }
 
 function act(message) {
@@ -1153,6 +1154,13 @@ function hostEvent(data) {
     case "vote":
       handleVote(getGameCtx(), data.id, data.c);
       break;
+    case "terminalOpen": {
+      const player = G?.players.find(item => item.id === data.id);
+      if (player && canUseBarge(player) && G.barges[player.base]) {
+        G.barges[player.base].novelty = false;
+      }
+      break;
+    }
     case "buy": {
       const buyer = G?.players.find(item => item.id === data.id);
       if (buyer && canUseBarge(buyer)) buy(getGameCtx(), data.u, buyer);
@@ -1339,9 +1347,9 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
     if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
   for (const barge of G.barges) {
-    const size = barge.size / 2;
-    if (x + half > barge.x - size && x - half < barge.x + size
-      && y + half > barge.y - size && y - half < barge.y + size) return true;
+    const halfW = (barge.w || 6) / 2, halfD = (barge.d || 8) / 2;
+    if (x + half > barge.x - halfW && x - half < barge.x + halfW
+      && y + half > barge.y - halfD && y - half < barge.y + halfD) return true;
   }
   return false;
 }
@@ -1368,11 +1376,15 @@ function fixPos(object, width) {
 }
 
 function pushOut(object, barge) {
-  const half = barge.size / 2 + 0.8;
+  const halfW = (barge.w || 6) / 2 + 0.8, halfD = (barge.d || 8) / 2 + 0.8;
   const dx = object.x - barge.x, dy = object.y - barge.y;
-  if (Math.abs(dx) >= half || Math.abs(dy) >= half) return;
-  if (Math.abs(dx) > Math.abs(dy)) object.x = barge.x + Math.sign(dx || 1) * half;
-  else object.y = barge.y + Math.sign(dy || 1) * half;
+  if (Math.abs(dx) >= halfW || Math.abs(dy) >= halfD) return;
+  // Sai pela borda mais perto do retângulo 6x8.
+  if (halfW - Math.abs(dx) < halfD - Math.abs(dy)) {
+    object.x = barge.x + Math.sign(dx || 1) * halfW;
+  } else {
+    object.y = barge.y + Math.sign(dy || 1) * halfD;
+  }
 }
 
 function towIds(player) {
@@ -1901,28 +1913,74 @@ function drawTile(tile, gx, gy, z, alpha) {
   ctx.globalAlpha = previousAlpha;
 }
 
+// Flash/strobo: estouro de luz com raios e brilho, não ponto sólido.
+function drawFlash(x, y, color, radius, phase) {
+  const pulse = 0.55 + 0.45 * Math.sin(phase);
+  const r = radius * (0.8 + 0.35 * pulse);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
+  glow.addColorStop(0, color);
+  glow.addColorStop(0.35, color + "88");
+  glow.addColorStop(1, color + "00");
+  ctx.globalAlpha = 0.35 + 0.45 * pulse;
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 2.6, 0, 6.29);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.5, r * 0.16);
+  ctx.globalAlpha = 0.5 + 0.5 * pulse;
+  for (let i = 0; i < 4; i++) {
+    const angle = phase * 0.15 + i * Math.PI / 2;
+    ctx.beginPath();
+    ctx.moveTo(x - Math.cos(angle) * r * 1.7, y - Math.sin(angle) * r * 1.7);
+    ctx.lineTo(x + Math.cos(angle) * r * 1.7, y + Math.sin(angle) * r * 1.7);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(1.5, r * 0.28), 0, 6.29);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
-  const lift = 2.5 * 114 * zoom;
+  const bw = barge.w || 6, bd = barge.d || 8;
+  // Largura na tela do losango 6x8; altura pela proporção do sprite.
+  const width = (bw + bd) * ISO.W / 2 * zoom;
+  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom; // canto de baixo do chão
   const image = img(BARGE_SPRITE);
+  let topY = point.y - ISO.Z * zoom;
   if (image) {
-    const scale = Math.max(1, barge.size / 2);
-    const size = 256 * zoom * scale;
-    ctx.save();
-    ctx.translate(point.x, point.y - size * 0.25);
-    ctx.drawImage(image, -size / 2, -size / 2, size, size);
-    ctx.restore();
+    const height = width * image.height / image.width;
+    topY = baseY - height;
+    ctx.drawImage(image, point.x - width / 2, topY, width, height);
   } else {
-    const w = ISO.W * zoom * barge.size;
-    const h = ISO.H * zoom * barge.size;
-    diamond(point.x, point.y - ISO.Z * zoom * 0.3, w, h, "#475569", "#bae6fd");
+    diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
+  }
+
+  // Luzes de estado em flash. Prioridade: vermelha > amarela > roxa.
+  const hostileNear = (VIEW?.enemies || []).some(enemy =>
+    !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
+  const light = barge.hp < barge.maxHp * 0.25 ? "#ff2222"
+    : hostileNear ? "#ffcc00"
+    : barge.novelty ? "#bb55ff" : null;
+  if (light) {
+    const t = performance.now() / 140;
+    const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
+    spots.forEach(([fx, fy], index) => {
+      drawFlash(point.x + fx * width, topY + fy * (baseY - topY),
+        light, Math.max(6, width * 0.022), t + index * 1.7);
+    });
   }
 
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("BARCAÇA", point.x, point.y - lift);
-  bar(point.x, point.y - lift + 8, barge.hp / barge.maxHp, "#38bdf8");
+  ctx.fillText("BARCAÇA", point.x, topY - 14);
+  bar(point.x, topY - 8, barge.hp / barge.maxHp, "#38bdf8");
 }
 
 function drawMech(player) {
@@ -2173,12 +2231,16 @@ function render() {
   if (VIEW.fertile) {
     const area = VIEW.fertile;
     if (area.state === "dome") {
-      list.push([dk(area.x, area.y), () => {
+      list.push([dk(area.x, area.y) + 0.45, () => {
         const point = ws(area.x, area.y);
         const image = img(`sprites/tiles/${area.kind}_S.png`);
-        const size = ISO.W * zoom * 2;
-        if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.75, size, size);
-        else ell(area.x, area.y, 1, "#6ee7b7");
+        const width = ISO.W * zoom * 2;
+        if (image) {
+          const height = width * image.height / image.width;
+          // Base visível do sprite (bbox ~335/352) no canto de baixo do chão.
+          const baseY = point.y + ISO.H * zoom / 2;
+          ctx.drawImage(image, point.x - width / 2, baseY - height * 0.95, width, height);
+        } else ell(area.x, area.y, 1, "#6ee7b7");
       }]);
     }
     area.furrows.forEach(furrow => {
@@ -2190,12 +2252,17 @@ function render() {
           : area.state === "ready" && furrow.tier !== "insufficient" ? "furrow_cropWheat"
           : area.state === "maturing" || area.state === "ready" ? "furrow_crop"
           : isEnd ? "furrow_end" : "furrow";
-        list.push([dk(tile.x, tile.y) - 0.4, () => {
+        list.push([dk(tile.x, tile.y) + 0.45, () => {
           const point = ws(tile.x, tile.y);
           const image = img(`sprites/tiles/${base}_E.png`);
           const size = ISO.W * zoom * 1.4;
-          if (image) ctx.drawImage(image, point.x - size / 2, point.y - size * 0.7, size, size);
-          else ell(tile.x, tile.y, 0.5, "#65a30d");
+          if (image) {
+            const height = size * image.height / image.width;
+            // Por cima do chão: base visível (~337/352) ancorada no canto
+            // de baixo do tile, sem afundar nem distorcer a proporção.
+            const baseY = point.y + ISO.H * zoom / 2;
+            ctx.drawImage(image, point.x - size / 2, baseY - height * 0.96, size, height);
+          } else ell(tile.x, tile.y, 0.5, "#65a30d");
           if (tile.hp < tile.maxHp) {
             ctx.fillStyle = "#000a";
             ctx.fillRect(point.x - 20, point.y - size * 0.75, 40, 5);
@@ -2412,8 +2479,8 @@ function updateHUD(dt) {
       promptText = `${K().interact} Colher cultivo`;
     } else if (view.fertile && ["feeding", "grace", "maturing"].includes(view.fertile.state)) {
       promptText = `🌱 Cultivo: ${view.fertile.timer}s`;
-    } else if (Math.abs(active.x - barge.x) < barge.size / 2 + 1.6
-      && Math.abs(active.y - barge.y) < barge.size / 2 + 1.6) {
+    } else if (Math.abs(active.x - barge.x) < (barge.w || 6) / 2 + 1.6
+      && Math.abs(active.y - barge.y) < (barge.d || 8) / 2 + 1.6) {
       promptText = me.mode === "pilot"
         ? `${K().interact} Terminal da barcaça`
         : `${K().toggle} Sair do mecha para usar a barcaça`;

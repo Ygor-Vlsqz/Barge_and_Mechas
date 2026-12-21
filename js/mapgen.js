@@ -498,7 +498,7 @@ export function generateMap(base, players, seed, biome) {
   const bases = picked.map(([cx, cy]) => {
     for (let y = cy - R; y <= cy + R; y++) for (let x = cx - R; x <= cx + R; x++) if (inB(x, y)) solid[y * W + x] = 0;
     const bx = cx + 0.5, by = cy + 0.5;
-    return { barge: { x: bx, y: by }, spawns: [[4, 0], [-4, 0], [0, 4], [0, -4]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
+    return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
   });
 
   return {
