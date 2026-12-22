@@ -12,6 +12,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Aegis Back.mask.png"
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
+    difficulty: "normal", energy: 180,
     size: { w: 3, h: 3 },
 
     tags: ["heavy", "tank", "armor"],
@@ -63,6 +64,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Ace Back.mask.png"
     },
     hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
+    difficulty: "low", energy: 140,
     size: { w: 1, h: 1 },
 
     tags: ["light", "fast", "tech"],
@@ -102,6 +104,7 @@ export const MECHS = {
     },
 
     hp: 2100, speed: 5.8, damage: 22, rate: 0.22,
+    difficulty: "normal", energy: 160,
     size: { w: 2, h: 2 },
 
     tags: ["ranged", "tech", "energy"],
@@ -130,6 +133,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Assault Back.mask.png"
     },
     hp: 2400, speed: 4.2, damage: 20, rate: 0.22,
+    difficulty: "low", energy: 150,
     size: { w: 1, h: 1 },
 
     tags: ["tech", "ranged", "explosive"],
@@ -158,6 +162,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Hive Back.mask.png"
     },
     hp: 1500, speed: 3.5, damage: 18, rate: 0.38,
+    difficulty: "high", energy: 220,
     size: { w: 3, h: 3 },
     range: 0.85,
 
@@ -205,6 +210,7 @@ export const MECHS = {
       back: "sprites/actors/mechs/Hornet Back.png"
     },
     hp: 1300, speed: 4.7, damage: 23, rate: 0.26,
+    difficulty: "normal", energy: 130,
     size: { w: 1, h: 1 },
 
     tags: ["light", "fast", "biologic", "melee"],
@@ -247,6 +253,7 @@ export const MECHS = {
       grownBackMask: "sprites/actors/mechs/Sentinel2 Back.mask.png"
     },
     hp: 2200, speed: 3.2, damage: 26, rate: 0.42,
+    difficulty: "low", energy: 200,
     size: { w: 2, h: 2 },
     grown: { hp: 8000, size: { w: 4, h: 4 } },
 
@@ -287,6 +294,7 @@ export const MECHS = {
       backMask: "sprites/actors/mechs/Witch Back.mask.png"
     },
     hp: 1800, speed: 4.4, damage: 18, rate: 0.2,
+    difficulty: "high", energy: 250,
     size: { w: 1, h: 1 },
     tags: ["tech", "energy", "area", "support"],
     configs: [
@@ -351,4 +359,16 @@ export function upgradeCompatible(upgrade, mechType, weaponIds) {
   if (!upgrade.tags || upgrade.tags.length === 0) return true;
   const all = getAllTags(mechType, weaponIds);
   return upgrade.tags.some(tag => all.has(tag));
+}
+
+// ===== Progressão / energia (v0.192) =====
+export const SKILL_COSTS = { 1: 10, 2: 25, 3: 50 };
+export const SKILL_REPEAT_MULT = [1, 1, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5];
+export const xpForNextLevel = level => level >= 10 ? Infinity : 1000 + 500 * level;
+export const attrPctForLevel = level => level >= 9 ? 1 : level >= 6 ? 0.75 : level >= 3 ? 0.5 : 0.25;
+export const skillUnlockLevel = n => ({ 1: 1, 2: 4, 3: 7 })[n] ?? 99;
+export const configUnlockLevel = letter => ({ A: 2, B: 5, Y: 8, X: 10 })[letter] ?? 2;
+export function skillEnergyCost(n, repeatCount = 0) {
+  const mult = SKILL_REPEAT_MULT[Math.min(repeatCount, SKILL_REPEAT_MULT.length - 1)];
+  return Math.ceil((SKILL_COSTS[n] || 10) * mult);
 }

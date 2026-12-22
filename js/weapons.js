@@ -105,3 +105,14 @@ export function getWeaponTags(weaponIds) {
   }
   return [...tags];
 }
+
+// Tempo de fabricação (horas): P/M 1h, G/X 3h. Acelerar: 1000 Mat = -1h.
+export const CRAFT_HOURS = { S: 1, M: 1, L: 3, X: 3 };
+export const craftHours = def => CRAFT_HOURS[def?.size] ?? 1;
+// Ângulo de tiro exibido no arsenal (graus): spread total ou arco melee.
+export function weaponAngleDeg(def) {
+  if (!def) return 0;
+  if (def.kind === "melee") return Math.round((def.arc || 0) * 180 / Math.PI);
+  if (def.type === "spread") return Math.round((def.spreadAngle || 0) * 2 * 180 / Math.PI);
+  return 0;
+}

@@ -2,7 +2,7 @@ import { Net } from "./net.js";
 import { loadBase, generateMap } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
-import { MECHS } from "./mechs.js";
+import { MECHS, configUnlockLevel, skillUnlockLevel } from "./mechs.js";
 import { mobileHud } from "./mobile-hud.js";
 import { pcHud } from "./pc-hud.js";
 
@@ -16,7 +16,7 @@ import {
 import {
   createGameState, updateWorld, pack,
   spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, accelerateCraft
 } from "./world.js";
 
 
@@ -72,6 +72,23 @@ vault.mechBonus = vault.mechBonus || {};
 vault.fruitEffect = vault.fruitEffect || null;
 vault.offerings = vault.offerings || {};
 vault.pilotColor = /^#[0-9a-f]{6}$/i.test(vault.pilotColor || "") ? vault.pilotColor : COLORS[0];
+// v0.192: fila de fabricação, progressão e posse de mechas.
+// Save antigo (com progresso) mantém todos os mechas nível 10; save novo
+// começa com Watcher nível 0 e os outros via diagrama X + fabricação.
+vault.craftQueue = Array.isArray(vault.craftQueue) ? vault.craftQueue : [];
+vault.unlockedMechBlueprints = Array.isArray(vault.unlockedMechBlueprints) ? vault.unlockedMechBlueprints : [];
+{
+  const hadProgress = vault.mat > 0 || vault.diag > 0 || vault.unlockedWeapons.length > 0
+    || Object.keys(vault.loadouts || {}).length > 0;
+  if (!vault.mechProgress || typeof vault.mechProgress !== "object") {
+    vault.mechProgress = {};
+    for (const id of Object.keys(MECHS))
+      vault.mechProgress[id] = hadProgress ? { level: 10, xp: 0 } : { level: 0, xp: 0 };
+  }
+  if (!Array.isArray(vault.ownedMechs) || !vault.ownedMechs.length)
+    vault.ownedMechs = hadProgress ? Object.keys(MECHS) : ["Watcher"];
+}
+const progressionOf = mechType => vault.mechProgress[mechType] || { level: 0, xp: 0 };
 const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
@@ -80,7 +97,49 @@ const vaultSnapshot = () => JSON.parse(JSON.stringify({
 }));
 // Soma os ganhos da expedição ao cofre. Na derrota, Mat e partes se perdem;
 // diagramas (fragmentos/modelos) e armas fabricadas vêm junto.
-function saveInventory(inventory, craftedWeapons = [], defeat = false) {
+let lastReveal = [];
+function revealDiagrams(pending = []) {
+  const messages = [];
+  for (const item of pending || []) {
+    if (item.kind === "wild") vault.wildDiag++;
+    else if (item.size) vault.diagFragments[item.size] = (vault.diagFragments[item.size] || 0) + 1;
+  }
+  for (const size of ["S", "M", "L", "X"]) {
+    const needed = Wep.DIAGRAM_FRAGMENTS[size];
+    while ((vault.diagFragments[size] || 0) + vault.wildDiag >= needed) {
+      const fromFrag = Math.min(vault.diagFragments[size] || 0, needed);
+      vault.diagFragments[size] -= fromFrag;
+      vault.wildDiag -= needed - fromFrag;
+      if (size === "X") {
+        // Diagrama X: mecha ou arma exaltada, sorteado entre os travados.
+        const lockedMechs = Object.keys(MECHS).filter(id =>
+          !vault.ownedMechs.includes(id) && !vault.unlockedMechBlueprints.includes(id));
+        const lockedWeapons = Object.values(Wep.WEAPONS).filter(d =>
+          d.size === "X" && !vault.unlockedWeapons.includes(d.id));
+        const pool = [...lockedMechs.map(id => ({ kind: "mech", id })),
+          ...lockedWeapons.map(d => ({ kind: "weapon", id: d.id }))];
+        if (!pool.length) { vault.mat += 25; messages.push("Diagrama X completo: +25 Mat"); continue; }
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        if (pick.kind === "mech") {
+          vault.unlockedMechBlueprints.push(pick.id);
+          messages.push(`🔓 Diagrama X revelado: mecha ${pick.id} (fabrique na área de fabricação)`);
+        } else {
+          vault.unlockedWeapons.push(pick.id);
+          messages.push(`🔓 Diagrama X revelado: ${Wep.WEAPONS[pick.id].name} (exaltada)`);
+        }
+        continue;
+      }
+      const locked = Object.values(Wep.WEAPONS).filter(d =>
+        d.size === size && !vault.unlockedWeapons.includes(d.id));
+      if (!locked.length) { vault.mat += 25; messages.push(`Diagrama ${size} completo: +25 Mat`); continue; }
+      const def = locked[Math.floor(Math.random() * locked.length)];
+      vault.unlockedWeapons.push(def.id);
+      messages.push(`🔓 Diagrama revelado: ${def.name} (${SIZE_LABEL[size]})`);
+    }
+  }
+  return messages;
+}
+function saveInventory(inventory, craftedWeapons = [], defeat = false, pendingDiagrams = [], progression = null) {
   if (!inventory) return;
   if (!defeat) {
     vault.mat += Number(inventory.mat) || 0;
@@ -113,6 +172,13 @@ function saveInventory(inventory, craftedWeapons = [], defeat = false) {
   }
   for (const id of craftedWeapons || []) {
     if (Wep.WEAPONS[id]) vault.arsenal[id] = (vault.arsenal[id] || 0) + 1;
+  }
+  lastReveal = revealDiagrams(pendingDiagrams);
+  if (progression?.mechType && MECHS[progression.mechType]) {
+    const cur = progressionOf(progression.mechType);
+    if (progression.level > cur.level
+      || (progression.level === cur.level && progression.xp > cur.xp))
+      vault.mechProgress[progression.mechType] = { level: progression.level, xp: progression.xp };
   }
   saveVault();
 }
@@ -586,6 +652,16 @@ function recipeText(def) {
     `${need.qty}× ${PART_LABEL[need.part] || need.part}${need.color ? " " + COLOR_LABEL[need.color] : ""}`);
   return `${recipe.mat} Mat${parts.length ? " + " + parts.join(" + ") : ""}`;
 }
+function weaponStatsText(def) {
+  const angle = Wep.weaponAngleDeg(def);
+  if (def.kind === "melee")
+    return `Dano ${def.dmg} • Alcance ${def.reach} • Ângulo ${angle}°`;
+  const dmg = def.type === "spread"
+    ? `Dano ${def.dmg}×${def.count} projéteis (${def.dmg * def.count} se acertar tudo)`
+    : `Dano ${def.dmg}`;
+  return `${dmg} • Ângulo de tiro ${angle}° • Cadência ${def.fireRate}s • Pente ${def.magSize}`
+    + (def.aoe ? ` • Área ${def.aoe}` : "") + (def.pierce ? ` • Perfura ${def.pierce}` : "");
+}
 function partsHave(mobParts, need) {
   const colors = need.color ? [need.color] : Wep.MOB_COLORS;
   return colors.reduce((sum, color) => sum + (mobParts[`${need.part}:${color}`] || 0), 0);
@@ -691,12 +767,178 @@ function renderVaultUpgrades() {
   }
 }
 
+
+// ===== Área de fabricação (lobby): fila com tempo persistida no cofre =====
+const CRYSTAL_Q = ["rutilado", "perfeito", "aspero"];
+const GLAND_Q = ["mutagenica", "perfeita", "apatica"];
+function takeIngredients(bag, qualities, qty) {
+  const taken = [];
+  for (const q of qualities) {
+    while (taken.length < qty && (bag[q] || 0) > 0) { bag[q]--; taken.push(q); }
+  }
+  return taken;
+}
+function ingredientCount(bag, qualities) {
+  return qualities.reduce((a, q) => a + (bag[q] || 0), 0);
+}
+function completeCraftQueue() {
+  const now = Date.now();
+  let changed = false;
+  vault.craftQueue = vault.craftQueue.filter(job => {
+    if (job.readyAt > now) return true;
+    changed = true;
+    if (job.kind === "weapon") {
+      vault.arsenal[job.targetId] = (vault.arsenal[job.targetId] || 0) + 1;
+      for (const q of job.crystals || [])
+        vault.weaponBonus[job.targetId] = (vault.weaponBonus[job.targetId] || 0)
+          + { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 }[q];
+      for (const q of job.glands || [])
+        vault.weaponBonus[job.targetId] = (vault.weaponBonus[job.targetId] || 0)
+          + { apatica: 0.02, perfeita: 0.04, mutagenica: 0.06 }[q];
+    } else if (job.kind === "mech") {
+      if (!vault.ownedMechs.includes(job.targetId)) vault.ownedMechs.push(job.targetId);
+      vault.mechBonus[job.targetId] = vault.mechBonus[job.targetId] || {};
+      for (const q of job.crystals || [])
+        vault.mechBonus[job.targetId].hp = (vault.mechBonus[job.targetId].hp || 0)
+          + { aspero: 0.02, perfeito: 0.04, rutilado: 0.08 }[q];
+      for (const q of job.glands || []) {
+        const eff = { apatica: { spd: 0.03 }, perfeita: { dmg: 0.05 }, mutagenica: { hp: 0.05, spd: 0.03 } }[q];
+        for (const [k, v] of Object.entries(eff))
+          vault.mechBonus[job.targetId][k] = (vault.mechBonus[job.targetId][k] || 0) + v;
+      }
+    }
+    return false;
+  });
+  if (changed) saveVault();
+  return changed;
+}
+function fmtRemaining(ms) {
+  if (ms <= 0) return "pronto";
+  const h = Math.floor(ms / 3600000), m = Math.ceil((ms % 3600000) / 60000);
+  return h ? `${h}h${String(m).padStart(2, "0")}` : `${m}min`;
+}
+function renderCraft() {
+  completeCraftQueue();
+  const info = $("craft-info"), queue = $("craft-queue"),
+    weapons = $("craft-weapons"), mechs = $("craft-mechs");
+  if (!info) return;
+  info.textContent = `${vault.mat} Mat • 💎 ${ingredientCount(vault.crystals, CRYSTAL_Q)} cristais`
+    + ` • 🧬 ${ingredientCount(vault.glands, GLAND_Q)} glândulas`
+    + ` • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)}`
+    + ` • Acelerar: 1000 Mat = -1h`;
+  queue.replaceChildren();
+  if (!vault.craftQueue.length) queue.textContent = "Nenhuma fabricação em andamento.";
+  vault.craftQueue.forEach((job, index) => {
+    const row = document.createElement("div");
+    row.className = "card";
+    const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name : job.targetId;
+    row.textContent = `🛠️ ${name} — faltam ${fmtRemaining(job.readyAt - Date.now())} `;
+    const acc = document.createElement("button");
+    acc.textContent = "⏩ Acelerar 1h (1000 Mat)";
+    acc.disabled = vault.mat < 1000;
+    acc.onclick = () => {
+      if (vault.mat < 1000) return;
+      vault.mat -= 1000;
+      vault.craftQueue[index].readyAt -= 3600000;
+      saveVault(); renderCraft(); refreshLobbyMechs();
+    };
+    row.append(acc);
+    queue.append(row);
+  });
+  weapons.replaceChildren();
+  Object.values(Wep.WEAPONS)
+    .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
+    .forEach(def => {
+      const card = document.createElement("div"); card.className = "card";
+      const title = document.createElement("b");
+      title.textContent = `${def.name} (${SIZE_LABEL[def.size]}) — ${Wep.craftHours(def)}h`;
+      const line = document.createElement("div");
+      line.textContent = `${weaponStatsText(def)} • Receita: ${recipeText(def)} • Cópias: ${vault.arsenal[def.id] || 0}`;
+      const cSel = document.createElement("select");
+      [0, 1, 2, 3].forEach(n => cSel.add(new Option(`💎 ${n} cristal(is)`, n)));
+      const gSel = document.createElement("select");
+      [0, 1].forEach(n => gSel.add(new Option(`🧬 ${n} glândula`, n)));
+      const btn = document.createElement("button");
+      btn.textContent = "Fabricar";
+      btn.onclick = () => {
+        const nc = +cSel.value, ng = +gSel.value;
+        if (!canAfford(vault.mat, vault.mobParts, def)) return;
+        if (ingredientCount(vault.crystals, CRYSTAL_Q) < nc
+          || ingredientCount(vault.glands, GLAND_Q) < ng) return;
+        payRecipe(vault, vault.mobParts, def);
+        const crystals = takeIngredients(vault.crystals, CRYSTAL_Q, nc);
+        const glands = takeIngredients(vault.glands, GLAND_Q, ng);
+        vault.craftQueue.push({ kind: "weapon", targetId: def.id, crystals, glands,
+          startedAt: Date.now(), readyAt: Date.now() + Wep.craftHours(def) * 3600000 });
+        saveVault(); renderCraft();
+      };
+      card.append(weaponIcon(def), title, line, cSel, gSel, btn);
+      weapons.append(card);
+    });
+  mechs.replaceChildren();
+  Object.values(MECHS).forEach(mech => {
+    const owned = vault.ownedMechs.includes(mech.id);
+    const blueprint = vault.unlockedMechBlueprints.includes(mech.id);
+    const prog = progressionOf(mech.id);
+    const card = document.createElement("div"); card.className = "card";
+    const title = document.createElement("b");
+    title.textContent = `${mech.name} — dificuldade ${mech.difficulty} • energia ${mech.energy}`
+      + ` • nível ${prog.level} • ${owned ? "seu" : blueprint ? "diagrama liberado" : "🔒 sem diagrama X"}`;
+    const line = document.createElement("div");
+    line.textContent = `Fabricação 5h • até 3 glândulas + 3 cristais`
+      + (owned ? " (reforja: ingredientes viram bônus)" : "");
+    const cSel = document.createElement("select");
+    [0, 1, 2, 3].forEach(n => cSel.add(new Option(`💎 ${n} cristal(is)`, n)));
+    const gSel = document.createElement("select");
+    [0, 1, 2, 3].forEach(n => gSel.add(new Option(`🧬 ${n} glândula(s)`, n)));
+    const btn = document.createElement("button");
+    btn.textContent = owned ? "Reforjar (5h)" : "Fabricar mecha (5h)";
+    btn.disabled = !owned && !blueprint;
+    btn.onclick = () => {
+      const nc = +cSel.value, ng = +gSel.value;
+      if (ingredientCount(vault.crystals, CRYSTAL_Q) < nc
+        || ingredientCount(vault.glands, GLAND_Q) < ng) return;
+      const crystals = takeIngredients(vault.crystals, CRYSTAL_Q, nc);
+      const glands = takeIngredients(vault.glands, GLAND_Q, ng);
+      vault.craftQueue.push({ kind: "mech", targetId: mech.id, crystals, glands,
+        startedAt: Date.now(), readyAt: Date.now() + 5 * 3600000 });
+      saveVault(); renderCraft();
+    };
+    card.append(title, line, cSel, gSel, btn);
+    mechs.append(card);
+  });
+}
+function refreshLobbyMechs() {
+  const sel = $("sel-mech");
+  if (!sel) return;
+  Array.from(sel.options || []).forEach(opt => {
+    const mech = MECHS[opt.value];
+    const owned = vault.ownedMechs.includes(opt.value);
+    opt.disabled = !owned;
+    opt.textContent = mech
+      ? `${mech.name} [${mech.difficulty}] Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}`
+      : opt.value;
+  });
+  if (sel.selectedOptions?.[0]?.disabled) sel.value = vault.ownedMechs[0] || "Watcher";
+  const info = $("mech-info");
+  if (info) {
+    const mech = MECHS[sel.value], prog = progressionOf(sel.value);
+    info.textContent = mech
+      ? `${mech.name}: dificuldade ${mech.difficulty} • energia ${mech.energy} • nível ${prog.level}/10`
+        + ` • atributos ${prog.level >= 9 ? 100 : prog.level >= 6 ? 75 : prog.level >= 3 ? 50 : 25}%`
+      : "";
+  }
+  const vmat = $("v-mat"); if (vmat) vmat.textContent = vault.mat;
+}
+
 function renderVault() {
   const mechType = S.selectedMech;
   const mech = MECHS[mechType];
   const loadouts = mechLoadouts(mechType);
+  const prog = progressionOf(mechType);
   $("vault-info").textContent =
-    `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}` +
+    `${mechType} [${mech.difficulty}] nível ${prog.level}/10 • energia ${mech.energy} • `
+    + `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}` +
     (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "") +
     planetaryText();
 
@@ -707,14 +949,16 @@ function renderVault() {
     const card = document.createElement("div");
     card.className = "card" + (index === vaultConfigIndex ? " sel" : "");
     const title = document.createElement("b");
-    title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`;
+    const lockedCfg = prog.level < configUnlockLevel(config.letter);
+    title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`
+      + (lockedCfg ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(title);
     loadouts[index].forEach((weaponId, slot) => {
       const row = document.createElement("div");
       row.className = "weapon-row";
       row.append(weaponIcon(Wep.WEAPONS[weaponId]));
       const label = document.createElement("span");
-      label.textContent = Wep.WEAPONS[weaponId]?.name || weaponId;
+      label.textContent = `${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
@@ -726,8 +970,9 @@ function renderVault() {
       card.append(row);
     });
     const select = document.createElement("button");
-    select.textContent = index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
-    select.disabled = index === vaultConfigIndex;
+    select.textContent = lockedCfg ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
+      : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
+    select.disabled = lockedCfg || index === vaultConfigIndex;
     select.onclick = () => { vaultConfigIndex = index; renderVault(); };
     card.append(select);
     configsBox.append(card);
@@ -752,16 +997,10 @@ function renderVault() {
       const title = document.createElement("b");
       title.textContent = `${def.name} (${SIZE_LABEL[def.size]} • ${def.kind === "melee" ? "corpo a corpo" : "distância"})`;
       const info = document.createElement("div");
-      info.textContent = `Cópias: ${owned} (${free} livres) • Receita: ${recipeText(def)}`;
+      info.textContent = `${weaponStatsText(def)} • Cópias: ${owned} (${free} livres) • Receita: ${recipeText(def)} • Fabricação: ${Wep.craftHours(def)}h`;
       const craft = document.createElement("button");
-      craft.textContent = "Fabricar";
-      craft.disabled = !canAfford(vault.mat, vault.mobParts, def);
-      craft.onclick = () => {
-        if (!canAfford(vault.mat, vault.mobParts, def)) return;
-        payRecipe(vault, vault.mobParts, def);
-        vault.arsenal[def.id] = (vault.arsenal[def.id] || 0) + 1;
-        saveVault(); renderVault();
-      };
+      craft.textContent = "🛠️ Fabricar (área de fabricação)";
+      craft.onclick = () => { $("vault").classList.add("hide"); renderCraft(); $("craft").classList.remove("hide"); };
       const equip = document.createElement("button");
       equip.textContent = `Equipar na ${config.letter}`;
       equip.disabled = free <= 0 ||
@@ -795,23 +1034,17 @@ function buildUI() {
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box">
   <h1>MECHA <b>BARGE</b></h1>
-  <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
-  <button id="b-vault">🎒 Cofre / Arsenal</button>
   <input id="in-name" placeholder="Seu nome" maxlength="12">
-  ${$("tpl-mech-paint")?.innerHTML ?? ""}
-  <label for="sel-pilot-color">Cor do piloto</label>
-  <select id="sel-pilot-color"></select>
-  <label for="sel-dev">Plataforma</label>
-  <select id="sel-dev">
-    <option value="auto">Dispositivo: Auto</option>
-    <option value="pc">💻 PC</option>
-    <option value="mobile">📱 Celular</option>
-  </select>
-  <label for="sel-input">Controle para esta guia</label>
-  <select id="sel-input">
-    <option value="keyboard">⌨️ Teclado</option>
-    <option value="gamepad">🎮 Joystick</option>
-  </select>
+  <div class="row">
+    <button id="b-solo">▶️ Iniciar jogo (Solo)</button>
+    <button id="b-host">Criar Sala</button>
+  </div>
+  <div class="row">
+    <input id="in-code" maxlength="4" placeholder="CÓDIGO">
+    <button id="b-join">Entrar em time</button>
+  </div>
+  <div id="room"></div>
+  <button id="b-start" class="hide">🚀 Iniciar Expedição</button>
   <label for="sel-mech">Mecha</label>
   <select id="sel-mech">
     <option value="Watcher">Watcher</option>
@@ -823,16 +1056,24 @@ function buildUI() {
     <option value="Islander">Islander</option>
     <option value="Opressor">Opressor</option>
   </select>
-  <div class="row">
-    <button id="b-solo">Jogar Solo</button>
-    <button id="b-host">Criar Sala</button>
-  </div>
-  <div class="row">
-    <input id="in-code" maxlength="4" placeholder="CÓDIGO">
-    <button id="b-join">Entrar</button>
-  </div>
-  <div id="room"></div>
-  <button id="b-start" class="hide">🚀 Iniciar Expedição</button>
+  <div id="mech-info"></div>
+  ${$("tpl-mech-paint")?.innerHTML ?? ""}
+  <label for="sel-pilot-color">Cor do piloto</label>
+  <select id="sel-pilot-color"></select>
+  <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
+  <button id="b-vault">🎒 Inventário / Arsenal</button>
+  <button id="b-craft">🛠️ Área de Fabricação</button>
+  <label for="sel-dev">Plataforma</label>
+  <select id="sel-dev">
+    <option value="auto">Dispositivo: Auto</option>
+    <option value="pc">💻 PC</option>
+    <option value="mobile">📱 Celular</option>
+  </select>
+  <label for="sel-input">Controle para esta guia</label>
+  <select id="sel-input">
+    <option value="keyboard">⌨️ Teclado</option>
+    <option value="gamepad">🎮 Joystick</option>
+  </select>
   <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
   <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
 </div></div>
@@ -873,6 +1114,17 @@ function buildUI() {
   <div id="vault-configs" class="grid"></div>
   <div id="vault-list" class="grid"></div>
   <button id="b-vault-close">Fechar</button>
+</div></div>
+<div id="craft" class="ov hide"><div class="box wide">
+  <h2>🛠️ Área de Fabricação</h2>
+  <p id="craft-info"></p>
+  <h3>Em andamento</h3>
+  <div id="craft-queue"></div>
+  <h3>Armas (P/M 1h • G/X 3h • até 3 cristais + 1 glândula)</h3>
+  <div id="craft-weapons" class="grid"></div>
+  <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
+  <div id="craft-mechs" class="grid"></div>
+  <button id="b-craft-close">Fechar</button>
 </div></div>
 <div id="term" class="ov hide"><div class="box wide">
   <h2>Terminal da Barcaça</h2>
@@ -932,13 +1184,14 @@ function buildUI() {
   $("sel-input").onchange = e => S.inputMode = e.target.value;
   $("sel-mech").onchange = e => {
     S.selectedMech = e.target.value;
+    refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-solo").onclick = () => {
     readLobbySelection();
     S.online = false;
     S.isHost = true;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) }];
     startAsHost();
   };
   $("b-host").onclick = () => {
@@ -982,6 +1235,15 @@ function buildUI() {
   $("b-travel").onclick = () => act({ t: "travelSearch" });
   $("b-travel-yes").onclick = () => { act({ t: "travelVote", c: "yes" }); $("travel-vote").classList.add("hide"); };
   $("b-travel-no").onclick = () => { act({ t: "travelVote", c: "no" }); $("travel-vote").classList.add("hide"); };
+  completeCraftQueue();
+  refreshLobbyMechs();
+  const craftTimer = setInterval(() => { if (completeCraftQueue()) { refreshLobbyMechs(); if (!$("craft").classList.contains("hide")) renderCraft(); } }, 30000);
+  craftTimer.unref?.();
+  $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); };
+  $("b-craft-close").onclick = () => {
+    $("craft").classList.add("hide"); refreshLobbyMechs();
+    if (S.online && !S.isHost) sendMechChoice();
+  };
   $("b-vault").onclick = () => {
     readLobbySelection();
     vaultConfigIndex = 0;
@@ -1035,7 +1297,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, pilotColor: vault.pilotColor, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot() });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, pilotColor: vault.pilotColor, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -1088,9 +1350,11 @@ function showEnd(title, description) {
 }
 
 function extracted(data) {
-  saveInventory(data?.inventory, data?.craftedWeapons, false);
+  saveInventory(data?.inventory, data?.craftedWeapons, false, data?.pendingDiagrams, data?.progression);
   showEnd("🚀 Extração concluída!",
-    `Cofre salvo: ${vault.mat} Mat • Ondas: ${VIEW?.wave || 0}`);
+    `Cofre salvo: ${vault.mat} Mat • Ondas: ${VIEW?.wave || 0}`
+    + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""));
+  refreshLobbyMechs();
 }
 
 function togglePause() {
@@ -1190,6 +1454,7 @@ function hostEvent(data) {
           if (data.vault) player.vault = data.vault;
           if (Array.isArray(data.loadouts)) player.loadouts = data.loadouts;
           if (data.upgrades) player.upgrades = data.upgrades;
+          if (data.progression) player.progression = { level: Math.max(0, Math.min(10, data.progression.level | 0)), xp: Math.max(0, Number(data.progression.xp) || 0) };
         }
       }
       const gamePlayer = G?.players.find(item => item.id === data.id);
@@ -1228,6 +1493,11 @@ function hostEvent(data) {
       if (player && canUseBarge(player)) {
         craftWeapon(getGameCtx(), player, data.weaponId, data.configIndex | 0);
       }
+      break;
+    }
+    case "craftAccelerate": {
+      const player = G?.players.find(item => item.id === data.id);
+      if (player && canUseBarge(player)) accelerateCraft(getGameCtx(), player);
       break;
     }
     case "unequip": {
@@ -1287,8 +1557,8 @@ function clientEvent(data) {
       Net.peer?.destroy();
       break;
     case "end":
-      saveInventory(data.inventory, data.craftedWeapons, data.defeat);
-      showEnd(data.title, data.desc);
+      saveInventory(data.inventory, data.craftedWeapons, data.defeat, data.pendingDiagrams, data.progression);
+      showEnd(data.title, data.desc + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""));
       break;
     case "devPermission": {
       S.dev.allowedByHost = !!data.allowed;
@@ -1330,6 +1600,7 @@ function startAsHost() {
     host.vault = vaultSnapshot();
     host.loadouts = mechLoadouts(S.selectedMech);
     host.upgrades = upgradesSnapshot();
+    host.progression = progressionOf(S.selectedMech);
   }
   const seed = Math.random() * 1e9 | 0;
   Net.broadcast({ t: "start", seed, roster: S.roster });
@@ -1400,6 +1671,12 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
         if (!ignoreHeight && fromHeight != null
           && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) return true;
       }
+    }
+  }
+  if (!air && MAP.decorNear) {
+    for (const deco of MAP.decorNear(x, y, half + 2.2)) {
+      const dh = (deco.size || 1) / 2;
+      if (Math.abs(x - deco.x) < half + dh && Math.abs(y - deco.y) < half + dh) return true;
     }
   }
   for (const block of G.blocks) {
@@ -1670,6 +1947,18 @@ function buildDev() {
         { id: "dev_mech_skill", label: "⚡ Mecha c/ Skill 1", type: "button" }
       ]
     },
+    lobby: {
+      title: "🏠 Lobby / Cofre",
+      items: [
+        { id: "lobby_mat", label: "+5000 Mat (cofre)", type: "button", lobby: true },
+        { id: "lobby_parts", label: "+10 Partes de cada (cofre)", type: "button", lobby: true },
+        { id: "lobby_planet", label: "+5 Cristais/Glândulas/Frutos", type: "button", lobby: true },
+        { id: "lobby_frag", label: "+7 Fragmentos de cada tamanho", type: "button", lobby: true },
+        { id: "lobby_unlock", label: "🔓 Liberar armas e mechas", type: "button", lobby: true },
+        { id: "lobby_level", label: "⭐ Mecha selecionado nível 10", type: "button", lobby: true },
+        { id: "lobby_craft_done", label: "⏩ Concluir fabricações", type: "button", lobby: true }
+      ]
+    },
     enemies: {
       title: "🐟 Inimigos (no cursor)",
       items: [
@@ -1720,6 +2009,7 @@ function buildDev() {
         btn.className = `dev-btn${item.danger ? " danger" : ""}`;
         btn.textContent = item.label;
         btn.onclick = () => {
+          if (item.lobby) return devLobbyAction(item.id);
           const pt = s2w(mouse.x, mouse.y);
           act({ t: "dev", a: item.id, x: pt.x, y: pt.y });
         };
@@ -1758,6 +2048,34 @@ function toggleDevDropdown() {
   setDevDropdown(!devDropdownOpen);
 }
 
+function devLobbyAction(id) {
+  // Dev no lobby: mexe só no cofre do próprio jogador, sem passar pelo host.
+  if (id === "lobby_mat") vault.mat += 5000;
+  else if (id === "lobby_parts")
+    for (const part of Wep.MOB_PARTS) for (const color of Wep.MOB_COLORS)
+      vault.mobParts[`${part.id}:${color}`] = (vault.mobParts[`${part.id}:${color}`] || 0) + 10;
+  else if (id === "lobby_planet") {
+    for (const q of CRYSTAL_Q) vault.crystals[q] = (vault.crystals[q] || 0) + 5;
+    for (const q of GLAND_Q) vault.glands[q] = (vault.glands[q] || 0) + 5;
+    for (const q of ["podre", "perfeito", "raro"]) vault.fruits[q] = (vault.fruits[q] || 0) + 5;
+  } else if (id === "lobby_frag")
+    for (const size of ["S", "M", "L", "X"]) vault.diagFragments[size] += 7;
+  else if (id === "lobby_unlock") {
+    vault.unlockedWeapons = Object.keys(Wep.WEAPONS);
+    vault.ownedMechs = Object.keys(MECHS);
+  } else if (id === "lobby_level") {
+    readLobbySelection();
+    vault.mechProgress[S.selectedMech] = { level: 10, xp: 0 };
+    if (!vault.ownedMechs.includes(S.selectedMech)) vault.ownedMechs.push(S.selectedMech);
+  } else if (id === "lobby_craft_done")
+    vault.craftQueue.forEach(job => job.readyAt = 0);
+  saveVault();
+  completeCraftQueue();
+  refreshLobbyMechs();
+  if (!$("vault").classList.contains("hide")) renderVault();
+  if (!$("craft").classList.contains("hide")) renderCraft();
+  log("🛠️ DEV lobby aplicado", "#c084fc");
+}
 function devAction(data) {
   if (!G || typeof data?.a !== "string") return;
   data = { ...data,
@@ -1969,10 +2287,36 @@ function drawTile(tile, gx, gy, z, alpha) {
   } else {
     diamond(point.x, point.y, ISO.W * zoom, height, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
-  // Chão xadrez sem sprite novo: tile ímpar ganha véu suave sobre o sprite.
-  if ((gx + gy) % 2 !== 0) {
+  // Chão xadrez COM FALHAS (v0.192): manchas determinísticas fogem do
+  // padrão pra não ficar tabuleiro perfeito. Rio sem xadrez: correnteza
+  // 1 tile escuro + 2 normais avançando no sentido do rio. Lago sem
+  // xadrez/correnteza: brilho suave se movendo + borda clara na margem.
+  {
+    const wk = MAP.waterKind ? MAP.waterKind[gy * MAP.w + gx] : 0;
+    const tNow = performance.now() / 1000;
     ctx.globalAlpha = alpha;
-    diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,0,0,0.10)", null);
+    if (wk === 2) {
+      const dir = MAP.waterDir?.[gy * MAP.w + gx];
+      const along = dir === "N" ? -gy : dir === "S" ? gy : dir === "W" ? -gx : gx;
+      const phase = ((along - Math.floor(tNow * 2)) % 3 + 3) % 3;
+      if (phase === 0) diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,20,60,0.28)", null);
+    } else if (wk === 1) {
+      const shimmer = 0.05 + 0.05 * (0.5 + 0.5 * Math.sin(tNow * 1.3 + gx * 0.7 + gy * 0.4));
+      diamond(point.x, point.y, ISO.W * zoom, height, `rgba(190,230,255,${shimmer.toFixed(3)})`, null);
+      const shore = [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy]) => {
+        const nx = gx + dx, ny = gy + dy;
+        return nx < 0 || ny < 0 || nx >= MAP.w || ny >= MAP.h || !MAP.waterKind[ny * MAP.w + nx];
+      });
+      if (shore) diamond(point.x, point.y, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.13)", null);
+    } else {
+      // Falha: ruído em manchas de ~6 tiles inverte o padrão em ~18% da área.
+      const bx = Math.floor(gx / 6), by = Math.floor(gy / 6);
+      let hsh = (bx * 374761393 + by * 668265263 + (MAP.seed || 0)) >>> 0;
+      hsh = (hsh ^ (hsh >> 13)) * 1274126177 >>> 0;
+      const flaw = ((hsh ^ (hsh >> 16)) % 100) < 18;
+      if (((gx + gy) % 2 !== 0) !== flaw)
+        diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,0,0,0.10)", null);
+    }
   }
   ctx.globalAlpha = previousAlpha;
 }
@@ -2420,7 +2764,7 @@ function render() {
       });
     });
   }
-  // Árvores/pedras de decoração: atravessáveis, desenhadas na ordem de
+  // Árvores/pedras: colidem/cobertura, sprite escala com o tamanho; ordem de
   // profundidade (atrás de quem está ao norte, na frente de quem está ao sul).
   for (const deco of MAP.decor || []) {
     if (!visible(Math.floor(deco.x), Math.floor(deco.y))) continue;
@@ -2428,7 +2772,7 @@ function render() {
       const point = ws(deco.x, deco.y); // ws já soma a altura do chão
       const image = img(`sprites/tiles/${deco.kind}_${deco.dir}.png`);
       if (!image) return;
-      const size = ISO.W * zoom * (deco.kind === "rocks" ? 1.1 : 1.5);
+      const size = ISO.W * zoom * (deco.size || (deco.kind === "rocks" ? 1.1 : 1.5)) * (deco.kind === "rocks" ? 1.05 : 1.35);
       const height = size * image.height / image.width;
       const baseY = point.y + ISO.H * zoom / 2;
       ctx.drawImage(image, point.x - size / 2, baseY - height * 0.96, size, height);
@@ -2492,7 +2836,7 @@ function render() {
 
   VIEW.shots.forEach(shot => list.push([dk(shot.x, shot.y), () => {
     const groundZ = MAP.gz ? MAP.gz(shot.x, shot.y) : 0;
-    const point = w2s(shot.x, shot.y, Math.max(shot.z0 ?? 0, groundZ) + 0.35);
+    const point = w2s(shot.x, shot.y, (shot.z0 ?? groundZ) + 0.35); // bala reta: não sobe/desce morro
 
     if (shot.f === "p") {
       const spritePath = shot.sprite || "sprites/effects/laserBlue02.png";
@@ -2612,7 +2956,8 @@ function updateHUD(dt) {
     $("h-me").textContent = me.respawn > 0
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
       : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
-        (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "") +
+        ` • Nv.${me.level ?? 10} • 🔋 ${me.energy ?? 0}/${me.maxEnergy ?? 150}`
+        + (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "") +
         ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}`;
 
     const travelState = view.travel?.state;
@@ -2677,9 +3022,11 @@ function updateHUD(dt) {
     hud.setEnabled("jump", true);
     hud.setSpecial1Buff?.(me.mechType === "Opressor"
       ? ["heat", "cold", "regen"][me.buffSel || 0] : null);
-    hud.setEnabled("special1", inMecha);
-    hud.setEnabled("special2", inMecha);
-    hud.setEnabled("special3", inMecha);
+    [1, 2, 3].forEach(n => {
+      const cost = me.skillCosts?.[n - 1] ?? [10, 25, 50][n - 1];
+      hud.setEnabled("special" + n,
+        inMecha && (me.level ?? 10) >= skillUnlockLevel(n) && (me.energy ?? 0) >= cost);
+    });
     hud.setCooldown("fire", fireCd);
   }
 
@@ -2820,8 +3167,17 @@ function renderTerminalWeapons() {
   box.replaceChildren();
   const info = document.createElement("p");
   info.textContent =
-    `Expedição: ${inventory.mat} Mat • Fragmentos: ${fragmentsText(inventory.diagFragments, inventory.wildDiag)} • Partes: ${partsText(inventory.mobParts)}`;
+    `Expedição: ${inventory.mat} Mat • Diagramas guardados (revelam ao sair): ${inventory.pendingDiag || 0} • Partes: ${partsText(inventory.mobParts)}`
+    + ((me.craftQueue || []).length
+      ? ` • Em fabricação: ${me.craftQueue.map(j => `${Wep.WEAPONS[j.weaponId]?.name} (${fmtRemaining(j.readyAt - Date.now())})`).join(", ")}` : "");
   box.append(info);
+  if ((me.craftQueue || []).length) {
+    const acc = document.createElement("button");
+    acc.textContent = "⏩ Acelerar fabricação 1h (1000 Mat)";
+    acc.disabled = inventory.mat < 1000;
+    acc.onclick = () => act({ t: "craftAccelerate" });
+    box.append(acc);
+  }
 
   mech.configs.forEach((config, index) => {
     const card = document.createElement("div");
@@ -2834,7 +3190,7 @@ function renderTerminalWeapons() {
       row.className = "weapon-row";
       row.append(weaponIcon(Wep.WEAPONS[weaponId]));
       const label = document.createElement("span");
-      label.textContent = Wep.WEAPONS[weaponId]?.name || weaponId;
+      label.textContent = `${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
@@ -2859,9 +3215,9 @@ function renderTerminalWeapons() {
       const title = document.createElement("b");
       title.textContent = `${def.name} (${SIZE_LABEL[def.size]})`;
       const infoLine = document.createElement("div");
-      infoLine.textContent = `Receita: ${recipeText(def)}`;
+      infoLine.textContent = `${weaponStatsText(def)} • Receita: ${recipeText(def)} • ${Wep.craftHours(def)}h`;
       const craft = document.createElement("button");
-      craft.textContent = `Fabricar na ${config.letter}`;
+      craft.textContent = `Fabricar na ${config.letter} (${Wep.craftHours(def)}h)`;
       craft.disabled = !canAfford(inventory.mat, inventory.mobParts, def) ||
         !Wep.canFitWeapons([...me.loadouts[termConfigIndex], def.id], config);
       craft.onclick = () => act({ t: "craft", weaponId: def.id, configIndex: termConfigIndex });

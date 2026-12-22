@@ -455,6 +455,8 @@ export function generateMap(base, players, seed, biome) {
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
   const W = m.gridW, H = m.gridH, Ls = m.layers, NL = Ls.length;
   const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), difficult = new Uint8Array(W * H), upper = [];
+  const waterKind = new Uint8Array(W * H); // 0 seco, 1 lago, 2 rio
+  const waterDir = new Array(W * H).fill(null);
   const rampW = m.rampW || new Uint8Array(W * H);
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -466,7 +468,11 @@ export function generateMap(base, players, seed, biome) {
     }
     ground[y * W + x] = g;
     if (!top) solid[y * W + x] = 1;
-    else if (isWater(top.base)) difficult[y * W + x] = 1;
+    else if (isWater(top.base)) {
+      difficult[y * W + x] = 1;
+      waterKind[y * W + x] = /river/i.test(top.base) ? 2 : 1;
+      waterDir[y * W + x] = top.dir || null;
+    }
   }
 
   upper.sort((a, b) => a.d - b.d); // ordenado uma vez só
@@ -509,7 +515,7 @@ export function generateMap(base, players, seed, biome) {
       for (let z = 0; z < NL; z++)
         Ls[z][y][x] = z < h ? (Ls[z][cy][cx] || topTile) : z === h ? topTile : null;
       ground[y * W + x] = h;
-      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0;
+      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0;
     }
     const bx = cx + 0.5, by = cy + 0.5;
     return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
@@ -518,9 +524,11 @@ export function generateMap(base, players, seed, biome) {
   const upperFlat = upper.filter(t => !picked.some(([cx, cy], bi) =>
     Math.abs(t.x - cx) <= R && Math.abs(t.y - cy) <= R && t.z > baseHeights[bi]));
 
-  // Decoração (árvores/pedras): lista separada, NÃO é tile — atravessável,
-  // sem colisão. Sorteada pela mesma seed: host e cliente veem igual.
-  // Fora da base 11x11, da água, das rampas e de sólido; tipo por bioma.
+  // Decoração (árvores/pedras): lista separada, NÃO é tile, mas COLIDE e
+  // serve de cobertura (v0.192). Pedras 0,5–4 blocos (maioria 0,5–1,
+  // 3–4 raras), árvores 1–2. Tamanho = footprint + altura de cobertura.
+  // Espaçadas, footprint inteiro em chão plano/seco, fora da base 11x11.
+  // Sorteada pela mesma seed: host e cliente veem igual; tipo por bioma.
   const DECOR_BY_BIOME = {
     tundra: ["tree_pine", "tree_pineLarge", "rocks"],
     pedregal: ["rocks", "rocks", "tree_pine"],
@@ -539,20 +547,54 @@ export function generateMap(base, players, seed, biome) {
   const decorKinds = DECOR_BY_BIOME[m.biome] || ["tree", "rocks"];
   const decor = [];
   const decorTarget = Math.round(W * H / 90);
-  for (let t = 0; t < decorTarget * 30 && decor.length < decorTarget; t++) {
+  const decorGrid = new Map(); // índice espacial p/ colisão/cobertura
+  const gridKey = (x, y) => `${Math.floor(x / 4)},${Math.floor(y / 4)}`;
+  for (let t = 0; t < decorTarget * 60 && decor.length < decorTarget; t++) {
     const x = 1 + Math.floor(rnd() * (W - 2)), y = 1 + Math.floor(rnd() * (H - 2));
     const c = y * W + x;
     if (solid[c] || difficult[c] || rampW[c] || !Number.isInteger(ground[c])) continue;
     if (picked.some(([cx, cy]) => Math.abs(x - cx) <= R + 1 && Math.abs(y - cy) <= R + 1)) continue;
-    decor.push({
-      x: x + 0.5, y: y + 0.5, z: ground[c],
-      kind: decorKinds[Math.floor(rnd() * decorKinds.length)],
-      dir: "NESW"[Math.floor(rnd() * 4)],
-    });
+    const kind = decorKinds[Math.floor(rnd() * decorKinds.length)];
+    const isRock = kind === "rocks";
+    let size;
+    if (isRock) { const r = rnd(); size = r < 0.72 ? 0.5 + rnd() * 0.5 : r < 0.92 ? 1 + rnd() : r < 0.98 ? 2 + rnd() : 3 + rnd(); }
+    else size = 1 + rnd(); // árvores 1–2
+    size = Math.round(size * 2) / 2;
+    const cx = x + 0.5, cy = y + 0.5, half = size / 2;
+    // Footprint inteiro plano/seco/sem rampa/sólido e longe da base.
+    let ok = true;
+    for (let gy = Math.floor(cy - half); gy <= Math.floor(cy + half) && ok; gy++)
+      for (let gx = Math.floor(cx - half); gx <= Math.floor(cx + half); gx++) {
+        if (!inB(gx, gy)) { ok = false; break; }
+        const cc = gy * W + gx;
+        if (solid[cc] || difficult[cc] || rampW[cc] || ground[cc] !== ground[c]) { ok = false; break; }
+        if (picked.some(([bx, by]) => Math.abs(gx - bx) <= R + 1 && Math.abs(gy - by) <= R + 1)) { ok = false; break; }
+      }
+    if (!ok) continue;
+    // Espaçamento: nada colado (folga de 1 bloco entre footprints).
+    let crowded = false;
+    for (let gy = Math.floor((cy - half - 3.5) / 4); gy <= Math.floor((cy + half + 3.5) / 4) && !crowded; gy++)
+      for (let gx = Math.floor((cx - half - 3.5) / 4); gx <= Math.floor((cx + half + 3.5) / 4); gx++)
+        for (const d of decorGrid.get(`${gx},${gy}`) || [])
+          if (Math.abs(d.x - cx) < (d.size + size) / 2 + 1 && Math.abs(d.y - cy) < (d.size + size) / 2 + 1) crowded = true;
+    if (crowded) continue;
+    const deco = { x: cx, y: cy, z: ground[c], kind, size,
+      dir: "NESW"[Math.floor(rnd() * 4)] };
+    decor.push(deco);
+    const key = gridKey(cx, cy);
+    if (!decorGrid.has(key)) decorGrid.set(key, []);
+    decorGrid.get(key).push(deco);
   }
+  const decorNear = (x, y, radius = 2) => {
+    const out = [];
+    for (let gy = Math.floor((y - radius) / 4); gy <= Math.floor((y + radius) / 4); gy++)
+      for (let gx = Math.floor((x - radius) / 4); gx <= Math.floor((x + radius) / 4); gx++)
+        for (const d of decorGrid.get(`${gx},${gy}`) || []) out.push(d);
+    return out;
+  };
 
   return {
-    w: W, h: H, layers: Ls, upper: upperFlat, decor, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

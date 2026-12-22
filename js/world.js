@@ -1,4 +1,42 @@
 import { UPG } from "./config.js";
+import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
+
+// ===== Progressão / energia (v0.192) =====
+export const levelOf = player => Math.max(0, Math.min(10, player.level ?? 10));
+export function unlockedConfigIndexes(ctx, player) {
+  const configs = (ctx.MECHS[player.mechType] || ctx.MECHS.Watcher).configs || [];
+  return configs.map((c, i) => i).filter(i => levelOf(player) >= configUnlockLevel(configs[i].letter));
+}
+export function skillCost(player, n) {
+  const repeat = player.skillRepeat?.last === n ? player.skillRepeat.count : 0;
+  return skillEnergyCost(n, repeat);
+}
+export function tryUseSkill(ctx, player, n) {
+  if (levelOf(player) < skillUnlockLevel(n)) return false;
+  const cost = skillCost(player, n);
+  if ((player.energy ?? 0) < cost) return false;
+  player.energy -= cost;
+  if (player.skillRepeat?.last === n) player.skillRepeat.count++;
+  else player.skillRepeat = { last: n, count: 1 };
+  return true;
+}
+export function awardXp(ctx, contributorId, points) {
+  // Quem contribuiu ganha os pontos; os outros, metade.
+  for (const player of ctx.G.players) {
+    const gain = player.id === contributorId ? points : points / 2;
+    if (!gain) continue;
+    player.xp = (player.xp || 0) + gain;
+    while (levelOf(player) < 10 && player.xp >= xpForNextLevel(levelOf(player))) {
+      player.xp -= xpForNextLevel(levelOf(player));
+      player.level = levelOf(player) + 1;
+      const st = stats(ctx, player);
+      const ratio = player.maxHp ? player.hp / player.maxHp : 1;
+      player.maxHp = st.hp; player.hp = Math.max(1, Math.round(st.hp * ratio));
+      ctx.say(`⭐ ${player.name} — ${player.mechType} nível ${player.level}!`, "#fbbf24");
+      ctx.fx(player.x, player.y, `NÍVEL ${player.level}`, "#fbbf24");
+    }
+  }
+}
 
 // ============== Criação do estado da partida ==============
 
@@ -18,7 +56,8 @@ function sanitizeInventory(raw, Wep) {
     diagFragments: { S: 0, M: 0, L: 0, X: 0 },
     mobParts: {},
     planetary: { rude: 0, normal: 0, special: 0 },
-    unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])]
+    unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])],
+    pendingDiag: 0
   };
 }
 
@@ -47,7 +86,9 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     const baseStats = MECHS[mechType];
     const upgrades = entry.upgrades || {};
     const mechBonus = upgrades.mechBonus?.[mechType] || {};
-    const maxHp = Math.round(baseStats.hp * (1 + (mechBonus.hp || 0)));
+    const progression = entry.progression || {};
+    const level = Math.max(0, Math.min(10, Math.floor(progression.level ?? 10))); // sem registro = save antigo/teste: nível 10
+    const maxHp = Math.round(baseStats.hp * attrPctForLevel(level) * (1 + (mechBonus.hp || 0)));
     const pilotMaxHp = Math.round(PMAX * (upgrades.fruitEffect === "perfeito" || upgrades.fruitEffect === "raro" ? 1.5 : 1));
 
     return {
@@ -73,6 +114,10 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       cd: 0,
       specialCd: 0,
       special2Cd: 0,
+      level, xp: Math.max(0, Number(progression.xp) || 0),
+      energy: baseStats.energy || 150, maxEnergy: baseStats.energy || 150,
+      skillRepeat: { last: 0, count: 0 }, prevSkill: {},
+      pendingDiagrams: [], craftQueue: [],
       tow: [],
       captured: null,
       dash: 0,
@@ -83,6 +128,10 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       craftedWeapons: [],
       // Um loadout por configuração, montado no lobby; A tem a pistola reserva.
       loadouts: (baseStats.configs || [{}]).map((config, i) => {
+        if (level < configUnlockLevel(config.letter)) {
+          // Sem config ainda: só a pistola, no slot da config A.
+          return i === 0 && level < 2 ? [Wep.createWeaponInstance("blaster-a")] : [];
+        }
         const ids = (Array.isArray(entry.loadouts?.[i]) ? entry.loadouts[i] : [])
           .filter(id => Wep.WEAPONS[id]);
         const weapons = (Wep.canFitWeapons(ids, config) ? ids : [])
@@ -165,6 +214,21 @@ export function updateWorld(ctx, dt) {
     for (const barge of G.barges) G._t.push({ x: barge.x, y: barge.y, r: Math.max(barge.w, barge.d) / 2, k: "barge", ref: barge });
   }
 
+  for (const player of G.players) {
+    if (!player.craftQueue?.length) continue;
+    const now = Date.now();
+    player.craftQueue = player.craftQueue.filter(job => {
+      if (job.readyAt > now) return true;
+      const config = (MECHS[player.mechType] || MECHS.Watcher).configs[job.configIndex];
+      const loadout = player.loadouts[job.configIndex] || (player.loadouts[job.configIndex] = []);
+      if (config && Wep.canFitWeapons([...loadout.map(w => w.id), job.weaponId], config))
+        loadout.push(Wep.createWeaponInstance(job.weaponId));
+      player.craftedWeapons.push(job.weaponId);
+      say(`🛠️ ${Wep.WEAPONS[job.weaponId]?.name || job.weaponId} pronta!`, "#38bdf8");
+      for (const barge of G.barges) barge.novelty = true;
+      return false;
+    });
+  }
   updateBarges(ctx, dt);
   for (const player of G.players) updatePlayer(ctx, player, dt);
   updateDrones(ctx, dt);
@@ -274,20 +338,21 @@ function updatePlayer(ctx, player, dt) {
   const inMecha = player.mode === "mecha";
 
   const mechConfigs = (ctx.MECHS[mechType] || ctx.MECHS.Watcher).configs || [];
-  if (mechType === "Islander" && player.weaponConfigIndex !== 2) {
-    // A/B automáticas pela forma; Y só ao tentar trocar de configuração.
-    player.weaponConfigIndex = player.grown ? 1 : 0;
+  const unlockedIdx = unlockedConfigIndexes(ctx, player);
+  if (!unlockedIdx.length) player.weaponConfigIndex = 0;
+  else if (!unlockedIdx.includes(player.weaponConfigIndex)) player.weaponConfigIndex = unlockedIdx[0];
+  if (mechType === "Islander" && player.weaponConfigIndex !== 2 && unlockedIdx.length) {
+    player.weaponConfigIndex = unlockedIdx.includes(player.grown ? 1 : 0) ? (player.grown ? 1 : 0) : unlockedIdx[0];
   }
-  if (inMecha && (input.mechPrev || input.mechNext || input.mechConfig)) {
-    if (mechType === "Islander") {
+  if (inMecha && (input.mechPrev || input.mechNext || input.mechConfig) && unlockedIdx.length > 1) {
+    if (mechType === "Islander" && unlockedIdx.includes(2)) {
       player.weaponConfigIndex = player.weaponConfigIndex === 2 ? (player.grown ? 1 : 0) : 2;
-      ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
-    } else if (mechConfigs.length > 1) {
+    } else {
       const dir = input.mechPrev ? -1 : 1;
-      player.weaponConfigIndex =
-        ((player.weaponConfigIndex || 0) + dir + mechConfigs.length) % mechConfigs.length;
-      ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
+      const pos = unlockedIdx.indexOf(player.weaponConfigIndex);
+      player.weaponConfigIndex = unlockedIdx[(pos + dir + unlockedIdx.length) % unlockedIdx.length];
     }
+    ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
   }
 
   const activeActor = inMecha ? player : player.pilot;
@@ -295,10 +360,12 @@ function updatePlayer(ctx, player, dt) {
   const ignoreHeight = inMecha && (mechType === "Juggler" || mechType === "Teacher");
 
   if (player.deathSpin > 0) { input.fire = false; input.toggle = false; }
+  player.prevSkill = player.prevSkill || {};
+  const skillEdge = n => !!input["special" + n] && !player.prevSkill[n];
   if (inMecha && mechType === "Opressor") opressorSkill1(ctx, player, input, dt);
-  else if (inMecha && input.special1 && player.specialCd <= 0) useSpecial1(ctx, player, input);
-  if (inMecha && mechType === "Opressor" && input.special3 && (player.special3Cd || 0) <= 0) {
-    player.special3Cd = 30;
+  else if (inMecha && skillEdge(1) && tryUseSkill(ctx, player, 1)) useSpecial1(ctx, player, input);
+  if (inMecha && mechType === "Opressor" && skillEdge(3) && player.deathSpin <= 0 && tryUseSkill(ctx, player, 3)) {
+    player.special3Cd = 0;
     player.vz = 8;
     player.deathSpin = 3;
     player.spinWaves = 6;
@@ -333,11 +400,23 @@ function updatePlayer(ctx, player, dt) {
       }
     }
   }
-  if (inMecha && input.special2 && player.special2Cd <= 0) useSpecial2(ctx, player, input);
-  if (inMecha && input.special2 && mechType === "Juggler") jugglerRepel(ctx, player, input, dt);
-
-  player.specialCd = Math.max(0, player.specialCd - dt);
-  player.special2Cd = Math.max(0, player.special2Cd - dt);
+  if (inMecha && skillEdge(2) && tryUseSkill(ctx, player, 2)) useSpecial2(ctx, player, input);
+  if (inMecha && input.special2 && mechType === "Juggler" && levelOf(player) >= 4 && player.energy > 0) {
+    player.energy = Math.max(0, player.energy - 25 * dt); // repelir segurando drena
+    jugglerRepel(ctx, player, input, dt);
+  }
+  player.prevSkill = { 1: !!input.special1, 2: !!input.special2, 3: !!input.special3 };
+  player.specialCd = 0; player.special2Cd = 0; player.special3Cd = 0; // sem cooldown: energia manda
+  // Energia regenera perto da barcaça se o escudo dela está regenerando ou cheio.
+  {
+    const barge = G.barges[player.base];
+    const actor = inMecha ? player : player.pilot;
+    if (barge && Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + 3
+      && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + 3
+      && ((barge.shieldCd || 0) <= 0 || barge.shield >= barge.maxShield)) {
+      player.energy = Math.min(player.maxEnergy || 150, (player.energy || 0) + 20 * dt);
+    }
+  }
 
   if (inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2
     && input.jump && player.z <= 0 && !(input.mx || input.my)) {
@@ -673,7 +752,8 @@ function getPlayerConfig(ctx, player) {
   const { Wep, MECHS } = ctx;
   if (player.mode === "pilot") return Wep.PILOT_CONFIG;
   const configs = (MECHS[player.mechType] || MECHS.Watcher).configs || [];
-  if (!configs.length) return Wep.PILOT_CONFIG;
+  if (!configs.length || levelOf(player) < 2)
+    return { letter: "—", name: "Sem configuração", slots: 1, weaponSize: ["S"], weaponKind: ["ranged", "melee"], fireMode: "single", bonus: {} };
   const index = ((player.weaponConfigIndex || 0) % configs.length + configs.length) % configs.length;
   return configs[index];
 }
@@ -764,7 +844,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"))
     * (1 + (player.upgrades?.weaponBonus?.[inst.id] || 0))
     * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0));
-  let dmg = Math.round(def.dmg * dmgMult);
+  let dmg = Math.round(def.dmg * dmgMult * attrPctForLevel(levelOf(player)));
   if (player.mechType === "Skipper" && player.skipperBuffShots > 0) {
     dmg = Math.round(dmg * 1.5);
     player.skipperBuffShots--;
@@ -794,7 +874,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
         vy: Math.sin(angle) * def.spd,
         dmg, life: def.range * (bonus.range || 1), f: "p", by: player.id,
         pierce: (def.pierce || 0) + shotTags.pierceBonus, tags: shotTags,
-        sprite: bulletSprite
+        sprite: bulletSprite, ignoreCover: player.mechType === "Skipper", ignoreTerrain: player.mechType === "Skipper"
       });
     }
   } else if (def.type === "grenade") {
@@ -1090,11 +1170,13 @@ function stats(ctx, player) {
   const fireRateMult = player.furyHive > 0 ? 2.0 : 1.0;
   const configBonus = getPlayerConfig(ctx, player).bonus || {};
   const speedMult = (player.furyHive > 0 ? 1.5 : 1.0) * (configBonus.spd || 1);
+  const pct = attrPctForLevel(levelOf(player));
   return {
-    dmg: mech.damage * (1 + 0.15 * L(ctx, "dmg")),
+    dmg: mech.damage * pct * (1 + 0.15 * L(ctx, "dmg")),
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
-    hp: mech.hp + 40 * L(ctx, "hull"),
-    spd: mech.speed * (1 + 0.08 * L(ctx, "speed")) * speedMult,
+    hp: Math.round(mech.hp * pct) + 40 * L(ctx, "hull"),
+    // Velocidade escala mais suave (50% + 50% do atributo) pra não travar o jogo.
+    spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult,
     shots: 1 + L(ctx, "multi")
   };
 }
@@ -1111,7 +1193,7 @@ function updateBarges(ctx, dt) {
     barge.w = 6; barge.d = 8; // tamanho fixo 6x8, sem crescer por jogadores
     barge.maxHp = 5000 + 500 * L(ctx, "barge");
     barge.hp = Math.min(barge.hp, barge.maxHp);
-    // Escudo da barcaça: regenera após 5s sem tomar dano.
+    // Escudo da barcaça: regenera após 2s sem tomar dano.
     barge.maxShield = 1000;
     if (barge.shield == null) barge.shield = barge.maxShield;
     barge.shieldCd = Math.max(0, (barge.shieldCd || 0) - dt);
@@ -1259,6 +1341,33 @@ function updateShots(ctx, dt) {
     shot.y += shot.vy * dt;
     if ((shot.life -= dt) <= 0) return false;
 
+    if (!shot.ignoreTerrain && MAP.gz && MAP.gz(shot.x, shot.y) > (shot.z0 ?? 0) + 0.1) {
+      // Bala reta na altura de quem atirou: bate no morro, não sobe acompanhando.
+      if (shot.f === "bomb") splitBomb(ctx, shot);
+      spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
+      return false;
+    }
+    if (!shot.ignoreCover && MAP.decorNear) {
+      // Cobertura: árvore bloqueia sempre; pedra bloqueia alvo menor que ela.
+      let targetWidth = 1.6;
+      if (shot.f === "p" || shot.f === "bomb") {
+        const cand = G.enemies.filter(e => e.hp > 0)
+          .sort((a, b) => Math.hypot(a.x - shot.x, a.y - shot.y) - Math.hypot(b.x - shot.x, b.y - shot.y))[0];
+        if (cand) targetWidth = cand.w || 0.6;
+      } else {
+        const cand = G._t?.filter(t => t.k === "mecha" || t.k === "pilot")
+          .sort((a, b) => Math.hypot(a.x - shot.x, a.y - shot.y) - Math.hypot(b.x - shot.x, b.y - shot.y))[0];
+        if (cand) targetWidth = cand.k === "pilot" ? 0.5 : 1.6;
+      }
+      const cover = MAP.decorNear(shot.x, shot.y, 2.2).find(d =>
+        Math.abs(shot.x - d.x) < (d.size || 1) / 2 && Math.abs(shot.y - d.y) < (d.size || 1) / 2
+        && (d.kind !== "rocks" || (d.size || 1) > targetWidth));
+      if (cover) {
+        if (shot.f === "bomb") splitBomb(ctx, shot);
+        spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
+        return false;
+      }
+    }
     if (!shot.ignoreTerrain && MAP.isSolid(Math.floor(shot.x), Math.floor(shot.y))) {
       if (shot.f === "bomb") splitBomb(ctx, shot);
       spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
@@ -1546,6 +1655,7 @@ function updateLoot(ctx, dt) {
       const centerDistance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       if (distance < (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
+        awardXp(ctx, carcass.by, value);
         for (const player of G.players) player.inventory.mat += value;
         rollMobParts(ctx, carcass);
         for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
@@ -1581,53 +1691,20 @@ export function rollMobParts(ctx, carcass) {
 
 export function onBlueprint(ctx, kind = "upgrade", size = "S") {
   const { G, UPG, Wep, say } = ctx;
-
-  if (kind === "wild") {
-    for (const player of G.players) player.inventory.wildDiag++;
-    say("🌟 Diagrama Curinga obtido para todos!", "#fbbf24");
-    return;
-  }
-
-  if (kind === "weapon") {
-    const fragSize = Wep.DIAGRAM_FRAGMENTS[size] ? size : "S";
-    const needed = Wep.DIAGRAM_FRAGMENTS[fragSize];
-    for (const player of G.players) player.inventory.diagFragments[fragSize]++;
-    // Cada jogador completa a própria coleção; o modelo liberado é o mesmo pra todos.
-    const completers = G.players.filter(player =>
-      player.inventory.diagFragments[fragSize] + player.inventory.wildDiag >= needed);
-    if (!completers.length) {
-      const best = Math.max(...G.players.map(player =>
-        player.inventory.diagFragments[fragSize] + player.inventory.wildDiag));
-      say(`⚪ Fragmento de diagrama ${fragSize}: ${Math.min(best, needed)}/${needed}`, "#e2e8f0");
-      return;
-    }
-    const locked = Object.values(Wep.WEAPONS).filter(def =>
-      def.size === fragSize &&
-      G.players.some(player => !player.inventory.unlockedWeapons.includes(def.id)));
-    if (!locked.length) {
-      for (const player of completers) {
-        player.inventory.diagFragments[fragSize] = 0;
-        player.inventory.mat += 25;
-      }
-      say(`📘 Todos os modelos ${fragSize} já liberados: +25 Mat`);
-      return;
-    }
-    const def = locked[Math.floor(Math.random() * locked.length)];
-    for (const player of completers) {
-      const fromFragments = Math.min(player.inventory.diagFragments[fragSize], needed);
-      player.inventory.diagFragments[fragSize] -= fromFragments;
-      player.inventory.wildDiag -= needed - fromFragments;
-    }
+  // Diagramas de batalha (arma/curinga) NÃO se revelam em missão: ficam
+  // pendentes (fora do inventory, pra não vazar no pack) e só revelam ao
+  // sair da missão (saveInventory no cliente). Upgrade continua imediato,
+  // porque afeta a partida em andamento.
+  if (kind === "wild" || kind === "weapon") {
+    const fragSize = kind === "wild" ? "wild" : (Wep.DIAGRAM_FRAGMENTS[size] ? size : "S");
     for (const player of G.players) {
-      if (!player.inventory.unlockedWeapons.includes(def.id)) {
-        player.inventory.unlockedWeapons.push(def.id);
-      }
+      player.pendingDiagrams = player.pendingDiagrams || [];
+      player.pendingDiagrams.push({ kind, size: fragSize });
+      player.inventory.pendingDiag = (player.inventory.pendingDiag || 0) + 1;
     }
-    for (const barge of G.barges) barge.novelty = true;
-    say(`🔓 Modelo liberado para todos: ${def.name} (${fragSize})!`, "#38bdf8");
+    say("📘 Diagrama guardado — só revela ao sair da missão", "#e2e8f0");
     return;
   }
-
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
     for (const player of G.players) player.inventory.mat += 25;
@@ -1702,9 +1779,10 @@ export function craftWeapon(ctx, player, weaponId, configIndex = player.weaponCo
   }
   player.inventory.mat -= recipe.mat;
   for (const [key, take] of plan) player.inventory.mobParts[key] -= take;
-  loadout.push(Wep.createWeaponInstance(weaponId));
-  player.craftedWeapons.push(weaponId);
-  say(`🛠️ ${def.name} fabricada na configuração ${config.letter}! (-${recipe.mat} Mat)`, "#38bdf8");
+  const hours = Wep.craftHours ? Wep.craftHours(def) : 1;
+  player.craftQueue = player.craftQueue || [];
+  player.craftQueue.push({ weaponId, configIndex, readyAt: Date.now() + hours * 3600000 });
+  say(`🛠️ ${def.name} em fabricação (${hours}h) — acelere com 1000 Mat = -1h`, "#38bdf8");
   return true;
 }
 
@@ -1774,6 +1852,7 @@ function feedCrop(ctx, carcass) {
     || alive.find(furrow => furrow.fed < area.required * 2);
   if (!target) return false;
   const mul = carcass.elite ? Math.max(1, carcass.mul || 1) : 1;
+  awardXp(ctx, carcass.by, (carcass.mat || 10) * mul);
   target.fed += mul;
   target.carcasses = (target.carcasses || 0) + mul;
   target.matGenerated += (carcass.mat || 10) * mul;
@@ -2554,8 +2633,6 @@ function applyBuff(ctx, player, type, fromId) {
 }
 function opressorSkill1(ctx, player, input, dt) {
   player.buffSel = player.buffSel || 0;
-  player.buffCd = player.buffCd || {};
-  for (const type of BUFF_TYPES) player.buffCd[type] = Math.max(0, (player.buffCd[type] || 0) - dt);
   if (input.special1) {
     player.buffHold = (player.buffHold || 0) + dt;
     if (player.buffHold > 0.4 && !player.buffHoldDone) {
@@ -2566,10 +2643,7 @@ function opressorSkill1(ctx, player, input, dt) {
   } else {
     if (player.buffHold > 0 && !player.buffHoldDone) {
       const type = BUFF_TYPES[player.buffSel];
-      if ((player.buffCd[type] || 0) <= 0) {
-        player.buffCd[type] = 5;
-        applyBuff(ctx, player, type, player.id);
-      }
+      if (tryUseSkill(ctx, player, 1)) applyBuff(ctx, player, type, player.id);
     }
     player.buffHold = 0;
     player.buffHoldDone = false;
@@ -2788,6 +2862,14 @@ function updateWaves(ctx, dt) {
   }
 }
 
+export function accelerateCraft(ctx, player) {
+  const job = player.craftQueue?.[0];
+  if (!job || player.inventory.mat < 1000) return false;
+  player.inventory.mat -= 1000;
+  job.readyAt -= 3600000;
+  ctx.say("⏩ Fabricação acelerada em 1h (-1000 Mat)", "#38bdf8");
+  return true;
+}
 export function unequipWeapon(ctx, player, configIndex, slotIndex) {
   const loadout = player.loadouts[configIndex];
   if (!loadout || !loadout[slotIndex]) return false;
@@ -2804,7 +2886,7 @@ export function handleVote(ctx, id, choice) {
     if (!player) return;
     dropTow(ctx, player);
     G.players = G.players.filter(item => item !== player);
-    Net.sendTo(id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons });
+    Net.sendTo(id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons, pendingDiagrams: player.pendingDiagrams || [], progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
     say(`🚀 ${player.name} extraiu`, "#fbbf24");
   } else G.votes[id] = "stay";
   if (G.players.every(player => G.votes[player.id])) endVote(ctx);
@@ -2827,12 +2909,12 @@ export function hostEnd(ctx) {
   setTimeout(() => {
     G.players.forEach(player => {
       if (player.id !== S.myId) {
-        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons });
+        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons, pendingDiagrams: player.pendingDiagrams || [], progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
       }
     });
     G.over = true;
     const host = G.players.find(player => player.id === S.myId);
-    extracted({ inventory: host?.inventory, craftedWeapons: host?.craftedWeapons });
+    extracted({ inventory: host?.inventory, craftedWeapons: host?.craftedWeapons, pendingDiagrams: host?.pendingDiagrams || [], progression: host ? { mechType: host.mechType, level: levelOf(host), xp: host.xp || 0 } : null });
   }, S.online ? 5000 : 0);
 }
 
@@ -2845,11 +2927,13 @@ export function gameOver(ctx) {
   G.players.forEach(player => {
     if (player.id !== ctx.S.myId) {
       Net.sendTo(player.id, { ...message, inventory: player.inventory,
-        craftedWeapons: player.craftedWeapons, defeat: true });
+        craftedWeapons: player.craftedWeapons, defeat: true,
+        pendingDiagrams: player.pendingDiagrams || [],
+        progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
     }
   });
   const host = G.players.find(player => player.id === ctx.S.myId);
-  if (host) ctx.saveInventory?.(host.inventory, host.craftedWeapons, true);
+  if (host) ctx.saveInventory?.(host.inventory, host.craftedWeapons, true, host.pendingDiagrams || [], { mechType: host.mechType, level: levelOf(host), xp: host.xp || 0 });
   showEnd(message.title, message.desc);
 }
 
@@ -2862,7 +2946,7 @@ function hurt(ctx, target, amount) {
   if (target.k === "barge") {
     if (G.travel.state === "traveling") return;
     const barge = target.ref;
-    barge.shieldCd = 5;
+    barge.shieldCd = 2;
     if (barge.shield > 0) {
       const absorbed = Math.min(barge.shield, amount);
       barge.shield -= absorbed;
@@ -2971,6 +3055,11 @@ export function pack(ctx) {
       weaponConfigIndex: player.weaponConfigIndex || 0,
       chainStacks: player.chainStacks || 0,
       buffSel: player.buffSel || 0,
+      level: levelOf(player), xp: Math.round(player.xp || 0),
+      xpNext: levelOf(player) >= 10 ? null : xpForNextLevel(levelOf(player)),
+      energy: Math.round(player.energy || 0), maxEnergy: player.maxEnergy || 150,
+      skillCosts: [1, 2, 3].map(n => skillCost(player, n)),
+      craftQueue: (player.craftQueue || []).map(j => ({ weaponId: j.weaponId, readyAt: j.readyAt })),
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: r2(player.pilot.z || 0),
         onBarge: !!player.pilot.onBarge, hp: Math.round(player.pilot.hp),
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
