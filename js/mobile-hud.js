@@ -4,6 +4,8 @@
 // A máscara de cooldown é um overlay escuro que sobe de baixo para cima.
 // Se você tiver uma imagem de máscara própria, troque o background de .cd-mask.
 
+import { skillIconUrl } from "./skill-icons.js";
+
 const SPRITE_DIR = "sprites/hud/";
 
 const SHAPE_SIZES = {
@@ -395,6 +397,26 @@ export const mobileHud = {
   },
   // Opressor: ícone da skill 1 na cor do buff selecionado
   // (heat vermelho, cold azul/ciano, regen verde; null volta ao branco).
+  // Ícones das skills do mecha atual (silhueta branca embutida);
+  // sem ícone definido, volta ao ícone padrão do botão.
+  setSkillIcons(mechType, buffType = null) {
+    const sig = `${mechType}|${buffType || ""}`;
+    if (this._skillIconSig === sig) return;
+    this._skillIconSig = sig;
+    [1, 2, 3].forEach(n => {
+      const el = els["special" + n];
+      const icon = el?.querySelector(".icon");
+      if (!icon) return;
+      const url = skillIconUrl(mechType, n, buffType);
+      if (url) {
+        icon.style.backgroundImage = `url("${url}")`;
+        icon.style.backgroundSize = "78% 78%";
+      } else {
+        setImageSprite(icon, CFG.buttons["special" + n].icon, { w: 50, h: 50 });
+        icon.style.backgroundSize = "contain";
+      }
+    });
+  },
   setSpecial1Buff(type) {
     const el = els.special1;
     if (!el) return;
@@ -464,6 +486,8 @@ export const mobileHud = {
       mechConfig: !!state.edges.mechConfig,
       mechNext: !!state.edges.mechNext,
       meleeMode: !!state.meleeMode,
+      // Metade de baixo do analógico de movimento = defender andando.
+      defend: !!state.meleeMode && state.move.y > 0.2,
       mechConfigIndex: state.mechConfigIdx,
       mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };

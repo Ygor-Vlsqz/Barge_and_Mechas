@@ -2,6 +2,8 @@
 // Usa os mesmos sprites separados em: sprites/hud/*.png
 // API compatível com mobileHud para alternar facilmente no game.js.
 
+import { skillIconUrl } from "./skill-icons.js";
+
 const SPRITE_DIR = "sprites/hud/";
 
 const SHAPE_SIZES = {
@@ -358,6 +360,26 @@ export const pcHud = {
   },
   // Opressor: ícone da skill 1 na cor do buff selecionado
   // (heat vermelho, cold azul/ciano, regen verde; null volta ao branco).
+  // Ícones das skills do mecha atual (silhueta branca embutida);
+  // sem ícone definido, volta ao ícone padrão do botão.
+  setSkillIcons(mechType, buffType = null) {
+    const sig = `${mechType}|${buffType || ""}`;
+    if (this._skillIconSig === sig) return;
+    this._skillIconSig = sig;
+    [1, 2, 3].forEach(n => {
+      const el = els["special" + n];
+      const icon = el?.querySelector(".icon");
+      if (!icon) return;
+      const url = skillIconUrl(mechType, n, buffType);
+      if (url) {
+        icon.style.backgroundImage = `url("${url}")`;
+        icon.style.backgroundSize = "78% 78%";
+      } else {
+        setImageSprite(icon, CFG.buttons["special" + n].icon, { w: 50, h: 50 });
+        icon.style.backgroundSize = "contain";
+      }
+    });
+  },
   setSpecial1Buff(type) {
     const el = els.special1;
     if (!el) return;

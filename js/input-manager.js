@@ -198,6 +198,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       special2: !!(edges.special2 || mobSpecial2 || keys["2"] || gamepad?.special2),
       special3: !!(edges.special3 || mobSpecial3 || keys["3"] || gamepad?.special3),
       meleeMode: !!hud.meleeMode,
+      defend: !!(hud.defend || keys.shift), // PC: segurar Shift defendendo
       mechPrev: !!edges.mechPrev,
       mechConfig: !!edges.mechConfig,
       mechNext: !!edges.mechNext,
@@ -218,7 +219,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
 function s2w(sx, sy) {
   const cv = document.getElementById("game");
   const cam = window.__mbarge_cam || { x: 30, y: 30 };
-  const zoom = window.__mbarge_zoom || 0.45;
+  const zoom = window.__mbarge_zoom || 0.65;
   const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
   const b = (sy - cv.height / 2) / (ISO.H / 2 * zoom) + (cam.x + cam.y);
   return { x: (a + b) / 2, y: (b - a) / 2 };

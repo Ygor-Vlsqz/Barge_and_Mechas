@@ -85,7 +85,7 @@ function moveTo(e, target, speed, away = false) {
 
 function melee(e, p, W) {
   if (reach(e, p) <= e.T.range && e.cd <= 0) {
-    W.damagePlayer(p, e.dmg);
+    W.damagePlayer(p, e.dmg, e);
     e.cd = e.T.cd;
   }
 }
@@ -98,7 +98,7 @@ function shoot(e, p, W, extra = {}) {
     x: e.x, y: e.y,
     vx: (p.x - e.x) / d * 7,
     vy: (p.y - e.y) / d * 7,
-    dmg: e.dmg, life: 1.5, f: "e",
+    dmg: e.dmg, life: 1.5, f: "e", byEnemy: e.id,
     ...extra
   });
 
@@ -146,7 +146,7 @@ function hitRun(e, W) {
   moveTo(e, p, e.T.spd);
 
   if (reach(e, p) <= e.T.range && e.cd <= 0) {
-    W.damagePlayer(p, e.dmg);
+    W.damagePlayer(p, e.dmg, e);
     e.cd = e.T.cd;
     e.state = "flee";
     e.t = 1.5 + Math.random();

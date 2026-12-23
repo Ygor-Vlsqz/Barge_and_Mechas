@@ -352,8 +352,15 @@
       }
       if (path) { if (rng() < B.trib) branch(path); k++; }
     }
-    for (let c = 0; c < N; c++)
-      if ((riv[c] === 5 || riv[c] === 10) && !rslope[c] && rng() < B.bridge) bridge[c] = 1;
+    // Pontes: metade da chance e distância mínima de 12 tiles entre elas,
+    // pra não agrupar várias pontes no mesmo trecho de rio.
+    const bridgePts = [];
+    for (let c = 0; c < N; c++) {
+      if ((riv[c] !== 5 && riv[c] !== 10) || rslope[c] || rng() >= B.bridge / 2) continue;
+      const bx = c % W, by = (c / W) | 0;
+      if (bridgePts.some(([px, py]) => Math.hypot(px - bx, py - by) < 12)) continue;
+      bridge[c] = 1; bridgePts.push([bx, by]);
+    }
 
     // ---------- 5. Rampas de terreno (substituem a borda na MESMA fileira) ----------
     // Uma célula serve se é borda reta do platô, virada para d, com desnível de 1.
@@ -494,10 +501,20 @@ export function generateMap(base, players, seed, biome) {
     if (ok) cand.push([cx, cy]);
   }
   if (!cand.length) cand.push([W >> 1, H >> 1]);
-  const nb = Math.max(1, Math.ceil(players / 4)), picked = [cand[Math.floor(rnd() * cand.length)]];
+  const nb = Math.max(1, Math.ceil(players / 4));
+  // Barcaça longe da borda: prefere a região central (25%–75% de W/H);
+  // se não houver candidato suficiente, relaxa a margem progressivamente.
+  let pool = cand;
+  for (const margin of [0.25, 0.15, 0.05, 0]) {
+    pool = cand.filter(([cx, cy]) =>
+      cx >= W * margin && cx <= W * (1 - margin) && cy >= H * margin && cy <= H * (1 - margin));
+    if (pool.length >= nb) break;
+  }
+  if (!pool.length) pool = cand;
+  const picked = [pool[Math.floor(rnd() * pool.length)]];
   while (picked.length < nb) {
-    let best = cand[0], bd = -1;
-    for (const c of cand) {
+    let best = pool[0], bd = -1;
+    for (const c of pool) {
       const d = Math.min(...picked.map(p => Math.hypot(p[0] - c[0], p[1] - c[1])));
       if (d > bd) { bd = d; best = c; }
     }

@@ -60,8 +60,8 @@ export const MECHS = {
     sprites: {
       front: "sprites/actors/mechs/Ace Front.png",
       back: "sprites/actors/mechs/Ace Back.png",
-      frontMask: "sprites/actors/mechs/Ace Front.mask.png",
-      backMask: "sprites/actors/mechs/Ace Back.mask.png"
+      frontMask: "sprites/actors/mechs/Ace Front.mask.svg",
+      backMask: "sprites/actors/mechs/Ace Back.mask.svg"
     },
     hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
     difficulty: "low", energy: 140,

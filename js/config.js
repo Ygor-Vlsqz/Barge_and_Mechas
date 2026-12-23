@@ -4,18 +4,33 @@ export const DEV_CODE = "09041994";
 export const SAVE_KEY = "mbarge_iso_v1";
 // Versão exibida no lobby = contagem de commits do GitHub (git rev-list --count HEAD).
 // Atualizar a cada envio: o número é o total de commits incluindo o do próprio envio.
-export const GAME_VERSION = "0.192";
+export const GAME_VERSION = "0.203";
 
-export const COLORS = [
-  "#38bdf8", "#f43f5e", "#22c55e", "#eab308",
-  "#a855f7", "#f97316", "#14b8a6", "#ec4899",
-  "#60a5fa", "#fb7185", "#4ade80", "#facc15",
-  "#c084fc", "#fdba74", "#2dd4bf", "#f9a8d4",
-  "#2563eb", "#e11d48", "#15803d", "#ca8a04",
-  "#7e22ce", "#c2410c", "#0f766e", "#be185d",
-  "#93c5fd", "#fda4af", "#a3e635", "#fde047",
-  "#d8b4fe", "#fed7aa", "#5eead4", "#f0abfc"
-];
+// Cores do piloto: 5 pacotes de 8. Normais liberadas; os outros pacotes custam
+// 10.000 Mat cada, compra separada da pintura do mecha.
+export const PILOT_COLOR_PACKS = {
+  normais: { name: "Normais", cost: 0, colors: [
+    "#e63946", "#f4842c", "#e9c46a", "#43aa5b",
+    "#2a9d8f", "#277da1", "#6d4c9f", "#d65a9e"
+  ] },
+  vibrantes: { name: "Vibrantes", cost: 10000, colors: [
+    "#ff2a2a", "#ff7b00", "#ffe600", "#39ff5a",
+    "#00f5d4", "#00a6ff", "#9d4dff", "#ff2ea6"
+  ] },
+  pasteis: { name: "Pastéis", cost: 10000, colors: [
+    "#f6b8c1", "#f8cfa5", "#f7e7a3", "#b5e3b8",
+    "#a8e0d8", "#a9cdee", "#cdbcec", "#f3c2dd"
+  ] },
+  escuras: { name: "Escuras", cost: 10000, colors: [
+    "#7f1d2d", "#8a3b12", "#7a5c00", "#14532d",
+    "#0b4f4a", "#173a6b", "#3b2364", "#701b4d"
+  ] },
+  realeza: { name: "Realeza", cost: 10000, colors: [
+    "#d4af37", "#f0d782", "#c0c6d4", "#b08d57",
+    "#a01030", "#0f8a5f", "#1e4fa3", "#7d4fc9"
+  ] }
+};
+export const COLORS = PILOT_COLOR_PACKS.normais.colors;
 
 export const PMAX = 60;
 export const MW = 1.6;   // largura do mecha

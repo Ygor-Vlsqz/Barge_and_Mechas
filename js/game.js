@@ -9,9 +9,16 @@ import { pcHud } from "./pc-hud.js";
 const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 
 import { createInputManager } from "./input-manager.js";
+import { setupLobbyBackground } from "./lobby-bg.js";
+import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
+import { SKILL_ICONS } from "./skill-icons.js";
+import {
+  installAudioUnlock, isMuted, toggleMute, playSkill, playShot,
+  playShieldUp, playShieldDown, playLose, playTwoTone, playDryClick, preloadSounds
+} from "./audio.js";
 import {
   ISO, DEV_CODE, SAVE_KEY, GAME_VERSION, EDGES, COLORS, PMAX, MW, PW, FISH,
-  PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, PAINT_PACKS, UPG
+  PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, PAINT_PACKS, PILOT_COLOR_PACKS, UPG
 } from "./config.js";
 import {
   createGameState, updateWorld, pack,
@@ -22,7 +29,7 @@ import {
 
 // Câmera e zoom precisam ser acessíveis ao input manager
 window.__mbarge_cam = { x: 30, y: 30 };
-window.__mbarge_zoom = 0.45;
+window.__mbarge_zoom = 0.65;
 const cam = window.__mbarge_cam;
 let zoom = window.__mbarge_zoom;
 // Zoom manual escolhido pelo jogador (vale no mecha). No piloto a câmera
@@ -39,6 +46,7 @@ const $ = id => document.getElementById(id);
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
 let matchPaint = new Map();
 const PAINT_CACHE = new Map();
+const PAINT_MISSING_WARNED = new Set();
 
 const S = {
   myId: "host", online: false, isHost: true, code: null, roster: [],
@@ -220,6 +228,7 @@ function getGameCtx() {
     fx, say, extracted, showEnd, saveInventory,
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
+      preloadPhase(MAP);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
         hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0,
         shield: G.barges[0]?.shield ?? 1000, maxShield: 1000, shieldCd: G.barges[0]?.shieldCd || 0 }));
@@ -245,6 +254,33 @@ function img(file) {
   }
   const image = IMG.get(file);
   return image.complete && image.naturalWidth ? image : null;
+}
+
+// Pré-carregamento progressivo (tempo ocioso) reaproveitando o cache img():
+// lobby ao abrir, fase a cada mapa novo. Listas derivadas das definições
+// em js/preload.js. Fundo do lobby continua gerado na hora com seed nova —
+// pré-carregar as camadas de planeta só aquece o cache do navegador.
+const preloadQueue = createPreloadQueue({ load: path => img(path), batch: 6 });
+let lobbyPreloaded = false;
+function preloadLobby() {
+  if (lobbyPreloaded) return;
+  lobbyPreloaded = true;
+  const { critical, background } = lobbyPreloadPaths({ mechs: MECHS, weapons: Wep.WEAPONS });
+  preloadQueue.add(critical, background);
+  // Ícones de skill são data-URI embutidos: decodifica antes de aparecerem.
+  try {
+    for (const icon of Object.values(SKILL_ICONS)) {
+      const image = new Image();
+      image.src = icon.url;
+      image.decode?.().catch(() => {});
+    }
+  } catch {}
+}
+function preloadPhase(map) {
+  if (!map) return;
+  const { tiles, actors, effects } = phasePreloadPaths({ map, weapons: Wep.WEAPONS, fishPrefix: FISH });
+  preloadQueue.add(tiles, actors, effects);
+  preloadSounds();
 }
 
 function normalizePaintColors(colors) {
@@ -281,17 +317,22 @@ function getPaintedMechSprite(image, path, colors, report) {
     return cached.sprite;
   }
 
-  const maskPath = path.replace(/\.png$/i, ".mask.png");
-  const maskName = maskPath.split("/").pop();
+  // Máscaras corrigidas embutidas como texto (SVG com PNG em base64, igual à barcaça):
+  // a rota de envio só aceita UTF-8, então o .mask.png binário não subiria.
+  const EMBEDDED_MASKS = {
+    "sprites/actors/mechs/Ace Front.png": "sprites/actors/mechs/Ace Front.mask.svg",
+    "sprites/actors/mechs/Ace Back.png": "sprites/actors/mechs/Ace Back.mask.svg"
+  };
+  const maskPath = EMBEDDED_MASKS[path] || path.replace(/\.png$/i, ".mask.png");
   const mask = img(maskPath);
   if (!mask) {
     report?.(IMG.get(maskPath)?.complete
-      ? `Máscara não carregada: ${maskName}.`
-      : `Carregando máscara: ${maskName}…`);
+      ? "Não foi possível preparar a pintura desta vista."
+      : "Preparando a pintura…");
     return image;
   }
   if (mask.naturalWidth !== image.naturalWidth || mask.naturalHeight !== image.naturalHeight) {
-    report?.(`A máscara ${maskName} precisa ter as mesmas dimensões do sprite.`);
+    report?.("Não foi possível preparar a pintura desta vista.");
     return image;
   }
 
@@ -345,12 +386,14 @@ function getPaintedMechSprite(image, path, colors, report) {
       sprite = painted;
     }
     const missing = active.filter(region => !found.has(region));
-    if (missing.length) {
-      const labels = missing.map(region => PAINT_REGIONS[region].label).join(", ");
-      issue = `Sem marcação sobre o mecha em ${maskName}: ${labels}.`;
+    for (const region of missing) {
+      const warnKey = `${path}|${region}`;
+      if (PAINT_MISSING_WARNED.has(warnKey)) continue;
+      PAINT_MISSING_WARNED.add(warnKey);
+      console.warn(`Pintura: região ${PAINT_REGIONS[region].label} ausente na máscara de ${path}.`);
     }
   } catch (error) {
-    issue = `Não foi possível ler a máscara ${maskName}.`;
+    issue = "Não foi possível preparar a pintura desta vista.";
     console.warn("Não foi possível aplicar a máscara:", path, error);
   }
 
@@ -368,7 +411,7 @@ function setupPaintPreview(panel) {
     #mech-paint-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
     #mech-paint-controls { display: grid; gap: 8px; min-width: 0; }
     #mech-paint-controls .paint-region { display: grid; gap: 6px; min-width: 0; }
-    #mech-paint-controls select { width: 100%; min-width: 0; }
+    #mech-paint-controls button[data-paint-pick] { width: 100%; min-width: 0; }
     #mech-paint-controls button { white-space: normal; }
     #mech-paint-controls button[hidden] { display: none; }
     #mech-paint-preview {
@@ -487,6 +530,39 @@ function setupPaintPreview(panel) {
   };
 }
 
+function packColorStrip(colors) {
+  const step = 100 / colors.length;
+  const stops = colors.map((color, index) =>
+    `${color} ${index * step}% ${(index + 1) * step}%`).join(",");
+  return `<span class="pack-colors" style="background:linear-gradient(90deg,${stops})"></span>`;
+}
+
+
+// Seletor de cores próprio em grade: o <select> nativo no Android abre a lista
+// do sistema sem mostrar cor nenhuma (quadradinhos brancos "Cor 1..16").
+function openColorPicker({ title, groups, current, original = false, onPick }) {
+  document.getElementById("color-picker")?.remove();
+  const ov = document.createElement("div");
+  ov.id = "color-picker";
+  ov.className = "ov";
+  const cell = (value, bg, label) =>
+    `<button type="button" class="cp-color${value === current ? " sel" : ""}" data-cp-value="${value}" title="${label}" aria-label="${label}" style="background:${bg}">${value === current ? "✓" : ""}</button>`;
+  ov.innerHTML = `<div class="box"><h2>${title}</h2>` +
+    (original ? `<button type="button" class="cp-color cp-original${current === "original" ? " sel" : ""}" data-cp-value="original">Original${current === "original" ? " ✓" : ""}</button>` : "") +
+    groups.map(group => `<p class="cp-pack">${group.name}</p><div class="cp-grid">` +
+      group.colors.map(c => cell(c.value, c.bg, c.label)).join("") + "</div>").join("") +
+    `<button type="button" data-cp-close>Fechar</button></div>`;
+  const close = () => ov.remove();
+  ov.addEventListener("click", event => {
+    if (event.target === ov || event.target.closest("[data-cp-close]")) return close();
+    const value = event.target.closest("[data-cp-value]")?.dataset.cpValue;
+    if (value == null) return;
+    close();
+    onPick(value);
+  });
+  document.body.appendChild(ov);
+}
+
 function bindPaintLobby() {
   const panel = $("mech-paint");
   if (!panel) return;
@@ -500,23 +576,16 @@ function bindPaintLobby() {
     preview.setColors(paint.colors);
     $("v-mat").textContent = vault.mat;
 
-    const ownedPacks = new Set(["base", ...(vault.paint?.packs || [])]);
     for (const region of PAINT_KEYS) {
-      const select = panel.querySelector(`[data-paint-select="${region}"]`);
+      const pick = panel.querySelector(`[data-paint-pick="${region}"]`);
       const current = paint.colors[region];
-      select.innerHTML = '<option value="original">Original</option>' +
-        Object.entries(PAINT_PACKS)
-          .filter(([packId]) => ownedPacks.has(packId))
-          .map(([packId, pack]) => `<optgroup label="${pack.name}">` +
-            Object.keys(pack.colors).map(color =>
-              `<option value="${color}">${color.replaceAll("_", " ")}</option>`).join("") +
-            "</optgroup>").join("");
-      select.value = current;
       const button = panel.querySelector(`[data-paint-buy="${region}"]`);
       const { cost } = PAINT_REGIONS[region];
       const unlocked = paint.unlocked[region];
-      select.value = paint.colors[region];
-      select.disabled = !unlocked;
+      pick.textContent = current === "original" ? "Original ▾" : `${current.replaceAll("_", " ")} ▾`;
+      const swatch = panel.querySelector(`[data-paint-swatch="${region}"]`);
+      if (swatch) swatch.style.background = current === "original" ? "" : `rgb(${PAINT_COLORS[current].join(",")})`;
+      pick.disabled = !unlocked;
       button.textContent = `Desbloquear — ${formatMat.format(cost)} Mat`;
       button.hidden = unlocked;
       button.disabled = unlocked || !Number.isFinite(vault.mat) || vault.mat < cost;
@@ -549,7 +618,7 @@ function bindPaintLobby() {
   packsRow.innerHTML = Object.entries(PAINT_PACKS)
     .filter(([, pack]) => pack.cost > 0)
     .map(([packId, pack]) =>
-      `<button data-pack-buy="${packId}">🎨 ${pack.name} — ${pack.cost} Mat</button>`).join("");
+      `<button data-pack-buy="${packId}">🎨 ${pack.name} — ${pack.cost} Mat${packColorStrip(Object.values(pack.colors).map(rgb => `rgb(${rgb.join(",")})`))}</button>`).join("");
   panel.appendChild(packsRow);
 
   panel.addEventListener("click", event => {
@@ -567,6 +636,28 @@ function bindPaintLobby() {
       refresh(`🎨 Pacote ${PAINT_PACKS[packId].name} desbloqueado: +16 cores!`);
       return;
     }
+    const pickRegion = event.target.closest("button[data-paint-pick]")?.dataset.paintPick;
+    if (PAINT_KEYS.includes(pickRegion)) {
+      const paint = readVaultPaint();
+      if (!paint.unlocked[pickRegion]) return;
+      const ownedPacks = new Set(["base", ...(vault.paint?.packs || [])]);
+      openColorPicker({
+        title: `Cor — ${PAINT_REGIONS[pickRegion].label}`,
+        original: true,
+        current: paint.colors[pickRegion],
+        groups: Object.entries(PAINT_PACKS)
+          .filter(([packId]) => ownedPacks.has(packId))
+          .map(([, pack]) => ({ name: pack.name, colors: Object.entries(pack.colors).map(([color, rgb]) =>
+            ({ value: color, bg: `rgb(${rgb.join(",")})`, label: color.replaceAll("_", " ") })) })),
+        onPick: color => {
+          if (color !== "original" && !Object.hasOwn(PAINT_COLORS, color)) return refresh();
+          const next = readVaultPaint();
+          next.colors[pickRegion] = color;
+          commit(next, 0, `${PAINT_REGIONS[pickRegion].label}: cor salva.`, true);
+        }
+      });
+      return;
+    }
     const region = event.target.closest("button[data-paint-buy]")?.dataset.paintBuy;
     if (!PAINT_KEYS.includes(region)) return;
     const { cost, label } = PAINT_REGIONS[region];
@@ -580,18 +671,6 @@ function bindPaintLobby() {
     commit(paint, cost, `${label}: pintura desbloqueada.`, false);
   });
 
-  panel.addEventListener("change", event => {
-    const region = event.target.dataset.paintSelect;
-    if (!PAINT_KEYS.includes(region)) return;
-    const paint = readVaultPaint();
-    const color = event.target.value;
-    if (!paint.unlocked[region] || (color !== "original" && !Object.hasOwn(PAINT_COLORS, color))) {
-      refresh();
-      return;
-    }
-    paint.colors[region] = color;
-    commit(paint, 0, `${PAINT_REGIONS[region].label}: cor salva.`, true);
-  });
   refresh();
 }
 
@@ -655,11 +734,13 @@ function recipeText(def) {
 function weaponStatsText(def) {
   const angle = Wep.weaponAngleDeg(def);
   if (def.kind === "melee")
-    return `Dano ${def.dmg} • Alcance ${def.reach} • Ângulo ${angle}°`;
+    return `Dano ${def.dmg} • Alcance ${def.reach} • Ângulo ${angle}°`
+      + ` • 🛡️ Defende ${def.guardPct ?? 50}% em arco de ${def.guardArcDeg ?? 90}°`
+      + (def.guardReflectPct ? ` • ↩️ Reflete ${def.guardReflectPct}% do defendido` : "");
   const dmg = def.type === "spread"
     ? `Dano ${def.dmg}×${def.count} projéteis (${def.dmg * def.count} se acertar tudo)`
     : `Dano ${def.dmg}`;
-  return `${dmg} • Ângulo de tiro ${angle}° • Cadência ${def.fireRate}s • Pente ${def.magSize}`
+  return `${dmg} • Cone de precisão ${angle}° • Cadência ${def.fireRate}s • Pente ${def.magSize}`
     + (def.aoe ? ` • Área ${def.aoe}` : "") + (def.pierce ? ` • Perfura ${def.pierce}` : "");
 }
 function partsHave(mobParts, need) {
@@ -916,7 +997,7 @@ function refreshLobbyMechs() {
     const owned = vault.ownedMechs.includes(opt.value);
     opt.disabled = !owned;
     opt.textContent = mech
-      ? `${mech.name} [${mech.difficulty}] Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}`
+      ? `${mech.name} Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}`
       : opt.value;
   });
   if (sel.selectedOptions?.[0]?.disabled) sel.value = vault.ownedMechs[0] || "Watcher";
@@ -1058,8 +1139,9 @@ function buildUI() {
   </select>
   <div id="mech-info"></div>
   ${$("tpl-mech-paint")?.innerHTML ?? ""}
-  <label for="sel-pilot-color">Cor do piloto</label>
-  <select id="sel-pilot-color"></select>
+  <label for="btn-pilot-color">Cor do piloto</label>
+  <div class="row"><span class="color-swatch" id="pilot-color-swatch" aria-hidden="true"></span><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px">Escolher cor ▾</button></div>
+  <div class="row" id="pilot-color-packs"></div>
   <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
   <button id="b-vault">🎒 Inventário / Arsenal</button>
   <button id="b-craft">🛠️ Área de Fabricação</button>
@@ -1075,7 +1157,27 @@ function buildUI() {
     <option value="gamepad">🎮 Joystick</option>
   </select>
   <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
+  <button id="b-about">ℹ️ Sobre</button>
   <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
+</div></div>
+<div id="about" class="ov hide"><div class="box" style="width:min(560px,92vw);font-size:15px;line-height:1.5">
+  <h2 style="margin:0">ℹ️ Sobre o Mecha Barge</h2>
+  <p style="margin:0">Jogo isométrico de mechas: defenda a barcaça em ondas, colete carcaças,
+  cultive, fabrique armas e evolua seus mechas — solo ou em grupo de até 8 jogadores.</p>
+  <p style="margin:0">Feito por <b>Ygor</b>.</p>
+  <h3 style="margin:6px 0 0">Redes sociais</h3>
+  <div style="display:flex;flex-direction:column;gap:4px">
+    <a href="https://www.instagram.com/ygor.velasquez" target="_blank" rel="noopener" style="color:#7dd3fc">📷 Instagram: @ygor.velasquez</a>
+    <span>👍 Facebook: Ygor Velasquez</span>
+    <span>🧵 Threads: Ygor Velasquez</span>
+  </div>
+  <h3 style="margin:6px 0 0">Créditos</h3>
+  <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px">
+    <li>Gráficos: <a href="https://kenney.nl" target="_blank" rel="noopener" style="color:#7dd3fc">Kenney</a> (kenney.nl)</li>
+    <li>Ícones das habilidades: <a href="https://game-icons.net" target="_blank" rel="noopener" style="color:#7dd3fc">game-icons.net</a> — Lorc, Delapouite e Skoll (CC BY 3.0)</li>
+    <li>Efeitos sonoros: arquivos de som do projeto e sons gerados no próprio jogo</li>
+  </ul>
+  <button id="b-about-close">Fechar</button>
 </div></div>
 <div id="hud" class="hide">
   <span id="h-wave"></span>
@@ -1165,21 +1267,49 @@ function buildUI() {
   $("v-diag").textContent = vault.diag;
   $("in-name").value = localStorage.getItem("mbarge_name") || "";
   $("sel-mech").value = S.selectedMech;
-  const pilotColorSelect = $("sel-pilot-color");
-  COLORS.forEach((color, index) => {
-    const option = document.createElement("option");
-    option.value = color;
-    option.textContent = `■ Cor ${index + 1}`;
-    option.style.color = color;
-    pilotColorSelect.append(option);
-  });
-  pilotColorSelect.value = vault.pilotColor;
-  pilotColorSelect.onchange = e => {
-    vault.pilotColor = e.target.value;
-    saveVault();
-    if (S.online && !S.isHost) sendMechChoice();
+  function refreshPilotColors() {
+    const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
+    const ownedColors = Object.entries(PILOT_COLOR_PACKS)
+      .filter(([packId]) => owned.has(packId))
+      .flatMap(([, pack]) => pack.colors);
+    if (!ownedColors.includes(vault.pilotColor)) vault.pilotColor = COLORS[0];
+    $("pilot-color-swatch").style.background = vault.pilotColor;
+    $("pilot-color-packs").innerHTML = Object.entries(PILOT_COLOR_PACKS)
+      .filter(([packId, pack]) => pack.cost > 0 && !owned.has(packId))
+      .map(([packId, pack]) =>
+        `<button data-pilot-pack-buy="${packId}" ${vault.mat < pack.cost ? "disabled" : ""}>🎨 Piloto ${pack.name} — ${pack.cost} Mat${packColorStrip(pack.colors)}</button>`).join("");
+    $("v-mat").textContent = vault.mat;
+  }
+  $("btn-pilot-color").onclick = () => {
+    const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
+    openColorPicker({
+      title: "Cor do piloto",
+      current: vault.pilotColor,
+      groups: Object.entries(PILOT_COLOR_PACKS)
+        .filter(([packId]) => owned.has(packId))
+        .map(([, pack]) => ({ name: pack.name, colors: pack.colors.map((color, index) =>
+          ({ value: color, bg: color, label: `${pack.name} ${index + 1}` })) })),
+      onPick: color => {
+        vault.pilotColor = color;
+        $("pilot-color-swatch").style.background = vault.pilotColor;
+        saveVault();
+        if (S.online && !S.isHost) sendMechChoice();
+      }
+    });
   };
+  $("pilot-color-packs").onclick = event => {
+    const packId = event.target.closest("button[data-pilot-pack-buy]")?.dataset.pilotPackBuy;
+    const pack = PILOT_COLOR_PACKS[packId];
+    if (!pack || vault.mat < pack.cost) return;
+    vault.pilotColorPacks = [...new Set([...(vault.pilotColorPacks || []), packId])];
+    vault.mat -= pack.cost;
+    saveVault();
+    refreshPilotColors();
+  };
+  refreshPilotColors();
   bindPaintLobby();
+  setupLobbyBackground($("lobby"));
+  preloadLobby();
 
   $("sel-input").onchange = e => S.inputMode = e.target.value;
   $("sel-mech").onchange = e => {
@@ -1239,6 +1369,9 @@ function buildUI() {
   refreshLobbyMechs();
   const craftTimer = setInterval(() => { if (completeCraftQueue()) { refreshLobbyMechs(); if (!$("craft").classList.contains("hide")) renderCraft(); } }, 30000);
   craftTimer.unref?.();
+  $("b-about").onclick = () => $("about").classList.remove("hide");
+  $("b-about-close").onclick = () => $("about").classList.add("hide");
+  $("about").onclick = e => { if (e.target === $("about")) $("about").classList.add("hide"); };
   $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); };
   $("b-craft-close").onclick = () => {
     $("craft").classList.add("hide"); refreshLobbyMechs();
@@ -1327,6 +1460,40 @@ function renderRoom() {
   });
 }
 
+// Sons a partir do estado sincronizado: skillSeq muda quando qualquer
+// jogador usa skill; tiros amigáveis novos disparam o laser (com throttle
+// no módulo de áudio); escudo da barcaça sobe/cai; aviso de pulso apita.
+const audioSeen = { skillSeq: new Map(), dryClickSeq: new Map(), shots: 0, shield: null, pulseWarn: 0 };
+function observeAudioState(view) {
+  if (!view || ended) return;
+  try {
+    for (const player of view.players || []) {
+      const prev = audioSeen.skillSeq.get(player.id);
+      if (prev != null && (player.skillSeq || 0) > prev)
+        playSkill(player.mechType, player.lastSkill || 1, player.buffSel || 0);
+      audioSeen.skillSeq.set(player.id, player.skillSeq || 0);
+      const prevClick = audioSeen.dryClickSeq.get(player.id);
+      if (prevClick != null && (player.dryClickSeq || 0) > prevClick) playDryClick();
+      audioSeen.dryClickSeq.set(player.id, player.dryClickSeq || 0);
+    }
+    const friendlyShots = (view.shots || []).filter(shot => shot.f === "p").length;
+    if (friendlyShots > audioSeen.shots) playShot();
+    audioSeen.shots = friendlyShots;
+    const me = (view.players || []).find(player => player.id === S.myId);
+    const barge = view.barges?.[me?.base ?? 0];
+    if (barge) {
+      if (audioSeen.shield != null) {
+        if (audioSeen.shield <= 0 && barge.shield > 0) playShieldUp();
+        else if (audioSeen.shield > 0 && barge.shield <= 0) playShieldDown();
+      }
+      audioSeen.shield = barge.shield;
+    }
+    const warn = view.pulseWarnT || 0;
+    if (warn > 0 && audioSeen.pulseWarn <= 0) playTwoTone(0.18);
+    audioSeen.pulseWarn = warn;
+  } catch {}
+}
+
 function log(message, color = "#cbd5e1") {
   const item = document.createElement("div");
   item.textContent = message;
@@ -1341,6 +1508,10 @@ function say(message, color) {
 }
 
 function showEnd(title, description) {
+  if (!ended) {
+    if (/destruída|saiu|perdida/i.test(title)) playLose();
+    else if (/extração/i.test(title)) playTwoTone(0.4);
+  }
   ended = true;
   mobileHud.disable();
   pcHud.disable();
@@ -1422,7 +1593,7 @@ Net.onInput = (id, data) => {
   player.input = { ...data };
   for (const key of EDGES) player.input[key] = !!(data[key] || old[key]);
 };
-Net.onState = data => { VIEW = data; };
+Net.onState = data => { VIEW = data; observeAudioState(VIEW); };
 
 function syncRoster() {
   Net.broadcast({ t: "roster", roster: S.roster });
@@ -1544,6 +1715,7 @@ function clientEvent(data) {
       break;
     case "newMap":
       MAP = generateMap(BASE, S.roster.length, data.seed, data.biome);
+      preloadPhase(MAP);
       log(`🗺️ Novo bioma: ${MAP.biomeName}`, "#7dd3fc");
       break;
     case "log":
@@ -1610,6 +1782,7 @@ function startAsHost() {
 
 function beginGame(seed, roster) {
   MAP = generateMap(BASE, roster.length, seed);
+  preloadPhase(MAP);
   matchPaint = new Map(roster.map(entry => [entry.id, normalizePaintColors(entry.paint)]));
   $("lobby").classList.add("hide");
   $("hud").classList.remove("hide");
@@ -2246,10 +2419,12 @@ function bar(x, y, fraction, color) {
 const offscreen = point =>
   point.x < -300 || point.x > cv.width + 300 || point.y < -400 || point.y > cv.height + 400;
 const TILE_VARIANTS = new Map();
-const TILE_VARIANTS_MAX = 64;
+const TILE_VARIANTS_MAX = 128;
 
-function getTileVariant(path, layer, image) {
-  const key = `${path}|${layer}|${zoom.toFixed(3)}`;
+// Variante do próprio sprite do tile: tom por camada (hue) e, no xadrez,
+// uma versão ~8% mais escura do mesmo desenho (sem véu por cima).
+function getTileVariant(path, layer, image, dark = false) {
+  const key = `${path}|${layer}|${dark ? 1 : 0}|${zoom.toFixed(3)}`;
   if (TILE_VARIANTS.has(key)) {
     const cached = TILE_VARIANTS.get(key);
     TILE_VARIANTS.delete(key);
@@ -2262,12 +2437,22 @@ function getTileVariant(path, layer, image) {
   const tileContext = canvas.getContext("2d");
   if (!tileContext) return image;
   const hue = -Math.min(48, Math.max(0, layer) * 12);
-  tileContext.filter = hue ? `hue-rotate(${hue}deg) saturate(1.15)` : "none";
+  const filters = [];
+  if (hue) filters.push(`hue-rotate(${hue}deg) saturate(1.15)`);
+  if (dark) filters.push("brightness(0.92)");
+  tileContext.filter = filters.length ? filters.join(" ") : "none";
   tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
   tileContext.filter = "none";
   TILE_VARIANTS.set(key, canvas);
   if (TILE_VARIANTS.size > TILE_VARIANTS_MAX) TILE_VARIANTS.delete(TILE_VARIANTS.keys().next().value);
   return canvas;
+}
+
+// Hash determinístico por tile (falhas do xadrez, gotinhas do lago).
+function tileHash(gx, gy, salt = 0) {
+  let h = (gx * 374761393 + gy * 668265263 + salt * 974634211 + (MAP.seed || 0)) >>> 0;
+  h = (h ^ (h >> 13)) * 1274126177 >>> 0;
+  return ((h ^ (h >> 16)) % 1000) / 1000;
 }
 
 function drawTile(tile, gx, gy, z, alpha) {
@@ -2277,46 +2462,67 @@ function drawTile(tile, gx, gy, z, alpha) {
   const image = img(path);
   const height = ISO.H * zoom;
   const layer = Math.max(0, Number(z) || 0);
+  const wk = MAP.waterKind ? MAP.waterKind[gy * MAP.w + gx] : 0;
+  const isTop = !MAP.layers[layer + 1]?.[gy]?.[gx];
+  // Xadrez só no chão plano de topo (bloco/centro): borda, subida de
+  // colina, rampa e água ficam de fora. Falhas em manchas de ~6 tiles
+  // invertem o padrão em ~18% da área, pra não virar tabuleiro perfeito.
+  const flatTop = isTop && wk === 0 && /(_block|_center)$/.test(tile.base)
+    && !/^(building|water)_/.test(tile.base) && !(MAP.rampWidth?.(gx, gy) > 0);
+  let dark = false;
+  if (flatTop) {
+    const flaw = tileHash(Math.floor(gx / 6), Math.floor(gy / 6), 7) < 0.18;
+    dark = (((gx + gy) % 2 !== 0) !== flaw);
+  }
   const previousAlpha = ctx.globalAlpha;
   ctx.globalAlpha = alpha;
   if (image) {
-    const variant = getTileVariant(path, layer, image);
+    const variant = getTileVariant(path, layer, image, dark);
     const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
       point.y + height / 2 + ISO.OFF * zoom - spriteHeight, width, spriteHeight);
   } else {
-    diamond(point.x, point.y, ISO.W * zoom, height, layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
+    diamond(point.x, point.y, ISO.W * zoom, height,
+      dark ? "#274e31" : layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
-  // Chão xadrez COM FALHAS (v0.192): manchas determinísticas fogem do
-  // padrão pra não ficar tabuleiro perfeito. Rio sem xadrez: correnteza
-  // 1 tile escuro + 2 normais avançando no sentido do rio. Lago sem
-  // xadrez/correnteza: brilho suave se movendo + borda clara na margem.
-  {
-    const wk = MAP.waterKind ? MAP.waterKind[gy * MAP.w + gx] : 0;
-    const tNow = performance.now() / 1000;
-    ctx.globalAlpha = alpha;
-    if (wk === 2) {
-      const dir = MAP.waterDir?.[gy * MAP.w + gx];
-      const along = dir === "N" ? -gy : dir === "S" ? gy : dir === "W" ? -gx : gx;
-      const phase = ((along - Math.floor(tNow * 2)) % 3 + 3) % 3;
-      if (phase === 0) diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,20,60,0.28)", null);
-    } else if (wk === 1) {
-      const shimmer = 0.05 + 0.05 * (0.5 + 0.5 * Math.sin(tNow * 1.3 + gx * 0.7 + gy * 0.4));
-      diamond(point.x, point.y, ISO.W * zoom, height, `rgba(190,230,255,${shimmer.toFixed(3)})`, null);
-      const shore = [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy]) => {
-        const nx = gx + dx, ny = gy + dy;
-        return nx < 0 || ny < 0 || nx >= MAP.w || ny >= MAP.h || !MAP.waterKind[ny * MAP.w + nx];
-      });
-      if (shore) diamond(point.x, point.y, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.13)", null);
-    } else {
-      // Falha: ruído em manchas de ~6 tiles inverte o padrão em ~18% da área.
-      const bx = Math.floor(gx / 6), by = Math.floor(gy / 6);
-      let hsh = (bx * 374761393 + by * 668265263 + (MAP.seed || 0)) >>> 0;
-      hsh = (hsh ^ (hsh >> 13)) * 1274126177 >>> 0;
-      const flaw = ((hsh ^ (hsh >> 16)) % 100) < 18;
-      if (((gx + gy) % 2 !== 0) !== flaw)
-        diamond(point.x, point.y, ISO.W * zoom, height, "rgba(0,0,0,0.10)", null);
+  const tNow = performance.now() / 1000;
+  if (wk === 2 && isTop) {
+    // Correnteza: feixe CLARO fluindo no sentido do rio (1 claro + 2 normais).
+    const dir = MAP.waterDir?.[gy * MAP.w + gx];
+    const along = dir === "N" ? -gy : dir === "S" ? gy : dir === "W" ? -gx : gx;
+    const phase = ((along - Math.floor(tNow * 2)) % 3 + 3) % 3;
+    if (phase === 0) {
+      const vec = { N: [1, -0.5], S: [-1, 0.5], E: [1, 0.5], W: [-1, -0.5] }[dir] || [1, 0.5];
+      const len = ISO.W * zoom * 0.34;
+      ctx.strokeStyle = "rgba(215,242,255,0.38)";
+      ctx.lineWidth = Math.max(2, ISO.H * zoom * 0.30);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(point.x - vec[0] * len, point.y - vec[1] * len);
+      ctx.lineTo(point.x + vec[0] * len, point.y + vec[1] * len);
+      ctx.stroke();
+      ctx.lineCap = "butt";
     }
+  } else if (wk === 1 && isTop) {
+    // Lago: só gotinhas de brilho esparsas, piscando suave.
+    if (tileHash(gx, gy, 13) < 0.22) {
+      const drops = tileHash(gx, gy, 17) < 0.4 ? 2 : 1;
+      for (let i = 0; i < drops; i++) {
+        const ox = (tileHash(gx, gy, 19 + i) - 0.5) * ISO.W * zoom * 0.55;
+        const oy = (tileHash(gx, gy, 23 + i) - 0.5) * height * 0.55;
+        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(tNow * 1.6 + tileHash(gx, gy, 29 + i) * 6.28));
+        ctx.fillStyle = `rgba(225,246,255,${(0.55 * tw).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(point.x + ox, point.y + oy,
+          Math.max(1.5, ISO.W * zoom * 0.035), Math.max(1, ISO.H * zoom * 0.035), 0, 0, 6.29);
+        ctx.fill();
+      }
+    }
+    const shore = [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy]) => {
+      const nx = gx + dx, ny = gy + dy;
+      return nx < 0 || ny < 0 || nx >= MAP.w || ny >= MAP.h || !MAP.waterKind[ny * MAP.w + nx];
+    });
+    if (shore) diamond(point.x, point.y, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.10)", null);
   }
   ctx.globalAlpha = previousAlpha;
 }
@@ -2392,8 +2598,14 @@ function drawBarge(barge) {
     !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 16);
   const hostileNear = hostiles.some(enemy =>
     Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
+  // Pulso da wave: durante o aviso (e enquanto ele ainda está nascendo) a
+  // luz amarela já aponta a direção de onde ele vem, mesmo sem hostil
+  // perto — antes ela só acendia a ≤8 tiles, quando já era tarde.
+  const pulseComing = VIEW?.pulseAngle != null &&
+    (VIEW.pulseWarnT > 0 || VIEW.pulseLeft > 0) &&
+    (VIEW.phase === "prep" || VIEW.phase === "combat");
   const light = barge.hp < barge.maxHp * 0.25 ? "#ff2222"
-    : hostileNear ? "#ffcc00"
+    : (hostileNear || pulseComing) ? "#ffcc00"
     : barge.novelty ? "#bb55ff" : null;
   if (light) {
     const t = performance.now() / 140;
@@ -2405,6 +2617,11 @@ function drawBarge(barge) {
       // Direção do mundo -> tela isométrica.
       dirX += (dx - dy) / dist * weight;
       dirY += (dx + dy) / 2 / dist * weight;
+    }
+    if (pulseComing && !hostileNear) {
+      // Direção do pulso (mundo -> tela isométrica), sem hostil pra ponderar.
+      const dx = Math.cos(VIEW.pulseAngle), dy = Math.sin(VIEW.pulseAngle);
+      dirX = dx - dy; dirY = (dx + dy) / 2;
     }
     const dirLen = Math.hypot(dirX, dirY);
     if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
@@ -2428,6 +2645,37 @@ function drawBarge(barge) {
   }
 }
 
+// Caixa visual (alpha) do sprite, em frações do canvas: os sprites têm
+// padding transparente variável, então a escala é calibrada pelo corpo.
+const SPRITE_BOX_CACHE = new Map();
+function spriteBox(image, path) {
+  if (SPRITE_BOX_CACHE.has(path)) return SPRITE_BOX_CACHE.get(path);
+  let box = { cx: 0.5, top: 0.08, bottom: 0.96, w: 0.7, h: 0.88 };
+  try {
+    const w = image.naturalWidth || image.width, h = image.naturalHeight || image.height;
+    if (w && h) {
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      const c = canvas.getContext("2d", { willReadFrequently: true });
+      c.drawImage(image, 0, 0);
+      const data = c.getImageData(0, 0, w, h).data;
+      let x0 = w, x1 = -1, y0 = h, y1 = -1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 12) {
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+      if (x1 >= x0 && y1 >= y0) box = {
+        cx: (x0 + x1 + 1) / 2 / w, top: y0 / h, bottom: (y1 + 1) / h,
+        w: (x1 - x0 + 1) / w, h: (y1 - y0 + 1) / h
+      };
+    }
+  } catch {}
+  SPRITE_BOX_CACHE.set(path, box);
+  return box;
+}
+
 function drawMech(player) {
   const point = ws(player.x, player.y, player.z);
   const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
@@ -2449,39 +2697,74 @@ function drawMech(player) {
     path = mech.sprites.front;
     image = img(path);
   }
+  const rawImage = image;
   if (image) image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
 
-  ell(player.x, player.y, 0.85, player.color + "44");
+  // Regra dos tiles: o CORPO do mecha ocupa size.w tiles de largura
+  // (1, 2, 3; Islander crescido 4). Só desenho — colisão não muda.
+  const tiles = player.grown && mech.grown?.size?.w
+    ? mech.grown.size.w : (mech.size?.w || 1);
+  const box = rawImage ? spriteBox(rawImage, path)
+    : { cx: 0.5, top: 0.08, bottom: 0.96, w: 0.7, h: 0.88 };
+  const size = ISO.W * zoom * tiles / Math.max(0.3, box.w); // canvas quadrado
+  const bodyH = size * box.h;
+  const feetY = point.y + ISO.H * zoom * 0.18;
+  const topY = feetY - bodyH;
+
+  ell(player.x, player.y, Math.max(0.42, tiles * 0.44), player.color + "44");
+  // Arco frontal de defesa: setor âmbar no chão enquanto defende.
+  if (player.defending && player.guardArcDeg) {
+    const half = player.guardArcDeg * Math.PI / 360;
+    const r = tiles * 0.75 + 0.45;
+    ctx.beginPath();
+    const c0 = ws(player.x, player.y, player.z);
+    ctx.moveTo(c0.x, c0.y);
+    for (let i = 0; i <= 16; i++) {
+      const a = player.aim - half + (2 * half * i) / 16;
+      const q = ws(player.x + Math.cos(a) * r, player.y + Math.sin(a) * r, player.z);
+      ctx.lineTo(q.x, q.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(245,158,11,0.18)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(245,158,11,0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
   ctx.globalAlpha = player.wreck > 0 ? 0.4 : 1;
-  const size = 256 * zoom * (player.grown ? 1.6 : 1);
   if (image) {
     ctx.save();
-    ctx.translate(point.x, point.y - size * 0.25);
+    ctx.translate(point.x, feetY);
     if (flip) ctx.scale(-1, 1);
-    ctx.drawImage(image, -size / 2, -size / 2, size, size);
+    ctx.drawImage(image, -size * box.cx, -size * box.bottom, size, size);
     ctx.restore();
   } else {
-    diamond(point.x, point.y - size * 0.25, size * 0.6, size * 0.5, player.color, "#fff");
+    diamond(point.x, feetY - bodyH / 2, ISO.W * zoom * tiles, bodyH * 0.6, player.color, "#fff");
   }
   ctx.globalAlpha = 1;
   const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
   ctx.strokeStyle = player.color;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(point.x, point.y - ISO.Z * zoom * 0.3);
+  ctx.moveTo(point.x, feetY - bodyH * 0.45);
   ctx.lineTo(target.x, target.y);
   ctx.stroke();
   ctx.lineWidth = 1;
   ctx.fillStyle = player.color;
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(`${player.name} • ${type}`, point.x, point.y - size * 0.8);
-  bar(point.x, point.y - size * 0.78, player.hp / player.maxHp, "#22c55e");
+  ctx.fillText(`${player.name} • ${type}`, point.x, topY - 14);
+  bar(point.x, topY - 10, player.hp / player.maxHp, "#22c55e");
+  if (player.guardMax > 0) {
+    bar(point.x, topY - 3, Math.max(0, player.guard || 0) / player.guardMax,
+      player.defending ? "#f59e0b" : "#92400e");
+  }
   if (player.shield > 0) {
-    bar(point.x, point.y - size * 0.78 - 8,
+    bar(point.x, topY - 17,
       Math.min(1, player.shield / player.maxHp), "#67e8f9");
     if (player.shield > player.maxHp) {
-      bar(point.x, point.y - size * 0.78 - 15,
+      bar(point.x, topY - 24,
         Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc");
     }
   }
@@ -2547,22 +2830,24 @@ function drawPilot(player) {
 
   if (!image) {
     ctx.beginPath();
-    ctx.arc(point.x, point.y - 14 * zoom, Math.max(4, 14 * zoom), 0, 6.29);
+    ctx.arc(point.x, point.y - ISO.H * zoom * 0.55, Math.max(4, ISO.W * zoom * 0.16), 0, 6.29);
     ctx.fillStyle = pilotColor;
     ctx.fill();
-    bar(point.x, point.y - 34 * zoom, pilot.hp / PMAX, "#fbbf24");
+    bar(point.x, point.y - ISO.H * zoom * 1.15, pilot.hp / PMAX, "#fbbf24");
     return;
   }
 
-  // Sprite 256x512 com o personagem na parte inferior (pés ~89% da altura)
-  const h = 354 * zoom;
-  const w = h / 2;
+  // Piloto ocupa MEIO bloco de largura visual. O corpo é ~25% da largura
+  // do canvas 256x512 (idle 22%, corrida 29%), pés a ~89% da altura.
+  const w = 0.5 * ISO.W * zoom / 0.25;
+  const h = w * 2;
+  const feetY = point.y + ISO.H * zoom * 0.18;
   ctx.save();
-  ctx.translate(point.x, point.y);
+  ctx.translate(point.x, feetY);
   if (flip) ctx.scale(-1, 1);
-  ctx.drawImage(image, -w / 2, -h * 0.894, w, h);
+  ctx.drawImage(image, -w / 2, -h * 0.89, w, h);
   ctx.restore();
-  bar(point.x, point.y - h * 0.894 + h * 0.62, pilot.hp / PMAX, "#fbbf24");
+  bar(point.x, feetY - h * 0.89 + h * 0.60, pilot.hp / PMAX, "#fbbf24");
 }
 
 function drawCarcass(carcass) {
@@ -2794,15 +3079,43 @@ function render() {
   }]));
 
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => {
-    const point = ws(b.x, b.y, 1);
-    const w = ISO.W * zoom * 0.9, h = ISO.H * zoom * 0.9;
-    ctx.fillStyle = "#65a30d";
-    ctx.fillRect(point.x - w/2, point.y - h/2 - ISO.Z * zoom * 0.5, w, ISO.Z * zoom * 0.5);
-    ctx.fillStyle = "#84cc16";
-    diamond(point.x, point.y - ISO.Z * zoom * 0.5, w, h, "#84cc16", "#0003");
+    // Bloco de terra do Juggler: cubo isométrico de 1 tile, 1 nível de
+    // altura, subindo do chão nos primeiros ~0,3s (age vem no pack).
+    const ground = ws(b.x, b.y);
+    const w = ISO.W * zoom, h = ISO.H * zoom;
+    const age = b.age ?? 99;
+    const t = Math.min(1, age / 0.3);
+    const rise = ISO.Z * zoom * (1 - (1 - t) * (1 - t)); // ease-out
+    const topY = ground.y - rise;
+    const left = [ground.x - w / 2, topY], right = [ground.x + w / 2, topY];
+    const front = [ground.x, topY + h / 2], back = [ground.x, topY - h / 2];
+    const poly = (pts, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py));
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.stroke();
+    };
+    // faces laterais (terra): esquerda mais clara, direita mais escura
+    poly([left, front, [front[0], front[1] + rise], [left[0], left[1] + rise]], "#7a5636");
+    poly([front, right, [right[0], right[1] + rise], [front[0], front[1] + rise]], "#5b3f27");
+    // topo (grama)
+    poly([back, right, front, left], "#79b83a");
+    if (b.hp != null && b.hp <= 2) { // rachadura quando apanhou
+      ctx.strokeStyle = "rgba(40,25,10,0.55)";
+      ctx.beginPath();
+      ctx.moveTo(ground.x - w * 0.18, topY - h * 0.1);
+      ctx.lineTo(ground.x, topY + h * 0.12);
+      ctx.lineTo(ground.x + w * 0.15, topY - h * 0.05);
+      ctx.stroke();
+    }
   }]));
 
-  VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => ell(m.x, m.y, 0.25, "#fb923c")]));
+  VIEW.mines?.forEach(m => list.push([dk(m.x, m.y), () => {
+    const image = img("sprites/gun/grenade-b.png"), point = w2s(m.x, m.y, 0);
+    if (image) { const size = 30 * zoom; ctx.drawImage(image, point.x - size / 2, point.y - size / 2, size, size); }
+    else ell(m.x, m.y, 0.25, "#fb923c");
+  }]));
   VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
   (VIEW.pills || []).forEach(pill => list.push([dk(pill.x, pill.y), () => {
     const image = img(`sprites/effects/pill_${pill.type === "heat" ? "red" : pill.type === "cold" ? "blue" : "green"}.png`);
@@ -2810,8 +3123,15 @@ function render() {
     if (image) ctx.drawImage(image, point.x - 14 * zoom, point.y - 14 * zoom, 28 * zoom, 28 * zoom);
     else ell(pill.x, pill.y, 0.3, "#f0abfc");
   }]));
-  (VIEW.chakrams || []).forEach(disc => list.push([dk(disc.x, disc.y), () =>
-    ell(disc.x, disc.y, 0.45, "#e879f9")]));
+  (VIEW.chakrams || []).forEach(disc => list.push([dk(disc.x, disc.y), () => {
+    const point = ws(disc.x, disc.y, 0.35);
+    ctx.strokeStyle = disc.state === "ground" ? "#a21caf" : "#e879f9";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, Math.max(6, 14 * zoom), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }]));
   (VIEW.slaves || []).forEach(slave => list.push([dk(slave.x, slave.y), () =>
     ell(slave.x, slave.y, 0.55, "#6b7280")]));
   if (VIEW.alliedMech) list.push([dk(VIEW.alliedMech.x, VIEW.alliedMech.y), () =>
@@ -2849,12 +3169,31 @@ function render() {
         const sy = (wx + wy) * (ISO.H / 2);
         const screenAngle = Math.atan2(sy, sx) + Math.PI / 2;
 
+        // Rastro curto atrás do projétil, cor pelo tipo do feixe.
+        const beamColor = spritePath.includes("Green") ? "#4ade80"
+          : spritePath.includes("Red") ? "#f87171" : "#38bdf8";
+        const dirLen = Math.hypot(sx, sy) || 1;
+        const trail = 54 * zoom;
+        const grad = ctx.createLinearGradient(point.x, point.y,
+          point.x - sx / dirLen * trail, point.y - sy / dirLen * trail);
+        grad.addColorStop(0, beamColor + "cc");
+        grad.addColorStop(1, beamColor + "00");
+        ctx.save();
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(2, 5 * zoom);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(point.x, point.y);
+        ctx.lineTo(point.x - sx / dirLen * trail, point.y - sy / dirLen * trail);
+        ctx.stroke();
+        ctx.restore();
+
         ctx.save();
         ctx.translate(point.x, point.y);
         ctx.rotate(screenAngle);
 
         const w = (image.naturalWidth || 13) * zoom * 0.8;
-        const h = (image.naturalHeight || 37) * zoom * 0.9;
+        const h = (image.naturalHeight || 57) * zoom * 1.05;
         ctx.drawImage(image, -w / 2, -h / 2, w, h);
         ctx.restore();
       } else {
@@ -2863,9 +3202,18 @@ function render() {
         ctx.fillStyle = "#38bdf8";
         ctx.fill();
       }
+    } else if (shot.f === "bomb" || shot.aoe) {
+      const image = img("sprites/gun/grenade-a.png");
+      if (image) {
+        const size = 36 * zoom;
+        ctx.drawImage(image, point.x - size / 2, point.y - size / 2, size, size);
+      } else {
+        ctx.beginPath(); ctx.arc(point.x, point.y, 7, 0, 6.29);
+        ctx.fillStyle = "#fb923c"; ctx.fill();
+      }
     } else {
       ctx.beginPath();
-      ctx.arc(point.x, point.y, shot.f === "bomb" || shot.aoe ? 7 : 4, 0, 6.29);
+      ctx.arc(point.x, point.y, 4, 0, 6.29);
       ctx.fillStyle = shot.f === "e" ? "#ff8a2a" : "#fb923c";
       ctx.fill();
     }
@@ -2884,6 +3232,7 @@ function render() {
 
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
 
+  drawPulseArrow();
   if (S.dev.hitbox) {
     VIEW.players.forEach(player => {
       const active = actorV(player);
@@ -2916,6 +3265,45 @@ function render() {
   }
 }
 
+
+// Seta na borda da tela apontando de onde o próximo pulso vem. Aparece
+// durante o aviso (forte, pulsando) e enquanto o pulso ainda nasce
+// (discreta). Fica dentro da área segura, sem cobrir os controles.
+function drawPulseArrow() {
+  if (!VIEW || VIEW.pulseAngle == null) return;
+  if (VIEW.phase !== "prep" && VIEW.phase !== "combat") return;
+  const warning = VIEW.pulseWarnT > 0;
+  if (!warning && !(VIEW.pulseLeft > 0)) return;
+  const dx = Math.cos(VIEW.pulseAngle), dy = Math.sin(VIEW.pulseAngle);
+  let sx = dx - dy, sy = (dx + dy) / 2; // mundo -> tela isométrica
+  const len = Math.hypot(sx, sy) || 1;
+  sx /= len; sy /= len;
+  const margin = 56;
+  const cx = cv.width / 2, cy = cv.height / 2;
+  const t = Math.min(
+    Math.abs(sx) > 0.01 ? (cx - margin) / Math.abs(sx) : Infinity,
+    Math.abs(sy) > 0.01 ? (cy - margin) / Math.abs(sy) : Infinity);
+  const x = cx + sx * t, y = cy + sy * t;
+  const pulse = warning ? 0.75 + 0.25 * Math.sin(performance.now() / 160) : 0.45;
+  const size = warning ? 22 : 16;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.atan2(sy, sx));
+  ctx.globalAlpha = pulse;
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.7, -size * 0.62);
+  ctx.lineTo(-size * 0.25, 0);
+  ctx.lineTo(-size * 0.7, size * 0.62);
+  ctx.closePath();
+  ctx.fillStyle = "#ffcc00";
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  ctx.stroke();
+  ctx.restore();
+}
+
 // ===================== HUD E TERMINAL =====================
 let hudT = 0;
 
@@ -2927,7 +3315,9 @@ function updateHUD(dt) {
 
   const phaseText = {
     prep: `próxima em ${Math.ceil(view.timer)}s`,
-    combat: `inimigos: ${view.left}`,
+    combat: view.pulseWarnT > 0
+      ? `pulso ${(view.pulseIndex || 0) + 1}/${view.pulseCount || 1} em ${Math.ceil(view.pulseWarnT)}s`
+      : `inimigos: ${view.left}`,
     vote: `votação ${Math.ceil(view.timer)}s`
   }[view.phase];
   $("h-wave").textContent = `Onda ${view.wave} • ${phaseText}`;
@@ -2958,7 +3348,9 @@ function updateHUD(dt) {
       : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
         ` • Nv.${me.level ?? 10} • 🔋 ${me.energy ?? 0}/${me.maxEnergy ?? 150}`
         + (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "") +
-        ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}`;
+        ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}` +
+        (me.guardMax ? ` • ⚔️ Defesa ${me.guard || 0}/${me.guardMax}`
+          + (me.guardPct != null ? ` (${me.guardPct}%${me.guardArcDeg ? `/${me.guardArcDeg}°` : ""}${me.guardReflectPct ? ` ↩️${me.guardReflectPct}%` : ""})` : "") : "");
 
     const travelState = view.travel?.state;
     if (travelState === "found" || travelState === "anomaly") {
@@ -3022,6 +3414,8 @@ function updateHUD(dt) {
     hud.setEnabled("jump", true);
     hud.setSpecial1Buff?.(me.mechType === "Opressor"
       ? ["heat", "cold", "regen"][me.buffSel || 0] : null);
+    hud.setSkillIcons?.(me.mechType,
+      me.mechType === "Opressor" ? ["heat", "cold", "regen"][me.buffSel || 0] : null);
     [1, 2, 3].forEach(n => {
       const cost = me.skillCosts?.[n - 1] ?? [10, 25, 50][n - 1];
       hud.setEnabled("special" + n,
@@ -3311,6 +3705,7 @@ function frame(now) {
       clearEdges();
       if (!(S.paused && !S.online) && !G.over) updateWorld(getGameCtx(), dt);
       VIEW = pack(getGameCtx());
+      observeAudioState(VIEW);
       if (S.online && (broadcastT += dt) > 0.05) {
         broadcastT = 0;
         Net.broadcast(VIEW);
@@ -3335,7 +3730,7 @@ function resize() {
   // Só o primeiro resize define o zoom; girar/redimensionar a tela não
   // reseta o zoom manual nem o zoom do piloto.
   if (baseZoom === null) {
-    zoom = Math.max(0.25, Math.min(0.6, Math.min(cv.width, cv.height) / 1500));
+    zoom = 0.65; // câmera mais perto (antes ~0,45); zoom manual ajusta daí
     baseZoom = zoom;
     window.__mbarge_zoom = zoom;
   }
@@ -3346,6 +3741,18 @@ addEventListener("resize", resize);
 (async function boot() {
   resize();
   buildUI();
+  installAudioUnlock();
+  const muteBtn = document.createElement("button");
+  muteBtn.id = "mute-btn";
+  muteBtn.type = "button";
+  muteBtn.title = "Som ligado/desligado";
+  muteBtn.setAttribute("aria-label", "Som ligado/desligado");
+  muteBtn.style.cssText = "position:fixed;top:8px;right:96px;z-index:60;"
+    + "width:40px;height:40px;border-radius:10px;font-size:18px;cursor:pointer;";
+  const paintMute = () => { muteBtn.textContent = isMuted() ? "🔇" : "🔊"; };
+  paintMute();
+  muteBtn.onclick = e => { e.stopPropagation(); toggleMute(); paintMute(); };
+  document.body.appendChild(muteBtn);
   try {
     BASE = await loadBase();
     const metrics = BASE.isoMetrics || {};

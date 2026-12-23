@@ -16,6 +16,8 @@ export function tryUseSkill(ctx, player, n) {
   const cost = skillCost(player, n);
   if ((player.energy ?? 0) < cost) return false;
   player.energy -= cost;
+  player.skillSeq = (player.skillSeq || 0) + 1; // cliente toca o som da skill ao ver mudar
+  player.lastSkill = n;
   if (player.skillRepeat?.last === n) player.skillRepeat.count++;
   else player.skillRepeat = { last: n, count: 1 };
   return true;
@@ -66,6 +68,9 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
 
   const game = {
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
+    // Pulsos da wave: direção/aviso sincronizados no pack pros clientes.
+    pulseAngle: null, lastPulseAngle: null, pulseWarnT: 0, pulseLeft: 0,
+    pulseIndex: 0, pulseCount: 0, pulseSizes: [], pulseBodies: 0, pulseAge: 0,
     loot: { mat: 0, diag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
@@ -116,7 +121,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       special2Cd: 0,
       level, xp: Math.max(0, Number(progression.xp) || 0),
       energy: baseStats.energy || 150, maxEnergy: baseStats.energy || 150,
-      skillRepeat: { last: 0, count: 0 }, prevSkill: {},
+      skillRepeat: { last: 0, count: 0 }, prevSkill: {}, skillSeq: 0, lastSkill: 0,
       pendingDiagrams: [], craftQueue: [],
       tow: [],
       captured: null,
@@ -171,7 +176,7 @@ export function updateWorld(ctx, dt) {
     get corpses() { return G.carcasses; },
     get shots() { return G.shots; },
     get frozen() { return ctx.S.dev.freeze; },
-    damagePlayer: (target, dmg) => hurt(ctx, target, dmg),
+    damagePlayer: (target, dmg, attacker) => hurt(ctx, target, dmg, attacker),
     move: (e, dx, dy) => move(e, dx, dy, e.w, false),
     targetOf: id => G._t.find(t => t.p?.id === id),
     onDeath(e) {
@@ -246,7 +251,7 @@ export function updateWorld(ctx, dt) {
   updateEnemyMechs(ctx, dt);
   updateWaves(ctx, dt);
 
-  G.blocks = G.blocks.filter(block => block.hp > 0 && (block.life -= dt) > 0);
+  G.blocks = G.blocks.filter(block => { block.age = (block.age || 0) + dt; return block.hp > 0 && (block.life -= dt) > 0; });
   G.fx = G.fx.filter(effect => (effect.t -= dt) > 0);
 }
 
@@ -254,12 +259,14 @@ function spawnBloodSplats(ctx, enemy, count) {
   const { G, MAP } = ctx;
   if (!G.splats) G.splats = [];
   const groundZ = MAP.gz ? MAP.gz(enemy.x, enemy.y) : 0;
-  const series = ["b", "c", "d"];
+  // Só séries que existem no repo: b (11 frames) e c (14). A série d
+  // não tem arquivos e caía no fallback de elipse (Ygor 2026-12-22).
+  const series = ["b", "c"];
 
   for (let i = 0; i < count; i++) {
     if (G.splats.length >= 120) G.splats.shift();
     const seriesName = series[Math.floor(Math.random() * series.length)];
-    const maxFrame = seriesName === "b" ? 11 : seriesName === "c" ? 14 : 11;
+    const maxFrame = seriesName === "b" ? 11 : 14;
     const frame = 1 + Math.floor(Math.random() * maxFrame);
     const offsetR = (Math.random() * enemy.w) / 2;
     const offsetA = Math.random() * Math.PI * 2;
@@ -291,6 +298,101 @@ function updateSplats(ctx, dt) {
 
 
 // ============== Jogador ==============
+
+// Barra de defesa do corpo a corpo (Ygor 2026-12-22): capacidade por
+// tamanho da arma; bloqueando, a barra segura guardPct% do dano da arma
+// (50–100%: menor defende menos, maior defende mais, exaltada 100%) e o
+// resto passa pra vida. Arma com guardReflectPct devolve essa % do dano
+// efetivamente defendido pra quem atacou (varia por arma, ~metade).
+// A defesa só vale dentro do ARCO FRONTAL da arma (guardArcDeg: menor
+// arma, menor arco; maior, maior): dano de fora do arco entra cheio,
+// sem consumir barra nem refletir.
+export const GUARD_CAP = { S: 300, M: 600, L: 900, X: 1200 };
+export const GUARD_REGEN_SECONDS = 8; // fora do corpo a corpo, enche em %
+// Arma melee que manda na defesa: a de maior barra (empate: maior %).
+export function guardWeaponFor(ctx, player) {
+  const melee = activeWeapons(player)
+    .map(inst => ctx.Wep.WEAPONS[inst.id])
+    .filter(def => def?.kind === "melee");
+  if (!melee.length) return null;
+  return melee.sort((a, b) =>
+    (GUARD_CAP[b.size] || 0) - (GUARD_CAP[a.size] || 0)
+    || (b.guardPct || 0) - (a.guardPct || 0))[0];
+}
+export function guardCapacityFor(ctx, player) {
+  const def = guardWeaponFor(ctx, player);
+  return def ? (GUARD_CAP[def.size] || GUARD_CAP.S) : 0;
+}
+// Arco frontal efetivo em graus. Ponto de extensão pros cristais
+// (Ygor 2026-12-22): quando entrarem, somam em player.guardArcBonusDeg.
+export function guardArcDegFor(player, def) {
+  const base = def?.guardArcDeg ?? 90;
+  return Math.max(0, Math.min(360, base + (player.guardArcBonusDeg || 0)));
+}
+function resolveAttacker(G, attacker) {
+  if (attacker == null) return null;
+  if (typeof attacker === "object") return attacker;
+  return G.enemies.find(e => e.id === attacker)
+    || (G.enemyMechs || []).find(m => m.id === attacker) || null;
+}
+// Atacante dentro do arco frontal (direção da mira ± metade do arco)?
+function attackerInGuardArc(player, foe) {
+  if (!foe || foe.x == null || foe.y == null) return false;
+  const arcRad = (player.guardArcDeg ?? 90) * Math.PI / 180;
+  if (arcRad >= Math.PI * 2) return true;
+  const toFoe = Math.atan2(foe.y - player.y, foe.x - player.x);
+  const diff = Math.abs(Math.atan2(Math.sin(toFoe - (player.aim || 0)),
+    Math.cos(toFoe - (player.aim || 0))));
+  return diff <= arcRad / 2;
+}
+function syncGuard(ctx, player, dt, inMecha, input) {
+  const def = inMecha ? guardWeaponFor(ctx, player) : null;
+  if (def) {
+    player.guardPct = def.guardPct ?? 50;
+    player.guardReflectPct = def.guardReflectPct || 0;
+    player.guardArcDeg = guardArcDegFor(player, def);
+  }
+  const cap = inMecha ? guardCapacityFor(ctx, player) : (player.guardMax || 0);
+  if (cap && player.guardMax !== cap) {
+    const frac = player.guardMax ? Math.max(0, Math.min(1, (player.guard || 0) / player.guardMax)) : 1;
+    player.guardMax = cap;
+    player.guard = cap * frac;
+  }
+  if (player.guard == null) player.guard = player.guardMax || 0;
+  player.defending = !!(inMecha && input.meleeMode && input.defend && player.guard > 0);
+  if (inMecha && !input.meleeMode && player.guardMax) {
+    player.guard = Math.min(player.guardMax,
+      player.guard + player.guardMax * dt / GUARD_REGEN_SECONDS);
+  }
+}
+function recoverGuard(player, damageDealt) {
+  if (player.guardMax) player.guard = Math.min(player.guardMax,
+    (player.guard || 0) + damageDealt * 0.5);
+}
+
+// Chakrams da Opressor (Ygor 2026-12-22)
+export const CHAKRAM = { max: 3, range: 6, speed: 9, returnSpeed: 11,
+  impact: 90, stuckDps: 45, groundDps: 45, returnDps: 180, radius: 0.9,
+  reloadLock: 0.8, leapRange: 6 };
+function spawnChakram(ctx, player, ang, range = CHAKRAM.range) {
+  const disc = { id: ctx.G.nid++, owner: player.id, x: player.x, y: player.y,
+    ang, state: "out", travelled: 0, range, targetId: null, blockId: null };
+  ctx.G.chakrams.push(disc);
+  return disc;
+}
+function groundChakram(disc) {
+  disc.state = "ground"; disc.targetId = null; disc.blockId = null;
+  disc.x = Math.floor(disc.x) + 0.5; disc.y = Math.floor(disc.y) + 0.5;
+}
+function recallChakrams(ctx, player) {
+  let any = false;
+  for (const disc of ctx.G.chakrams) {
+    if (disc.owner !== player.id || disc.state === "return") continue;
+    disc.state = "return"; disc.targetId = null; disc.blockId = null; any = true;
+  }
+  if (any) player.chakramReloadT = CHAKRAM.reloadLock;
+  return any;
+}
 
 function updatePlayer(ctx, player, dt) {
   const { G, MAP, Wep, MECHS, UPG, blocked, fixPos, move, mechWidth, fx, say } = ctx;
@@ -336,6 +438,9 @@ function updatePlayer(ctx, player, dt) {
   }
 
   const inMecha = player.mode === "mecha";
+  syncGuard(ctx, player, dt, inMecha, input);
+  player.chakramReloadT = Math.max(0, (player.chakramReloadT || 0) - dt);
+  player.dryClickCd = Math.max(0, (player.dryClickCd || 0) - dt);
 
   const mechConfigs = (ctx.MECHS[mechType] || ctx.MECHS.Watcher).configs || [];
   const unlockedIdx = unlockedConfigIndexes(ctx, player);
@@ -377,7 +482,7 @@ function updatePlayer(ctx, player, dt) {
     player.hp = Math.min(player.maxHp, player.hp + heal);
     player.shield = Math.min(player.maxHp * 2,
       (player.shield || 0) + (heal - (player.hp - beforeHp)));
-    for (const disc of G.chakrams) if (disc.owner === player.id) disc.state = "return";
+    recallChakrams(ctx, player);
     ctx.fx(player.x, player.y, "🌀 GIRO MORTAL", "#f0abfc");
   }
   player.special3Cd = Math.max(0, (player.special3Cd || 0) - dt);
@@ -418,22 +523,27 @@ function updatePlayer(ctx, player, dt) {
     }
   }
 
-  if (inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2
-    && input.jump && player.z <= 0 && !(input.mx || input.my)) {
-    const disc = G.chakrams.find(item => item.owner === player.id
-      && item.state === "ground" && item.redirects < 3);
-    if (disc) {
-      const enemy = G.enemies.filter(item => item.hp > 0)
+  // Pulo parado: chakrams agarrados/no chão pulam pra outra coisa próxima.
+  // Pulo se movendo: sem efeito especial (assumido, Ygor não definiu).
+  if (inMecha && mechType === "Opressor" && input.jump && player.z <= 0
+    && !(input.mx || input.my)) {
+    for (const disc of G.chakrams) {
+      if (disc.owner !== player.id || !["stuck", "ground"].includes(disc.state)) continue;
+      const enemy = G.enemies.filter(item => item.hp > 0 && item.id !== disc.targetId
+        && Math.hypot(item.x - disc.x, item.y - disc.y) <= CHAKRAM.leapRange)
         .sort((a, b) => Math.hypot(a.x - disc.x, a.y - disc.y)
           - Math.hypot(b.x - disc.x, b.y - disc.y))[0];
-      if (enemy) {
-        disc.ang = Math.atan2(enemy.y - disc.y, enemy.x - disc.x);
-        disc.state = "seek";
-        disc.travelled = 0;
-        disc.range = Math.hypot(enemy.x - disc.x, enemy.y - disc.y) + 3;
-        disc.redirects++;
-        disc.groundT = 0;
-      }
+      const block = !enemy && (G.blocks || []).filter(item => item.hp > 0
+        && item.id !== disc.blockId
+        && Math.hypot(item.x - disc.x, item.y - disc.y) <= CHAKRAM.leapRange)
+        .sort((a, b) => Math.hypot(a.x - disc.x, a.y - disc.y)
+          - Math.hypot(b.x - disc.x, b.y - disc.y))[0];
+      const goal = enemy || block;
+      if (!goal) continue;
+      disc.state = "leap";
+      disc.leapTargetId = enemy ? enemy.id : null;
+      disc.leapBlockId = block ? block.id : null;
+      disc.targetId = null; disc.blockId = null;
     }
   }
   // Piloto pula (inclusive pra cima da barcaça).
@@ -519,6 +629,7 @@ function updatePlayer(ctx, player, dt) {
     speed *= Math.max(0.35, 1 - turn / Math.PI * 0.65);
   }
 
+  if (player.defending) speed *= 0.55; // defendendo anda, não corre
   const activeConfig = getPlayerConfig(ctx, player);
   if (inMecha && activeConfig.bonus?.spd) speed *= activeConfig.bonus.spd;
   if (inMecha && mechType === "Juggler" && player.weaponConfigIndex === 2
@@ -543,8 +654,11 @@ function updatePlayer(ctx, player, dt) {
     player.onBarge = false; player.vz = 0;
   }
   const auto = nearestEnemy(ctx, activeActor, 10);
+  // Defendendo, a mira NÃO auto-gira pro atacante (senão o arco frontal
+  // não faria sentido): só a mira manual muda a direção da defesa.
   player.aim = input.ax != null && (input.ax || input.ay)
     ? Math.atan2(input.ay, input.ax)
+    : player.defending ? player.aim
     : auto ? Math.atan2(auto.y - activeActor.y, auto.x - activeActor.x) : (activeActor.ang || 0);
 
   if (inMecha && L(ctx, "regen") && player.hp > 0) {
@@ -580,6 +694,7 @@ function updatePlayer(ctx, player, dt) {
             Math.cos(Math.atan2(dy, dx) - player.aim)));
           if (diff > 0.8) continue;
           damageEnemy(ctx, enemy, 35, "#fbbf24", player.id);
+          recoverGuard(player, 35);
           enemy.kx = (enemy.kx || 0) + Math.cos(player.aim) * 4;
           enemy.ky = (enemy.ky || 0) + Math.sin(player.aim) * 4;
         }
@@ -587,12 +702,14 @@ function updatePlayer(ctx, player, dt) {
           "⚔️", "#fbbf24");
       }
     } else if (input.fire && inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2) {
-      const maxDiscs = 3 + (player.chakramBonus || 0);
-      const mine = G.chakrams.filter(disc => disc.owner === player.id).length;
+      const mine = G.chakrams.filter(disc => disc.owner === player.id);
       player.cd -= dt;
-      if (mine < maxDiscs && player.cd <= 0) {
-        G.chakrams.push({ id: G.nid++, owner: player.id, x: player.x, y: player.y,
-          ang: player.aim, state: "out", travelled: 0, range: 5, redirects: 0 });
+      if (mine.length >= CHAKRAM.max) {
+        // Tentou atirar com os 3 fora (novo aperto): recarrega puxando todos.
+        if (!player.prevFire) recallChakrams(ctx, player);
+      } else if (player.cd <= 0 && !(player.chakramReloadT > 0)
+        && !mine.some(disc => disc.state === "return")) {
+        spawnChakram(ctx, player, player.aim);
         player.cd = 0.4;
       }
     } else if (input.fire && equipped.length) {
@@ -694,6 +811,7 @@ function updatePlayer(ctx, player, dt) {
     const barge = nearBarge(ctx, activeActor, 1.2);
     if (barge) barge.hp = Math.min(barge.maxHp, barge.hp + 12 * dt);
   }
+  player.prevFire = !!input.fire;
   for (const key of ctx.EDGES) input[key] = 0;
 }
 
@@ -778,6 +896,38 @@ function orderDrone(ctx, player) {
   say("🛸 Drone posicionado!", "#7dd3fc");
 }
 
+
+// Pontos de saída (muzzle): círculo na altura do peito girando com a mira.
+// 1 arma centro, 2 esquerda/direita, 3 centro+lados, 4 dois pares;
+// Opressor (configs A/B) exceção: 2 de um lado e 1 do outro.
+// Retorna deslocamentos laterais normalizados (-1..1).
+export function muzzleOffsets(count, mechType = null, configIndex = 0) {
+  if (count <= 1) return [0];
+  if (mechType === "Opressor" && count === 3 && configIndex <= 1)
+    return [-1, -0.45, 1];
+  if (count === 2) return [-1, 1];
+  if (count === 3) return [-1, 0, 1];
+  if (count === 4) return [-1, -0.35, 0.35, 1];
+  return Array.from({ length: count }, (_, i) => -1 + 2 * i / (count - 1));
+}
+const MUZZLE_RADIUS = 0.55; // tiles pro lado do centro
+const MUZZLE_FORWARD = 0.45; // tiles à frente (altura do peito, z0 já +0.5)
+const MUZZLE_CONVERGE = 8; // tiros convergem levemente pro ponto de mira
+export function muzzleFor(actor, aimAngle, index, count, mechType = null, configIndex = 0) {
+  const lateral = (muzzleOffsets(count, mechType, configIndex)[index] || 0) * MUZZLE_RADIUS;
+  const fx = Math.cos(aimAngle), fy = Math.sin(aimAngle);
+  const x = actor.x + fx * MUZZLE_FORWARD - fy * lateral;
+  const y = actor.y + fy * MUZZLE_FORWARD + fx * lateral;
+  const tx = actor.x + fx * MUZZLE_CONVERGE, ty = actor.y + fy * MUZZLE_CONVERGE;
+  return { x, y, angle: Math.atan2(ty - y, tx - x), lateral };
+}
+// Ângulo aleatório dentro do cone de precisão da arma (cristal futuro
+// estreita via player.coneBonusPct, ver coneDegFor em weapons.js).
+function coneAngle(Wep, def, baseAngle, bonusPct = 0) {
+  const half = Wep.coneDegFor(def, bonusPct) * Math.PI / 360;
+  return baseAngle + (Math.random() * 2 - 1) * half;
+}
+
 function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   const { G, MAP, Wep, UPG, fx } = ctx;
   const def = Wep.WEAPONS[inst.id];
@@ -785,8 +935,12 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   const bonus = config.bonus || {};
 
   if (def.reloadType === "magazine" && inst.reloading) {
-    fx(player.x, player.y, "TRAVADO", "#ef4444");
-    inst.reloadProgress = 0; inst.reloadTotal = 0;
+    // Recarga NÃO cancela ao tentar atirar: só clique seco (throttle 0,25s),
+    // sincronizado via dryClickSeq pro cliente tocar o som.
+    if (!(player.dryClickCd > 0)) {
+      player.dryClickCd = 0.25;
+      player.dryClickSeq = (player.dryClickSeq || 0) + 1;
+    }
     return false;
   }
 
@@ -826,12 +980,14 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
         Math.cos(Math.atan2(dy, dx) - aimAngle)));
       if (angleDiff > def.arc / 2) continue;
       damageEnemy(ctx, enemy, dmg, "#fbbf24", player.id);
+      recoverGuard(player, dmg);
       enemy.kx = (enemy.kx || 0) + Math.cos(aimAngle) * def.knockback;
       enemy.ky = (enemy.ky || 0) + Math.sin(aimAngle) * def.knockback;
     }
     for (const mech of G.enemyMechs || []) {
       if (Math.hypot(mech.x - player.x, mech.y - player.y) <= def.reach + 0.8) {
         mech.hp -= dmg;
+        recoverGuard(player, dmg);
         if (mech.hp <= 0) killEnemyMech(ctx, mech);
       }
     }
@@ -861,15 +1017,20 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     watcherCrowd: player.mechType === "Watcher" && player.weaponConfigIndex === 1 && nearbyEnemies >= 5
   };
   const z0 = (MAP.gz ? MAP.gz(player.x, player.y) : 0) + (player.z || 0) + 0.5;
-  const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue02.png";
+  const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue12.png";
+  // Ponto de saída desta arma entre as de tiro equipadas na config ativa.
+  const rangedEquipped = activeWeapons(player)
+    .filter(w => Wep.WEAPONS[w.id]?.kind !== "melee");
+  const muzzle = muzzleFor(player, aimAngle,
+    Math.max(0, rangedEquipped.indexOf(inst)), Math.max(1, rangedEquipped.length),
+    player.mechType, player.weaponConfigIndex || 0);
 
   if (def.type === "spread") {
-    const half = (def.count - 1) / 2;
     for (let i = 0; i < def.count; i++) {
-      const offset = half === 0 ? 0 : (i - half) * (def.spreadAngle / half);
-      const angle = aimAngle + offset;
+      // Fragmentos aleatórios dentro do cone (não leque determinístico).
+      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
       G.shots.push({
-        x: player.x, y: player.y, z0,
+        x: muzzle.x, y: muzzle.y, z0,
         vx: Math.cos(angle) * def.spd,
         vy: Math.sin(angle) * def.spd,
         dmg, life: def.range * (bonus.range || 1), f: "p", by: player.id,
@@ -879,18 +1040,20 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     }
   } else if (def.type === "grenade") {
     const aoeBonus = bonus.aoeRadius || 1.0;
+    const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
     G.shots.push({
-      x: player.x, y: player.y, z0,
-      vx: Math.cos(aimAngle) * def.spd,
-      vy: Math.sin(aimAngle) * def.spd,
+      x: muzzle.x, y: muzzle.y, z0,
+      vx: Math.cos(angle) * def.spd,
+      vy: Math.sin(angle) * def.spd,
       dmg, life: def.range * (bonus.range || 1), aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
       sprite: bulletSprite
     });
   } else {
+    const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
     G.shots.push({
-      x: player.x, y: player.y, z0,
-      vx: Math.cos(aimAngle) * def.spd,
-      vy: Math.sin(aimAngle) * def.spd,
+      x: muzzle.x, y: muzzle.y, z0,
+      vx: Math.cos(angle) * def.spd,
+      vy: Math.sin(angle) * def.spd,
       dmg, life: def.range * (bonus.range || 1), pierce: def.pierce || 0, f: "p", by: player.id,
       sprite: bulletSprite
     });
@@ -984,7 +1147,7 @@ function useSpecial1(ctx, player, input) {
       const target = getTargetPoint(player, input);
       const bx = Math.floor(target.x) + 0.5, by = Math.floor(target.y) + 0.5;
       if (MAP.isSolid(bx | 0, by | 0)) return;
-      G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20 });
+      G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20, age: 0 });
       player.specialCd = 5;
       fx(bx, by, "BLOCO", "#a3e635");
       return;
@@ -1108,7 +1271,13 @@ function useSpecial2(ctx, player, input) {
       player.special2Cd = 20;
       for (const buff of player.buffs || []) buff.t *= 2;
       const types = new Set((player.buffs || []).map(buff => buff.type));
-      if (types.size === 3 && player.weaponConfigIndex === 2) player.chakramBonus = 3;
+      if (types.size === 3 && player.weaponConfigIndex === 2) {
+        // Momento especial: lança 3 chakrams ao redor dela de uma vez.
+        G.chakrams = G.chakrams.filter(disc => disc.owner !== player.id);
+        player.chakramReloadT = 0;
+        for (let i = 0; i < CHAKRAM.max; i++)
+          spawnChakram(ctx, player, player.aim + i * Math.PI * 2 / 3, 4);
+      }
       fx(player.x, player.y, "🌀 BUFFS DOBRADOS", "#f0abfc");
       return;
     }
@@ -1455,11 +1624,12 @@ function updateShots(ctx, dt) {
       if (target) {
         if (shot.aoe) {
           for (const t of G._t) {
-            if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r) hurt(ctx, t, shot.dmg);
+            if (Math.hypot(t.x - shot.x, t.y - shot.y) <= shot.aoe + t.r)
+              hurt(ctx, t, shot.dmg, shot.byEnemy ?? shot.byEnemyMech);
           }
           fx(shot.x, shot.y, "BOOM", "#ff8a2a");
         } else {
-          hurt(ctx, target, shot.dmg);
+          hurt(ctx, target, shot.dmg, shot.byEnemy ?? shot.byEnemyMech);
         }
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
         return false;
@@ -1471,8 +1641,9 @@ function updateShots(ctx, dt) {
 
 function splitBomb(ctx, bomb) {
   const { G, fx } = ctx;
-  for (const [dx, dy] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]]) {
-    G.mines.push({ x: bomb.x + dx, y: bomb.y + dy, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
+  for (let i = 0; i < 4; i++) {
+    const ang = Math.random() * Math.PI * 2, dist = 1 + Math.random(); // 1 a 2 blocos
+    G.mines.push({ x: bomb.x + Math.cos(ang) * dist, y: bomb.y + Math.sin(ang) * dist, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
   }
   fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
@@ -1876,8 +2047,8 @@ function checkCropDestroyed(ctx) {
   G.fertile.area = null;
   G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
   G.phase = "combat";
-  G.spawnT = 3;
-  G.toSpawn = Math.round((4 + G.wave * 2) * (0.6 + 0.4 * G.players.length));
+  setupWavePulses(ctx, Math.round((4 + G.wave * 2) * (0.6 + 0.4 * G.players.length)));
+  beginPulse(ctx, 4); // recomeço também avisa a direção antes de nascer
 }
 
 function tierOf(area, furrow) {
@@ -2175,20 +2346,21 @@ function updateEnemyMechs(ctx, dt) {
 
     mech.cd -= dt;
     if (mech.cd <= 0 && dist < 14) {
-      for (const weapon of mech.weapons) {
+      mech.weapons.forEach((weapon, weaponIndex) => {
         const def = Wep.WEAPONS[weapon.id];
         const count = def.count || 1;
+        const muzzle = muzzleFor(mech, mech.aim, weaponIndex,
+          mech.weapons.length, mech.mechType, 0);
         for (let i = 0; i < count; i++) {
-          const spread = count > 1 ? (i / (count - 1) - 0.5) * (def.spreadAngle || 0.3) : 0;
-          const ang = mech.aim + spread;
+          const ang = coneAngle(Wep, def, muzzle.angle);
           G.shots.push({
-            x: mech.x, y: mech.y,
+            x: muzzle.x, y: muzzle.y,
             vx: Math.cos(ang) * def.spd, vy: Math.sin(ang) * def.spd,
-            dmg: def.dmg, life: def.range || 1.2, f: "e",
+            dmg: def.dmg, life: def.range || 1.2, f: "e", byEnemyMech: mech.id,
             aoe: def.aoe || 0, sprite: def.bulletSprite
           });
         }
-      }
+      });
       const slowest = Math.max(...mech.weapons.map(w => Wep.WEAPONS[w.id].fireRate));
       mech.cd = Math.max(0.35, slowest);
     }
@@ -2198,7 +2370,7 @@ function updateEnemyMechs(ctx, dt) {
       for (let i = 0; i < 12; i++) {
         const ang = i / 12 * Math.PI * 2;
         G.shots.push({ x: mech.x, y: mech.y, vx: Math.cos(ang) * 12, vy: Math.sin(ang) * 12,
-          dmg: 25, life: 0.9, f: "e", sprite: "sprites/effects/laserBlue02.png" });
+          dmg: 25, life: 0.9, f: "e", byEnemyMech: mech.id, sprite: "sprites/effects/laserBlue02.png" });
       }
       mech.skillCd = 8;
       ctx.say(`⚡ O mecha inimigo ${mech.mechType} usou a skill 1!`, "#c084fc");
@@ -2245,7 +2417,7 @@ function startTravel(ctx) {
   G.travel.anomalyT = 15;
   G.travel.votes = {};
   G.phase = "travel";
-  G.enemies.length = 0; G.toSpawn = 0;
+  G.enemies.length = 0; G.toSpawn = 0; clearPulse(G);
   for (const player of G.players) {
     const barge = G.barges[player.base] || G.barges[0];
     player.mode = "pilot";
@@ -2282,7 +2454,7 @@ function finishTravel(ctx) {
   const biome = G.travel.biome;
   const seed = Math.random() * 1e9 | 0;
   G.travel = { state: "idle", votes: {} };
-  G.phase = "prep"; G.timer = 6; G.wave = 0;
+  G.phase = "prep"; G.timer = 6; G.wave = 0; clearPulse(G);
   G.enemies.length = 0; G.carcasses = []; G.pickups = [];
   G.fertile = { nextWave: 4, area: null };
   Net.broadcast({ t: "newMap", seed, biome });
@@ -2366,7 +2538,7 @@ function startAnomaly(ctx, type) {
     // Ruínas: corredores e salões com blocos de muro.
     for (let i = 0; i < 28; i++) {
       G.blocks.push({ x: x + (i % 7) * 2 - 6, y: y + Math.floor(i / 7) * 3 - 4,
-        hp: 9999, life: 9999 });
+        hp: 9999, life: 9999, age: 99 });
     }
   }
   if (type === 1) {
@@ -2653,7 +2825,6 @@ function updateOpressor(ctx, dt) {
   const { G, fx } = ctx;
   for (const player of G.players) {
     player.buffs = (player.buffs || []).filter(buff => (buff.t -= dt) > 0);
-    if (new Set(player.buffs.map(buff => buff.type)).size < 3) player.chakramBonus = 0;
     const heat = buffCount(player, "heat");
     const cold = buffCount(player, "cold");
     const regen = buffCount(player, "regen");
@@ -2695,40 +2866,88 @@ function updateOpressor(ctx, dt) {
   for (const pill of G.pills) pill.life -= dt;
   G.pills = G.pills.filter(pill => pill.life > 0);
 
-  // Chakrams
+  // Chakrams: sempre agarrados (mob/objeto/parede) ou no chão, meio do bloco.
   for (const disc of G.chakrams) {
     const owner = G.players.find(player => player.id === disc.owner);
     if (!owner) { disc.dead = true; continue; }
-    if (disc.state === "out" || disc.state === "seek") {
-      disc.x += Math.cos(disc.ang) * 7 * dt;
-      disc.y += Math.sin(disc.ang) * 7 * dt;
-      disc.travelled += 7 * dt;
-      for (const enemy of G.enemies) {
-        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
-          damageEnemy(ctx, enemy, 90 * dt * 4, "#f0abfc", disc.owner);
+    if (disc.state === "out") {
+      let remaining = CHAKRAM.speed * dt;
+      while (remaining > 0 && disc.state === "out") {
+        const step = Math.min(0.2, remaining);
+        remaining -= step;
+        disc.x += Math.cos(disc.ang) * step;
+        disc.y += Math.sin(disc.ang) * step;
+        disc.travelled += step;
+        const enemy = G.enemies.find(item => item.hp > 0
+          && Math.hypot(item.x - disc.x, item.y - disc.y) < CHAKRAM.radius + (item.w || 1) / 4);
+        if (enemy) {
+          damageEnemy(ctx, enemy, CHAKRAM.impact, "#f0abfc", disc.owner);
+          if (enemy.hp > 0) {
+            disc.state = "stuck"; disc.targetId = enemy.id;
+            disc.x = enemy.x; disc.y = enemy.y;
+          } else groundChakram(disc);
+          break;
         }
+        const block = (G.blocks || []).find(item => item.hp > 0
+          && Math.hypot(item.x - disc.x, item.y - disc.y) < 0.7);
+        if (block) { disc.state = "stuck"; disc.blockId = block.id; disc.x = block.x; disc.y = block.y; break; }
+        if (ctx.MAP.isSolid(disc.x | 0, disc.y | 0)) { disc.state = "stuck"; break; } // cravado na parede
+        if (disc.travelled >= disc.range) { groundChakram(disc); break; }
       }
-      const blockedTile = ctx.MAP.isSolid(disc.x | 0, disc.y | 0);
-      if (blockedTile || disc.travelled >= disc.range) disc.state = "ground";
+    } else if (disc.state === "leap") {
+      const goal = disc.leapTargetId != null
+        ? G.enemies.find(item => item.id === disc.leapTargetId && item.hp > 0)
+        : (G.blocks || []).find(item => item.id === disc.leapBlockId && item.hp > 0);
+      if (!goal) { groundChakram(disc); continue; }
+      const dist = Math.hypot(goal.x - disc.x, goal.y - disc.y);
+      const step = CHAKRAM.returnSpeed * dt;
+      if (dist <= Math.max(step, 0.5)) {
+        disc.x = goal.x; disc.y = goal.y;
+        if (disc.leapTargetId != null) {
+          damageEnemy(ctx, goal, CHAKRAM.impact, "#f0abfc", disc.owner);
+          if (goal.hp > 0) { disc.state = "stuck"; disc.targetId = goal.id; }
+          else groundChakram(disc);
+        } else { disc.state = "stuck"; disc.blockId = goal.id; }
+        disc.leapTargetId = null; disc.leapBlockId = null;
+      } else {
+        disc.x += (goal.x - disc.x) / dist * step;
+        disc.y += (goal.y - disc.y) / dist * step;
+      }
+    } else if (disc.state === "stuck") {
+      if (disc.targetId != null) {
+        const enemy = G.enemies.find(item => item.id === disc.targetId);
+        if (!enemy || enemy.hp <= 0) groundChakram(disc);
+        else {
+          disc.x = enemy.x; disc.y = enemy.y;
+          damageEnemy(ctx, enemy, CHAKRAM.stuckDps * dt, "#f0abfc", disc.owner);
+          if (enemy.hp <= 0) groundChakram(disc);
+        }
+      } else if (disc.blockId != null) {
+        const block = (G.blocks || []).find(item => item.id === disc.blockId);
+        if (!block || block.hp <= 0) groundChakram(disc);
+        else { disc.x = block.x; disc.y = block.y; block.hp -= CHAKRAM.stuckDps * dt; }
+      }
+      // cravado em parede: fica parado até pulo parado/recarga
     } else if (disc.state === "ground") {
       for (const enemy of G.enemies) {
-        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
-          damageEnemy(ctx, enemy, 45 * dt, "#f0abfc", disc.owner);
+        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < CHAKRAM.radius) {
+          damageEnemy(ctx, enemy, CHAKRAM.groundDps * dt, "#f0abfc", disc.owner);
         }
       }
-      if (Math.hypot(owner.x - disc.x, owner.y - disc.y) < 1.2) disc.dead = true;
-      disc.groundT = (disc.groundT || 0) + dt;
-      if (disc.groundT > 4) disc.state = "return";
     } else if (disc.state === "return") {
-      const ang = Math.atan2(owner.y - disc.y, owner.x - disc.x);
-      disc.x += Math.cos(ang) * 10 * dt;
-      disc.y += Math.sin(ang) * 10 * dt;
+      // Volta atravessando paredes/obstáculos, dando dano no caminho.
+      const dist = Math.hypot(owner.x - disc.x, owner.y - disc.y);
+      const step = CHAKRAM.returnSpeed * dt;
+      if (dist > 0.01) {
+        disc.x += (owner.x - disc.x) / dist * Math.min(step, dist);
+        disc.y += (owner.y - disc.y) / dist * Math.min(step, dist);
+      }
       for (const enemy of G.enemies) {
-        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < 0.9) {
-          damageEnemy(ctx, enemy, 90 * dt * 4, "#f0abfc", disc.owner);
+        if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < CHAKRAM.radius) {
+          damageEnemy(ctx, enemy, CHAKRAM.returnDps * dt, "#f0abfc", disc.owner);
         }
       }
-      if (Math.hypot(owner.x - disc.x, owner.y - disc.y) < 1) disc.dead = true;
+      if (dist < 1) disc.dead = true;
     }
   }
   G.chakrams = G.chakrams.filter(disc => !disc.dead);
@@ -2789,6 +3008,7 @@ function updateOpressor(ctx, dt) {
 export function spawnEnemy(ctx, type = null, at = null) {
   const { G, MAP, Fish } = ctx;
   const barge = G.barges[Math.random() * G.barges.length | 0];
+  const before = G.enemies.length;
   Fish.spawnWaveEnemy({
     wave: G.wave,
     at,
@@ -2799,14 +3019,24 @@ export function spawnEnemy(ctx, type = null, at = null) {
     forcedType: type,
     // Ondas: um ângulo/setor por leva, nascendo a 40+ tiles da barcaça.
     // Spawns com posição fixa (cultivo, viagem, anomalia, dev) não usam isto.
-    sectorAngle: at ? null : (G.spawnAngle ?? null),
+    sectorAngle: at ? null : (G.pulseAngle ?? G.spawnAngle ?? null),
     minDistance: at ? 0 : 40
   });
+  // Corpos nascidos pela wave (sem posição fixa) contam pro teto de vivos
+  // e pro limiar de transição do pulso; cultivo/viagem/anomalia não.
+  if (!at) {
+    for (const enemy of G.enemies.slice(before)) {
+      enemy.fromWave = true;
+      enemy.pulseIndex = G.pulseIndex || 0;
+    }
+  }
+  return G.enemies.length - before;
 }
 
-// Ângulo da leva: sorteado entre os setores de onde dá pra nascer a 40+
-// tiles sem sair do mapa (barcaça pode estar perto de um canto).
-function chooseSpawnAngle(ctx) {
+// Ângulo do pulso: sorteado entre os setores de onde dá pra nascer a 40+
+// tiles sem sair do mapa (barcaça pode estar perto de um canto), evitando
+// repetir quase a mesma direção do pulso anterior quando há alternativa.
+function chooseSpawnAngle(ctx, avoidAngle = null) {
   const { G, MAP } = ctx;
   const barge = G.barges[0];
   if (!barge || !MAP) return Math.random() * Math.PI * 2;
@@ -2820,32 +3050,122 @@ function chooseSpawnAngle(ctx) {
   if (!feasible.length) {
     return Math.atan2(MAP.h / 2 - barge.y, MAP.w / 2 - barge.x);
   }
-  return feasible[Math.random() * feasible.length | 0]
+  let pool = feasible;
+  if (avoidAngle != null) {
+    const far = feasible.filter(angle => {
+      const diff = Math.abs(((angle - avoidAngle) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+      return diff > 0.7; // ~40°: direção visivelmente outra
+    });
+    if (far.length) pool = far;
+  }
+  return pool[Math.random() * pool.length | 0]
     + (Math.random() * 2 - 1) * 0.15;
 }
 
+// ===== Pulsos da wave (ritmo aprovado por Ygor em 2026-12-22) =====
+// A wave é dividida em pulsos, um por direção. Antes de cada pulso há um
+// aviso (luz da barcaça + seta na borda) com a direção já sorteada; dentro
+// do pulso os spawns são espaçados e há teto de vivos da wave; o próximo
+// pulso só avisa depois que a maior parte do anterior foi limpa (ou no
+// timeout anti-trava, se algum mob ficar preso longe).
+const PULSE_WARN_T = 5;        // segundos de aviso antes de cada pulso
+const PULSE_TIMEOUT_T = 30;    // força o próximo pulso após esse tempo
+const pulseSizeFor = (wave, players) =>
+  Math.max(4, Math.min(8, 4 + Math.floor((wave - 1) / 4) + (players - 1)));
+const pulseSpawnInterval = wave => Math.max(0.8, 2.0 - wave * 0.06);
+const pulseAliveCap = players => 10 + 4 * Math.max(0, players - 1);
+const compassOf = angle => {
+  const names = ["leste", "sudeste", "sul", "sudoeste", "oeste", "noroeste", "norte", "nordeste"];
+  return names[Math.round(((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI / 4)) % 8];
+};
+
+function clearPulse(G) {
+  G.lastPulseAngle = G.pulseAngle ?? G.lastPulseAngle ?? null;
+  G.pulseAngle = null; G.spawnAngle = null;
+  G.pulseWarnT = 0; G.pulseLeft = 0; G.pulseIndex = 0; G.pulseCount = 0;
+  G.pulseSizes = []; G.pulseBodies = 0; G.pulseAge = 0;
+}
+
+// Divide o total da wave em pulsos de tamanho parecido (sem pulso final
+// de 1 evento: 6 eventos com tamanho-alvo 4 viram 3+3, não 4+2).
+function setupWavePulses(ctx, total) {
+  const { G } = ctx;
+  G.toSpawn = total;
+  const size = pulseSizeFor(Math.max(1, G.wave), G.players.length);
+  G.pulseCount = Math.max(1, Math.ceil(total / size));
+  G.pulseSizes = [];
+  let rest = total;
+  for (let i = 0; i < G.pulseCount; i++) {
+    const take = Math.ceil(rest / (G.pulseCount - i));
+    G.pulseSizes.push(take);
+    rest -= take;
+  }
+  G.pulseIndex = 0;
+}
+
+function beginPulse(ctx, warnT = PULSE_WARN_T, angle = null) {
+  const { G, say } = ctx;
+  G.pulseAngle = angle ?? chooseSpawnAngle(ctx, G.lastPulseAngle);
+  G.spawnAngle = G.pulseAngle;
+  G.pulseLeft = G.pulseSizes[G.pulseIndex] || 0;
+  G.pulseBodies = 0;
+  G.pulseAge = 0;
+  G.pulseWarnT = warnT;
+  G.spawnT = 0.4; // primeiro spawn logo após o aviso acabar
+  say(`⚠️ Pulso ${G.pulseIndex + 1}/${G.pulseCount} vindo do ${compassOf(G.pulseAngle)}!`, "#fbbf24");
+}
+
+const waveAlive = (G, pulseIndex = null) => G.enemies.filter(enemy =>
+  enemy.fromWave && !enemy.capturedBy && enemy.state !== "gone" &&
+  (pulseIndex == null || enemy.pulseIndex === pulseIndex)).length;
+
 function startWave(ctx, number) {
   const { G, say } = ctx;
+  const prepAngle = G.pulseAngle; // direção já avisada durante o prep
   G.wave = number;
-  G.spawnAngle = chooseSpawnAngle(ctx);
   G.phase = "combat";
-  G.spawnT = 1;
-  G.toSpawn = Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length));
+  setupWavePulses(ctx, Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length)));
   say(`⚠️ Onda ${number} iniciada!`, "#fbbf24");
+  beginPulse(ctx, 0, prepAngle); // aviso do 1º pulso foi o próprio prep
   if (number >= G.fertile.nextWave && !G.fertile.area) spawnFertileArea(ctx);
 }
 
 function updateWaves(ctx, dt) {
   const { G, say } = ctx;
   if (G.phase === "prep") {
+    // Aviso do primeiro pulso aproveita o prep: a direção é sorteada (e
+    // sincronizada) quando faltam ~5s, pra luz/seta apontarem antes.
+    if (G.pulseAngle == null && G.timer <= PULSE_WARN_T) {
+      G.pulseAngle = chooseSpawnAngle(ctx, G.lastPulseAngle);
+      G.spawnAngle = G.pulseAngle;
+    }
+    G.pulseWarnT = G.pulseAngle == null ? 0 : Math.max(0, G.timer);
     if ((G.timer -= dt) <= 0) startWave(ctx, G.wave + 1);
   } else if (G.phase === "combat") {
-    if (G.toSpawn > 0 && (G.spawnT -= dt) <= 0) {
-      spawnEnemy(ctx);
-      G.toSpawn--;
-      G.spawnT = Math.max(0.35, 1.25 - G.wave * 0.05);
+    if (G.pulseWarnT > 0) {
+      G.pulseWarnT = Math.max(0, G.pulseWarnT - dt);
+    } else if (G.pulseCount > 0) {
+      G.pulseAge += dt;
+      if (G.pulseLeft > 0 && (G.spawnT -= dt) <= 0 &&
+          waveAlive(G) < pulseAliveCap(G.players.length)) {
+        G.pulseBodies += spawnEnemy(ctx);
+        G.toSpawn--;
+        G.pulseLeft--;
+        G.spawnT = pulseSpawnInterval(G.wave);
+      }
+      // Próximo pulso: spawns deste acabaram E sobrou pouca coisa viva
+      // dele (≤25% dos corpos, mínimo 2) — ou timeout anti-trava.
+      if (G.pulseLeft === 0 && G.toSpawn > 0) {
+        const threshold = Math.max(2, Math.ceil(G.pulseBodies * 0.25));
+        if (waveAlive(G, G.pulseIndex) <= threshold || G.pulseAge >= PULSE_TIMEOUT_T) {
+          G.lastPulseAngle = G.pulseAngle;
+          G.pulseIndex++;
+          beginPulse(ctx);
+        }
+      }
     }
     if (G.toSpawn === 0 && !G.enemies.length) {
+      clearPulse(G);
       if (G.wave % 3 === 0) {
         G.phase = "vote";
         G.timer = 45;
@@ -2939,7 +3259,7 @@ export function gameOver(ctx) {
 
 // ============== Utilidades internas ==============
 
-function hurt(ctx, target, amount) {
+function hurt(ctx, target, amount, attacker = null) {
   const { G, S, fx, say } = ctx;
   if (target.k !== "barge" && S.dev.god) return;
   fx(target.x, target.y, Math.round(amount), "#fca5a5");
@@ -2968,6 +3288,31 @@ function hurt(ctx, target, amount) {
   const player = target.p;
   if (target.k === "mecha") {
     if (player.mode !== "mecha") return;
+    const foe = resolveAttacker(G, attacker);
+    if (player.defending && player.guard > 0 && attackerInGuardArc(player, foe)) {
+      // Barra segura guardPct% do dano (arma manda: 50–100%); o resto
+      // passa pra vida, e se a barra não aguentar, o excedente também.
+      // Fora do arco frontal não entra aqui: dano cheio, barra intacta.
+      const absorbed = Math.min(player.guard,
+        amount * Math.max(0, Math.min(100, player.guardPct ?? 50)) / 100);
+      player.guard -= absorbed;
+      amount -= absorbed;
+      if (player.guard <= 0) { player.guard = 0; player.defending = false; }
+      // Reflexão: guardReflectPct% do que a barra efetivamente defendeu
+      // volta pra quem atacou (mob ou mecha inimigo).
+      if (absorbed > 0 && player.guardReflectPct > 0 && foe) {
+        const reflected = absorbed * player.guardReflectPct / 100;
+        if (foe.hp > 0) {
+          if ((G.enemyMechs || []).includes(foe)) {
+            foe.hp -= reflected;
+            fx(foe.x, foe.y, Math.round(reflected), "#f0abfc");
+            if (foe.hp <= 0) killEnemyMech(ctx, foe);
+          } else {
+            damageEnemy(ctx, foe, reflected, "#f0abfc", player.id);
+          }
+        }
+      }
+    }
     if (player.shield > 0) {
       const absorbed = Math.min(player.shield, amount);
       player.shield -= absorbed;
@@ -3028,6 +3373,11 @@ export function pack(ctx) {
     phase: G.phase,
     timer: G.timer,
     left: G.toSpawn + G.enemies.length,
+    pulseAngle: G.pulseAngle == null ? null : r2(G.pulseAngle),
+    pulseWarnT: r2(G.pulseWarnT || 0),
+    pulseLeft: G.pulseLeft || 0,
+    pulseIndex: G.pulseIndex || 0,
+    pulseCount: G.pulseCount || 0,
     loot: G.loot,
     lvl: G.lvl,
     parts: G.parts,
@@ -3054,7 +3404,12 @@ export function pack(ctx) {
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
       chainStacks: player.chainStacks || 0,
-      buffSel: player.buffSel || 0,
+      buffSel: player.buffSel || 0, skillSeq: player.skillSeq || 0, lastSkill: player.lastSkill || 0,
+      dryClickSeq: player.dryClickSeq || 0,
+      guard: Math.round(player.guard || 0), guardMax: player.guardMax || 0,
+      guardPct: player.guardPct ?? null, guardReflectPct: player.guardReflectPct || 0,
+      guardArcDeg: player.guardArcDeg ?? null,
+      defending: !!player.defending,
       level: levelOf(player), xp: Math.round(player.xp || 0),
       xpNext: levelOf(player) >= 10 ? null : xpForNextLevel(levelOf(player)),
       energy: Math.round(player.energy || 0), maxEnergy: player.maxEnergy || 150,
@@ -3097,7 +3452,7 @@ export function pack(ctx) {
     })),
 
     pills: (G.pills || []).map(pill => ({ x: r2(pill.x), y: r2(pill.y), type: pill.type })),
-    chakrams: (G.chakrams || []).map(disc => ({ x: r2(disc.x), y: r2(disc.y), state: disc.state })),
+    chakrams: (G.chakrams || []).map(disc => ({ id: disc.id, owner: disc.owner, x: r2(disc.x), y: r2(disc.y), state: disc.state })),
     slaves: (G.slaves || []).map(slave => ({ x: r2(slave.x), y: r2(slave.y), type: slave.type })),
     alliedMech: G.alliedMech ? { mechType: G.alliedMech.mechType, x: r2(G.alliedMech.x),
       y: r2(G.alliedMech.y), hp: Math.round(G.alliedMech.hp), maxHp: Math.round(G.alliedMech.maxHp) } : null,
@@ -3165,7 +3520,7 @@ export function pack(ctx) {
         tiles: furrow.tiles.map(tile => ({ x: tile.x, y: tile.y, hp: Math.max(0, Math.round(tile.hp)), maxHp: tile.maxHp }))
       }))
     } : null,
-    blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp })),
+    blocks: G.blocks.map(b => ({ x: b.x, y: b.y, hp: b.hp, age: r2(Math.min(2, b.age ?? 99)) })),
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp,
       shield: Math.round(b.shield || 0), maxShield: b.maxShield || 1000,
