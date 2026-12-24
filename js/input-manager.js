@@ -2,9 +2,11 @@ import { pollGamepad } from "./gamepad.js";
 import { mobileHud } from "./mobile-hud.js";
 import { pcHud } from "./pc-hud.js";
 import { EDGES, ISO } from "./config.js";
-import { screenDirToWorld } from "./utils.js";
+import { normalizeCamRot, screenDirToWorld, screenToWorld } from "./camera.js";
 
 const KEY_TO_HUD = {
+  r: "camLeft",
+  t: "camRight",
   f: "toggle",
   q: "pickup",
   e: "drop",
@@ -27,6 +29,12 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     mechPrev: 0, mechConfig: 0, mechNext: 0
   };
 
+  // Câmera giratória LOCAL: R/T e os botões dos HUDs giram o ângulo deste
+  // jogador. O ângulo fica em window.__mbarge_camRot (lido pelo render) e
+  // NÃO entra no objeto de input — o host nunca fica sabendo.
+  const camRot = () => normalizeCamRot(window.__mbarge_camRot || 0);
+  const rotateCam = dir => { window.__mbarge_camRot = normalizeCamRot(camRot() + dir); };
+
   let mobFire = false;
   let mobSpecial1 = false;
   let mobSpecial2 = false;
@@ -43,7 +51,9 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     toggle: "F",
     mechPrev: "Z",
     mechConfig: "X",
-    mechNext: "C"
+    mechNext: "C",
+    camLeft: "R",
+    camRight: "T"
   });
 
   window.addEventListener("keydown", event => {
@@ -51,6 +61,8 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     if (event.target?.tagName === "INPUT" || event.target?.tagName === "SELECT" || event.target?.tagName === "TEXTAREA") return;
     const key = event.key.toLowerCase();
     if (!keys[key]) {
+      if (key === "r") rotateCam(-1);
+      if (key === "t") rotateCam(1);
       if (key === "f") edges.toggle = 1;
       if (key === "q") edges.pickup = 1;
       if (key === "e") edges.drop = 1;
@@ -122,6 +134,11 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     activeHud.setCarrying(me ? (me.tow?.length || 0) : 0);
     const hud = activeHud.read();
 
+    // Botões de girar a câmera (mobile acima do joystick; PC na barra):
+    // consome aqui, local — não vira campo do input enviado ao host.
+    if (hud.camLeft) rotateCam(-1);
+    if (hud.camRight) rotateCam(1);
+
     for (const key of EDGES) if (hud[key]) edges[key] = 1;
     for (const key of ["toggle", "pickup", "drop", "jump", "mechPrev", "mechConfig", "mechNext"]) {
       if (hud[key]) edges[key] = 1;
@@ -154,7 +171,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       + (hud.moveX || 0) + (gamepad?.moveX || 0);
     const sy = (keys.s || keys.arrowdown ? 1 : 0) - (keys.w || keys.arrowup ? 1 : 0)
       + (hud.moveY || 0) + (gamepad?.moveY || 0);
-    const movement = screenDirToWorld(sx, sy, ISO.W, ISO.H);
+    const movement = screenDirToWorld(sx, sy, ISO.W, ISO.H, camRot());
 
     let ax = null, ay = null;
     if (me && state.device === "pc" && performance.now() - mouse.t < 3000) {
@@ -164,7 +181,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       ay = target.y - actor.y;
     }
     if (state.device === "mobile" && hud.fire) {
-      const aim = screenDirToWorld(hud.aimX, hud.aimY, ISO.W, ISO.H);
+      const aim = screenDirToWorld(hud.aimX, hud.aimY, ISO.W, ISO.H, camRot());
       ax = aim.x * 4;
       ay = aim.y * 4;
     }
@@ -219,8 +236,9 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
 function s2w(sx, sy) {
   const cv = document.getElementById("game");
   const cam = window.__mbarge_cam || { x: 30, y: 30 };
-  const zoom = window.__mbarge_zoom || 0.65;
-  const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
-  const b = (sy - cv.height / 2) / (ISO.H / 2 * zoom) + (cam.x + cam.y);
-  return { x: (a + b) / 2, y: (b - a) / 2 };
+  return screenToWorld(sx, sy, {
+    camX: cam.x, camY: cam.y, zoom: window.__mbarge_zoom || 0.65,
+    rot: normalizeCamRot(window.__mbarge_camRot || 0),
+    viewW: cv.width, viewH: cv.height, iso: ISO
+  });
 }

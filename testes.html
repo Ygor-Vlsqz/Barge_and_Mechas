@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mecha Barge — Área de Testes</title>
+<style>
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #060911;
+  color: #e2e8f0;
+  font: 13px system-ui, sans-serif;
+}
+
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  touch-action: none;
+}
+
+button {
+  user-select: none;
+}
+
+.hide {
+  display: none !important;
+}
+
+.ov {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000a;
+  z-index: 10;
+}
+
+.box {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 300px;
+  max-width: 92vw;
+  max-height: 90vh;
+  overflow: auto;
+}
+
+.box.wide {
+  width: 720px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.card {
+  background: #1e293b;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.card.sel {
+  outline: 3px solid #38bdf8;
+  background: #164e63;
+  box-shadow: 0 0 14px #38bdf866;
+}
+
+/* Configs do cofre: uma abaixo da outra; no PC centralizadas */
+#vault-configs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+#vault-configs .card {
+  width: min(560px, 100%);
+  font-size: 15px;
+}
+
+#vault-configs .card.sel b {
+  color: #7dd3fc;
+  font-size: 17px;
+}
+
+@media (max-width: 700px) {
+  #vault-configs {
+    align-items: stretch;
+  }
+  #vault-configs .card {
+    width: 100%;
+  }
+}
+
+.weapon-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.weapon-icon {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.weapon-row .weapon-icon {
+  width: 44px;
+  height: 44px;
+}
+
+.weapon-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+}
+
+button,
+input,
+select {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+}
+
+button:disabled {
+  opacity: 0.4;
+}
+
+#mech-paint {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+}
+
+#mech-paint legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+#mech-paint .paint-region {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#mech-paint .paint-region label {
+  flex: 1 0 100%;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* Quadrado colorido + dropdown na mesma linha; os dois abrem as opções. */
+#mech-paint .paint-region button[data-paint-pick] {
+  flex: 1;
+  min-width: 90px;
+  min-height: 44px;
+}
+#mech-paint .paint-region button[data-paint-buy] {
+  flex: 1 0 100%;
+  min-height: 44px;
+}
+#color-picker { z-index: 40; }
+#color-picker .box { width: min(480px, 94vw); }
+#color-picker h2 { margin: 0; font-size: 17px; }
+#color-picker .cp-pack { margin: 4px 0 0; color: #bae6fd; font-weight: 700; }
+#color-picker .cp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+#color-picker .cp-color {
+  min-height: 52px;
+  border: 2px solid #475569;
+  border-radius: 8px;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 3px #000c, 0 0 6px #0009;
+  cursor: pointer;
+}
+#color-picker .cp-color.sel {
+  border-color: #fff;
+  outline: 3px solid #38bdf8;
+  box-shadow: 0 0 12px #38bdf8aa;
+}
+#color-picker .cp-original {
+  min-height: 48px;
+  background: repeating-linear-gradient(45deg, #334155 0 10px, #1e293b 10px 20px);
+}
+
+.pack-colors {
+  display: block;
+  height: 16px;
+  margin-top: 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+}
+.color-swatch {
+  display: inline-block;
+  width: 64px;
+  height: 44px;
+  flex: 0 0 64px;
+  padding: 0;
+  border: 2px solid #e2e8f0;
+  border-radius: 6px;
+  background: repeating-linear-gradient(45deg, #334155 0 8px, #1e293b 8px 16px);
+}
+button.color-swatch { cursor: pointer; }
+button.color-swatch:disabled { cursor: default; opacity: 0.45; }
+
+/* Recursos: ícone próprio + número grande, no topo e nos painéis. */
+.res-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.res-chip {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  background: #0b1220cc;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 15px;
+  line-height: 1.25;
+}
+.res-chip b { font-size: 18px; font-variant-numeric: tabular-nums; }
+
+/* Ícone da arma em quadrinho com contador disponível/total. */
+.weapon-icon-box {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex: 0 0 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b1220;
+  border: 1px solid #475569;
+  border-radius: 8px;
+}
+.weapon-icon-box .weapon-icon { width: 52px; height: 52px; }
+.weapon-count {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  background: #0369a1;
+  color: #fff;
+  border: 1px solid #7dd3fc;
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+.weapon-stats { display: flex; flex-direction: column; gap: 1px; margin: 4px 0; }
+.arsenal-card { display: flex; flex-direction: column; gap: 6px; }
+.arsenal-card button { min-height: 40px; }
+.crystal-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.crystal-picks select { flex: 1 1 30%; min-height: 40px; min-width: 0; }
+#mech-paint-status {
+  margin: 0;
+  color: #cbd5e1;
+}
+
+#mech-paint-status:empty {
+  display: none;
+}
+
+#hud {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  max-width: calc(100vw - 16px);
+  background: #0008;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+#prompt {
+  position: fixed;
+  bottom: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #000b;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+#log {
+  position: fixed;
+  top: 44px;
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+}
+
+#devp {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #000c;
+  padding: 8px;
+  border-radius: 8px;
+  z-index: 20;
+}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<template id="tpl-mech-paint">
+  <fieldset id="mech-paint">
+    <legend>Pintura do mecha</legend>
+
+    <div class="card paint-region" data-paint-region="panels">
+      <label for="paint-panels">Painéis</label>
+      <button type="button" class="color-swatch" data-paint-swatch="panels" aria-label="Escolher cor dos Painéis" disabled></button>
+      <button type="button" id="paint-panels" data-paint-pick="panels" disabled>Escolher cor ▾</button>
+      <button type="button" data-paint-buy="panels" disabled>
+        Desbloquear — 1.000 Mat
+      </button>
+    </div>
+
+    <div class="card paint-region" data-paint-region="frame">
+      <label for="paint-frame">Estrutura</label>
+      <button type="button" class="color-swatch" data-paint-swatch="frame" aria-label="Escolher cor da Estrutura" disabled></button>
+      <button type="button" id="paint-frame" data-paint-pick="frame" disabled>Escolher cor ▾</button>
+      <button type="button" data-paint-buy="frame" disabled>
+        Desbloquear — 2.500 Mat
+      </button>
+    </div>
+
+    <div class="card paint-region" data-paint-region="details">
+      <label for="paint-details">Detalhes</label>
+      <button type="button" class="color-swatch" data-paint-swatch="details" aria-label="Escolher cor dos Detalhes" disabled></button>
+      <button type="button" id="paint-details" data-paint-pick="details" disabled>Escolher cor ▾</button>
+      <button type="button" data-paint-buy="details" disabled>
+        Desbloquear — 10.000 Mat
+      </button>
+    </div>
+
+    <p id="mech-paint-status" role="status"></p>
+  </fieldset>
+</template>
+
+<!-- Área de testes: mesma base do index.html + flag que só esta página define.
+     Ao mexer no index.html (canvas/template/scripts), espelhe aqui. -->
+<script>window.__TEST_MODE__ = true;</script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module" src="js/game.js"></script>
+</body>
+</html>

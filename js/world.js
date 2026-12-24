@@ -1,5 +1,32 @@
 import { UPG } from "./config.js";
 import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
+import { parryArcDeg, guardAngleDeg } from "./weapons.js";
+
+// ===== Pacote B (regras de movimento e carcaças) =====
+// Valores assumidos, ajustáveis aqui num lugar só (aguardando o Ygor):
+export const WATER_SPEED_FACTOR = 0.7; // água = terreno difícil: -30% (anda a 70%)
+export const CROP_PULL_RADIUS = 5; // blocos; puxada inata do cultivo, sem cristal/ímã
+export const CROP_PULL_SPEED = 3; // blocos/s, mesma velocidade da puxada do ímã
+// Valor da carcaça pra coleta/troca (Ygor 2026-12-24): SÓ o Mat que ela
+// rende — sem bônus de elite nem da parte. (A parte garantida da elite e o
+// multiplicador dela no cultivo continuam existindo; só não entram no valor.)
+export function carcassValue(carcass) {
+  if (!carcass) return 0;
+  return carcass.mat || 10;
+}
+// Pedra menor que o mecha não trava: compara o tamanho da pedra (0,5–4
+// blocos, mapgen) com o footprint do mecha em blocos (size.w: 1, 2 ou 3
+// — Juggler é 2, Teacher é 3;
+// Islander crescido 4). Pedra igual ou maior continua bloqueando, e árvore
+// bloqueia sempre (cobertura/colisão de árvore não mudam).
+export function rockPassableForMech(deco, mechTiles) {
+  return deco?.kind === "rocks" && mechTiles > 0 && (deco.size || 1) < mechTiles;
+}
+// Footprint em blocos do mecha do jogador (pra pedra e distâncias de reboque).
+export function mechTilesOf(ctx, player) {
+  const mech = ctx.MECHS[player.mechType] || ctx.MECHS.Watcher;
+  return player.grown && mech.grown?.size?.w ? mech.grown.size.w : (mech.size?.w || 1);
+}
 
 // ===== Progressão / energia (v0.192) =====
 export const levelOf = player => Math.max(0, Math.min(10, player.level ?? 10));
@@ -75,7 +102,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
-    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [],
+    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [], thrownMelee: [],
     nid: 1, _t: []
   };
 
@@ -156,6 +183,17 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
 export function activeWeapons(player) {
   return player.loadouts?.[player.weaponConfigIndex || 0] || [];
 }
+// "Arma atual" do jogador (caça da aura, Ygor 2026-12-24): modo corpo a
+// corpo em uso = melee; fora dele, ranged se a config ativa tem arma de
+// tiro, senão melee. Piloto idem pelo modo. player.meleeMode é gravado
+// do input em updatePlayer.
+export function currentWeaponKindOf(ctx, player) {
+  if (player.meleeMode) return "melee";
+  const kinds = activeWeapons(player).map(inst => ctx.Wep.WEAPONS[inst.id]?.kind);
+  if (kinds.includes("ranged")) return "ranged";
+  if (kinds.includes("melee")) return "melee";
+  return player.mode === "mecha" ? "ranged" : "melee";
+}
 
 // Altura do convés da barcaça: quem pula e pousa sobre o footprint 6x8
 // fica em cima dela (z = DECK_Z) e pode andar pelo convés e descer.
@@ -178,6 +216,10 @@ export function updateWorld(ctx, dt) {
     get frozen() { return ctx.S.dev.freeze; },
     damagePlayer: (target, dmg, attacker) => hurt(ctx, target, dmg, attacker),
     move: (e, dx, dy) => move(e, dx, dy, e.w, false),
+    // Sondas do steering da IA (enemies.js): obstáculo na altura do mob e
+    // água (terreno difícil) como desvio preferencial.
+    blockedAt: (x, y, w) => ctx.blocked(x, y, w, false, MAP.gz ? MAP.gz(x, y) : 0),
+    difficultAt: (x, y) => !!(MAP.isDifficult && MAP.isDifficult(Math.floor(x), Math.floor(y))),
     targetOf: id => G._t.find(t => t.p?.id === id),
     onDeath(e) {
       if (G.fertile.area?.state === "feeding") G.fertile.area.kills++;
@@ -192,6 +234,19 @@ export function updateWorld(ctx, dt) {
         const size = sizeRoll < 0.45 ? "S" : sizeRoll < 0.8 ? "M" : "L";
         G.pickups.push({ id: G.nid++, x: e.x + 0.4, y: e.y, kind, size });
       }
+      // Elite com aura morre: cai ícone de raio no chão (Ygor
+      // 2026-12-24). Certo com aura ativa = garantido 20/30%; apagada ou
+      // jeito errado = 25% de ícone bronze de 10% na primeira cor
+      // (Fish.auraDropFor). Quem passar por cima pega — matador ou aliado.
+      const drop = Fish.auraDropFor(e);
+      if (drop) {
+        G.pickups.push({ id: G.nid++, x: e.x, y: e.y, kind: "aura",
+          aura: drop.aura, pct: drop.pct, tier: drop.tier,
+          changing: drop.changing, life: Fish.AURA_PICKUP_T });
+        const def = Fish.auraById(drop.aura);
+        fx(e.x, e.y, `⚡ AURA ${def?.name?.toUpperCase() || ""} +${Math.round(drop.pct * 100)}%`,
+          Fish.AURA_TIERS[drop.tier]?.hex || def?.hex || "#facc15", { important: true });
+      }
       for (const p of G.players) if (p.captured === e.id) p.captured = null;
     }
   };
@@ -202,8 +257,9 @@ export function updateWorld(ctx, dt) {
     const radius = player.mode === "mecha"
       ? (player.grown ? 1.8 : mechWidth(player.mechType) / 2)
       : ctx.PW / 2;
-    if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: radius, k: "mecha", p: player });
-    else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player });
+    const weaponKind = currentWeaponKindOf(ctx, player);
+    if (player.mode === "mecha") G._t.push({ x: player.x, y: player.y, r: radius, k: "mecha", p: player, weaponKind });
+    else G._t.push({ x: player.pilot.x, y: player.pilot.y, r: 0.3, k: "pilot", p: player, weaponKind });
   }
   const cropActive = G.fertile.area && ["feeding", "grace", "organize", "maturing"].includes(G.fertile.area.state);
   if (cropActive) {
@@ -240,6 +296,7 @@ export function updateWorld(ctx, dt) {
   updateClones(ctx, dt);
   Fish.update(dt, FishWorld);
   updateShots(ctx, dt);
+  updateThrownMelee(ctx, dt);
   updateImpacts(ctx, dt);
   updateMines(ctx, dt);
   updateSplats(ctx, dt);
@@ -304,10 +361,10 @@ function updateSplats(ctx, dt) {
 // (50–100%: menor defende menos, maior defende mais, exaltada 100%) e o
 // resto passa pra vida. Arma com guardReflectPct devolve essa % do dano
 // efetivamente defendido pra quem atacou (varia por arma, ~metade).
-// A defesa só vale dentro do ARCO FRONTAL da arma (guardArcDeg: menor
-// arma, menor arco; maior, maior): dano de fora do arco entra cheio,
+// A defesa só vale dentro do ÂNGULO DE APARO da arma ((180-ataque)/2,
+// Ygor 2026-12-24): dano de fora do arco entra cheio,
 // sem consumir barra nem refletir.
-export const GUARD_CAP = { S: 300, M: 600, L: 900, X: 1200 };
+export const GUARD_CAP = { P: 150, S: 300, M: 600, L: 900, X: 1200 }; // P assumido
 export const GUARD_REGEN_SECONDS = 8; // fora do corpo a corpo, enche em %
 // Arma melee que manda na defesa: a de maior barra (empate: maior %).
 export function guardWeaponFor(ctx, player) {
@@ -323,11 +380,22 @@ export function guardCapacityFor(ctx, player) {
   const def = guardWeaponFor(ctx, player);
   return def ? (GUARD_CAP[def.size] || GUARD_CAP.S) : 0;
 }
-// Arco frontal efetivo em graus. Ponto de extensão pros cristais
-// (Ygor 2026-12-22): quando entrarem, somam em player.guardArcBonusDeg.
-export function guardArcDegFor(player, def) {
-  const base = def?.guardArcDeg ?? 90;
+// Ângulo de aparo efetivo em graus: fórmula do Ygor (2026-12-24)
+// aparo = (180 - arco de ataque) / 2 (weapons.js parryArcDeg).
+// Ponto de extensão pros cristais: somam em player.guardArcBonusDeg.
+export function guardArcDegFor(player, def, state = "still") {
+  const base = def ? guardAngleDeg(def, state) : 90;
   return Math.max(0, Math.min(360, base + (player.guardArcBonusDeg || 0)));
+}
+// Estado da área de guarda (editor, Ygor 2026-12-24): parado
+// (defendendo sem andar), andando (andando sem defender — área
+// exibida, bloqueio só defendendo) e em guarda andando (defendendo
+// e andando). Ângulos vêm de def.guardAngles; sem eles, aparo.
+export function guardStateOf(input, defending) {
+  const moving = Math.hypot(input?.mx || 0, input?.my || 0) > 0.05;
+  if (defending && moving) return "guardWalking";
+  if (moving && !defending) return "walking";
+  return "still";
 }
 function resolveAttacker(G, attacker) {
   if (attacker == null) return null;
@@ -347,10 +415,12 @@ function attackerInGuardArc(player, foe) {
 }
 function syncGuard(ctx, player, dt, inMecha, input) {
   const def = inMecha ? guardWeaponFor(ctx, player) : null;
+  const defendingNow = !!(inMecha && input.meleeMode && input.defend && (player.guard ?? 1) > 0);
+  player.guardState = guardStateOf(input, defendingNow);
   if (def) {
     player.guardPct = def.guardPct ?? 50;
     player.guardReflectPct = def.guardReflectPct || 0;
-    player.guardArcDeg = guardArcDegFor(player, def);
+    player.guardArcDeg = guardArcDegFor(player, def, player.guardState);
   }
   const cap = inMecha ? guardCapacityFor(ctx, player) : (player.guardMax || 0);
   if (cap && player.guardMax !== cap) {
@@ -431,13 +501,16 @@ function updatePlayer(ctx, player, dt) {
       Object.assign(player.pilot, { x: player.x, y: player.y + 1.2,
         z: player.onBarge ? DECK_Z : 0, vz: 0, onBarge: !!player.onBarge });
       fixPos(player.pilot, ctx.PW);
-      dropTow(ctx, player);
+      // Carcaças ficam com o mecha: piloto não leva, mecha não derruba.
+      // O reboque continua ancorado no mecha (ver fim do updatePlayer).
     } else if (player.wreck <= 0 && Math.hypot(player.pilot.x - player.x, player.pilot.y - player.y) < 2.2) {
       player.mode = "mecha";
     }
   }
 
   const inMecha = player.mode === "mecha";
+  player.meleeMode = !!input.meleeMode;
+  player.currentWeaponKind = currentWeaponKindOf(ctx, player);
   syncGuard(ctx, player, dt, inMecha, input);
   player.chakramReloadT = Math.max(0, (player.chakramReloadT || 0) - dt);
   player.dryClickCd = Math.max(0, (player.dryClickCd || 0) - dt);
@@ -497,10 +570,10 @@ function updatePlayer(ctx, player, dt) {
         heatWave ? "#fb923c" : "#67e8f9");
       for (const enemy of G.enemies) {
         if (enemy.hp <= 0 || Math.hypot(enemy.x - player.x, enemy.y - player.y) > 4) continue;
-        if (heatWave) damageEnemy(ctx, enemy, 60, "#fb923c", player.id);
+        if (heatWave) damageEnemy(ctx, enemy, 60, "#fb923c", player.id, 0, "other");
         else {
           enemy.slowTimer = Math.max(enemy.slowTimer || 0, 2.5);
-          damageEnemy(ctx, enemy, 30, "#67e8f9", player.id);
+          damageEnemy(ctx, enemy, 30, "#67e8f9", player.id, 0, "other");
         }
       }
     }
@@ -592,7 +665,8 @@ function updatePlayer(ctx, player, dt) {
       player.z = DECK_Z; player.vz = 0; player.onBarge = true;
     } else if (player.z <= 0) {
       player.onBarge = false;
-      if (blocked(player.x, player.y, ctx.MW, false, null)) {
+      if (blocked(player.x, player.y, ctx.MW, false, null, false,
+        { mechTiles: mechTilesOf(ctx, player) })) {
         player.z = 0.05;
         player.vz = 3;
       } else {
@@ -603,7 +677,7 @@ function updatePlayer(ctx, player, dt) {
           if (player.weaponConfigIndex === 1) player.skipperBuffShots = 10;
         }
         if (player.skipperLanding) {
-          damageEnemiesInRadius(ctx, player.x, player.y, 2.8, st.dmg * 2.5, player.id);
+          damageEnemiesInRadius(ctx, player.x, player.y, 2.8, st.dmg * 2.5, player.id, "melee");
           player.skipperLanding = false;
           fx(player.x, player.y, "IMPACTO", "#67e8f9");
         }
@@ -619,7 +693,15 @@ function updatePlayer(ctx, player, dt) {
   const mechBonus = player.upgrades?.mechBonus?.[mechType] || {};
   let speed = (inMecha ? st.spd * (1 + (mechBonus.spd || 0))
     : 3.2 * (player.upgrades?.fruitEffect === "podre" || player.upgrades?.fruitEffect === "raro" ? 1.3 : 1))
-    * (towIds(player).length ? 0.75 : 1);
+    * (inMecha && towIds(player).length ? 0.75 : 1); // reboque é do mecha, não do piloto
+  // Água = terreno difícil (-30%: anda a 70%, Ygor 2026-12-24). Exceções:
+  // quem voa (Roamer/Stinger, ou pulando — isFlying), Juggler
+  // (ignoresDifficultTerrain na definição dele) e quem está no convés.
+  // Piloto a pé segue a mesma regra dos 70%.
+  // isDifficult espera coordenada de tile inteira.
+  if (!isFlying && !(inMecha && baseStats.ignoresDifficultTerrain)
+    && MAP.isDifficult?.(Math.floor(activeActor.x), Math.floor(activeActor.y)))
+    speed *= WATER_SPEED_FACTOR;
   if (!inMecha && player.upgrades?.fruitEffect === "raro") {
     player.pilot.hp = Math.min(player.pilot.maxHp || ctx.PMAX, player.pilot.hp + 2 * dt);
   }
@@ -632,12 +714,14 @@ function updatePlayer(ctx, player, dt) {
   if (player.defending) speed *= 0.55; // defendendo anda, não corre
   const activeConfig = getPlayerConfig(ctx, player);
   if (inMecha && activeConfig.bonus?.spd) speed *= activeConfig.bonus.spd;
+  if (player.aura?.id === "vermelho") speed *= 1 + (player.aura.pct ?? 0.2); // aura vermelha: +20/30% velocidade
   if (inMecha && mechType === "Juggler" && player.weaponConfigIndex === 2
     && activeWeapons(player).some(inst => inst.reloading)) speed *= 0.55;
   const cannotWalk = inMecha && ((mechType === "Skipper" && player.weaponConfigIndex === 2)
     || (mechType === "Islander" && player.weaponConfigIndex === 2 && !player.grown));
   if (moving && player.dash <= 0 && !cannotWalk) {
-    move(activeActor, input.mx * speed * dt, input.my * speed * dt, actorWidth, isFlying, ignoreHeight);
+    move(activeActor, input.mx * speed * dt, input.my * speed * dt, actorWidth, isFlying, ignoreHeight,
+      inMecha ? { mechTiles: mechTilesOf(ctx, player) } : null);
     activeActor.ang = Math.atan2(input.my, input.mx);
     if (inMecha) player.ang = activeActor.ang;
   }
@@ -693,7 +777,7 @@ function updatePlayer(ctx, player, dt) {
           const diff = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - player.aim),
             Math.cos(Math.atan2(dy, dx) - player.aim)));
           if (diff > 0.8) continue;
-          damageEnemy(ctx, enemy, 35, "#fbbf24", player.id);
+          damageEnemy(ctx, enemy, 35, "#fbbf24", player.id, 0, "melee");
           recoverGuard(player, 35);
           enemy.kx = (enemy.kx || 0) + Math.cos(player.aim) * 4;
           enemy.ky = (enemy.ky || 0) + Math.sin(player.aim) * 4;
@@ -775,14 +859,28 @@ function updatePlayer(ctx, player, dt) {
 
   if (input.pickup && inMecha) {
     const limit = mechType === "Juggler" ? 20 : 10;
-    const ids = towIds(player);
-    if (ids.length < limit) {
-      const carcass = G.carcasses.find(item =>
-        !item.by && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5);
-      if (carcass) {
-        carcass.by = player.id;
-        ids.push(carcass.id);
-        player.tow = ids;
+    const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
+    // Coleta prioriza a carcaça de maior valor ao alcance (empate: a mais
+    // perto). Lotado, troca automática: se a nova valer mais que a carregada
+    // de menor valor, a menor sai (fica onde está) e a nova entra.
+    const candidate = G.carcasses
+      .filter(item => !item.by
+        && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5)
+      .sort((a, b) => carcassValue(b) - carcassValue(a)
+        || Math.hypot(a.x - activeActor.x, a.y - activeActor.y)
+          - Math.hypot(b.x - activeActor.x, b.y - activeActor.y))[0];
+    if (candidate && ids.length < limit) {
+      candidate.by = player.id;
+      ids.push(candidate.id);
+      player.tow = ids;
+    } else if (candidate && ids.length >= limit) {
+      const carried = ids.map(id => G.carcasses.find(item => item.id === id));
+      const lowest = carried.reduce((min, item) =>
+        carcassValue(item) < carcassValue(min) ? item : min, carried[0]);
+      if (lowest && carcassValue(candidate) > carcassValue(lowest)) {
+        lowest.by = null;
+        candidate.by = player.id;
+        player.tow = ids.filter(id => id !== lowest.id).concat(candidate.id);
       }
     }
   }
@@ -792,15 +890,26 @@ function updatePlayer(ctx, player, dt) {
     harvestCrop(ctx, player);
     offerFruit(ctx, player);
   }
-  if (input.drop) dropTow(ctx, player, true);
+  if (input.drop && inMecha) {
+    // Solta na direção encarada/mirada: mira manual quando há (mouse no PC,
+    // joystick de tiro no celular); sem mira manual, a direção que o mecha
+    // está encarando (último movimento) — nunca a mira automática no inimigo,
+    // que fazia soltar atrás ao apontar pra barcaça.
+    const angle = input.ax != null && (input.ax || input.ay)
+      ? Math.atan2(input.ay, input.ax)
+      : (player.ang ?? player.aim);
+    dropTow(ctx, player, angle);
+  }
 
+  // Reboque ancorado no MECHA (atrás dele), mesmo com o piloto fora:
+  // as carcaças esperam no mecha, não seguem o piloto.
   const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
   ids.forEach((id, index) => {
     const carcass = G.carcasses.find(item => item.id === id);
-    const angle = activeActor.ang || player.aim;
-    const distance = 1.3 + index * 0.45;
-    const targetX = activeActor.x - Math.cos(angle) * distance;
-    const targetY = activeActor.y - Math.sin(angle) * distance;
+    const angle = player.ang ?? player.aim;
+    const distance = Math.max(1.3, mechTilesOf(ctx, player) / 2 + 0.3) + index * 0.45;
+    const targetX = player.x - Math.cos(angle) * distance;
+    const targetY = player.y - Math.sin(angle) * distance;
     const blend = Math.min(1, 10 * dt);
     carcass.x += (targetX - carcass.x) * blend;
     carcass.y += (targetY - carcass.y) * blend;
@@ -928,6 +1037,197 @@ function coneAngle(Wep, def, baseAngle, bonusPct = 0) {
   return baseAngle + (Math.random() * 2 - 1) * half;
 }
 
+// ===== Tiro múltiplo (multishot) e passiva da Opressor =====
+// Passiva (Ygor 2026-12-24): após um abate, o PRIMEIRO tiro de cada arma
+// de tiro da config atual sai com +300% de tiro múltiplo. Não é duração:
+// cada arma guarda a carga (inst.opressorPassive) até atirar aquela arma;
+// abate novo recarrega as armas da config do momento do abate. Chakram
+// NÃO recebe (é exaltada corpo a corpo, não tiro; config X não tem arma
+// de tiro, então abate nela não carrega nada — leitura sinalizada).
+// Ordem de cálculo (Ygor): bônus de multishot que ela já tem primeiro
+// (upgrade "multi": +100% por nível, +1 projétil), depois o +300% da
+// passiva somado por cima: total% = existente% + passiva%. Projéteis =
+// base × (1 + total%); fração vira chance de +1 projétil (regra do
+// design de multishot fracionado). Ex.: base 1, multi nv.1, passiva:
+// 1 × (1 + 1 + 3) = 5 projéteis. Escopeta base 6 só passiva: 24.
+// Nota: o upgrade "multi" existia mas stats.shots nunca era aplicado no
+// tiro — agora é (correção sinalizada no relatório).
+export const OPRESSOR_PASSIVE_MULTISHOT = 3; // +300%
+export function multishotCount(base, existingPct = 0, passivePct = 0, rng = Math.random) {
+  const exact = base * (1 + existingPct + passivePct);
+  const whole = Math.floor(exact);
+  return whole + (rng() < exact - whole ? 1 : 0);
+}
+export const existingMultishotPct = (ctx, player) => L(ctx, "multi") * 1;
+// Carrega a passiva nas armas de tiro da config atual. Retorna quantas.
+export function grantOpressorPassive(ctx, player) {
+  if (!player || player.mechType !== "Opressor") return 0;
+  let charged = 0;
+  for (const inst of activeWeapons(player)) {
+    if (ctx.Wep.WEAPONS[inst.id]?.kind === "melee") continue;
+    inst.opressorPassive = true;
+    charged++;
+  }
+  return charged;
+}
+export const passiveChargesOf = (ctx, player) =>
+  activeWeapons(player).filter(inst => inst.opressorPassive).length;
+
+
+// ===== Golpe melee: sequência, dano por área, arremesso =====
+// Arma do editor pode ter sequência de golpes: cada ataque usa o
+// próximo golpe da sequência (direção relativa à mira, forma arco ou
+// linha, alcance e multiplicador próprios) e volta pro primeiro.
+// Sem sequência, golpe único no arco da arma. Dano por área
+// (perto/meio/longe) e afinidade continuam valendo por golpe.
+export function meleeStepOf(def, index = 0) {
+  const sequence = Array.isArray(def?.sequence) && def.sequence.length
+    ? def.sequence : null;
+  if (!sequence) return { dirDeg: 0, shape: "arc",
+    arcDeg: def?.arcDeg ?? ((def?.arc || 1.6) * 180 / Math.PI),
+    width: 1, reach: def?.reach || 2.2, dmgMult: 1 };
+  return sequence[((index % sequence.length) + sequence.length) % sequence.length];
+}
+// Alvo dentro da área do golpe? Retorna a distância ou -1.
+// Varredura (sweep cw/ccw): o golpe varre o arco no sentido escolhido
+// a partir da borda inicial. Arco acima de 360° (Ygor): acerta tudo ao
+// redor e o excedente é uma SEGUNDA passada no setor excedente da
+// varredura (leitura documentada) — meleeStepPasses conta as passadas.
+export function meleeStepPasses(step, aimAngle, dx, dy, targetRadius = 0) {
+  const dir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
+  const dist = Math.hypot(dx, dy);
+  if (step.shape === "line") {
+    const along = dx * Math.cos(dir) + dy * Math.sin(dir);
+    const side = Math.abs(-dx * Math.sin(dir) + dy * Math.cos(dir));
+    return along >= -targetRadius && along <= step.reach + targetRadius
+      && side <= (step.width || 1) / 2 + targetRadius ? 1 : 0;
+  }
+  if (dist > step.reach + targetRadius) return 0;
+  const arcDeg = step.arcDeg || 90;
+  const sign = step.sweep === "ccw" ? -1 : 1;
+  // Posição do alvo ao longo da varredura, em graus desde a borda inicial.
+  const start = dir - sign * Math.min(arcDeg, 360) * Math.PI / 360;
+  let rel = (Math.atan2(dy, dx) - start) * sign * 180 / Math.PI;
+  rel = ((rel % 360) + 360) % 360;
+  if (arcDeg <= 360) return rel <= arcDeg ? 1 : 0;
+  return 1 + (rel < arcDeg - 360 ? 1 : 0) + (arcDeg > 720 ? 1 : 0);
+}
+export function meleeStepHit(step, aimAngle, dx, dy, targetRadius = 0) {
+  return meleeStepPasses(step, aimAngle, dx, dy, targetRadius) > 0
+    ? Math.hypot(dx, dy) : -1;
+}
+function swingMelee(ctx, player, inst, def, bonus, aimAngle) {
+  const { G, Wep, fx } = ctx;
+  if (inst.thrown || inst.broken) return false;
+  const step = meleeStepOf(def, inst.seqIndex || 0);
+  inst.seqIndex = (inst.seqIndex || 0) + 1;
+  const baseDmg = def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg"))
+    * Wep.affinityFactor(player.mechType, def) * (step.dmgMult ?? 1);
+  const dmgAt = dist => Math.round(baseDmg * Wep.meleeDistanceFactor(def, dist));
+  let hitAny = false;
+  for (const enemy of G.enemies) {
+    const dx = enemy.x - player.x, dy = enemy.y - player.y;
+    const passes = meleeStepPasses(step, aimAngle, dx, dy, enemy.w / 2);
+    if (!passes) continue;
+    hitAny = true;
+    const dmg = dmgAt(Math.hypot(dx, dy));
+    for (let pass = 0; pass < passes; pass++)
+      damageEnemy(ctx, enemy, dmg, "#fbbf24", player.id, 0, "melee");
+    recoverGuard(player, dmg * passes);
+    const dir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
+    enemy.kx = (enemy.kx || 0) + Math.cos(dir) * (def.knockback || 0);
+    enemy.ky = (enemy.ky || 0) + Math.sin(dir) * (def.knockback || 0);
+  }
+  for (const mech of G.enemyMechs || []) {
+    const passes = meleeStepPasses(step, aimAngle, mech.x - player.x, mech.y - player.y, 0.8);
+    if (!passes) continue;
+    hitAny = true;
+    const dmg = dmgAt(Math.hypot(mech.x - player.x, mech.y - player.y)) * passes;
+    mech.hp -= dmg;
+    recoverGuard(player, dmg);
+    if (mech.hp <= 0) { grantOpressorPassive(ctx, player); killEnemyMech(ctx, mech); }
+  }
+  const fxDir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
+  fx(player.x + Math.cos(fxDir) * step.reach * 0.6,
+    player.y + Math.sin(fxDir) * step.reach * 0.6, "⚔️", "#fbbf24");
+  // Arremesso (editor): golpe que não acerta ninguém arremessa a arma
+  // na direção da mira (gesto assumido — não há botão de arremesso).
+  if (!hitAny && def.throwable?.enabled) throwMelee(ctx, player, inst, def, aimAngle, baseDmg);
+  return true;
+}
+// Arma arremessada: voa, acerta o primeiro inimigo (dano melee) e
+// volta pra mão (returns) ou não volta: "cai" fica no chão pra pegar
+// passando por cima, "quebra" fica inutilizável na expedição,
+// "some" sai da config na expedição. Enquanto fora, não dá pra usar.
+export function throwMelee(ctx, player, inst, def, aimAngle, baseDmg) {
+  const { G } = ctx;
+  inst.thrown = true;
+  const item = { id: G.nid++, owner: player.id, weaponId: def.id, inst,
+    x: player.x, y: player.y, vx: Math.cos(aimAngle) * 14,
+    vy: Math.sin(aimAngle) * 14, state: "out",
+    travelled: 0, range: def.throwable.range || 8,
+    dmg: Math.round((baseDmg ?? def.dmg) * (def.throwable.dmgMult ?? 1)) };
+  (G.thrownMelee ||= []).push(item);
+  return item;
+}
+function settleThrown(ctx, item, owner) {
+  const def = ctx.Wep.WEAPONS[item.weaponId];
+  if (def?.throwable?.returns) { item.state = "return"; return; }
+  const fate = def?.throwable?.onNoReturn || "cai";
+  if (fate === "cai") { item.state = "dropped"; item.vx = item.vy = 0; return; }
+  if (fate === "quebra") { item.inst.broken = true; item.inst.thrown = false; item.dead = true; return; }
+  // "some": sai da config do jogador nesta expedição.
+  if (owner) for (const loadout of owner.loadouts || []) {
+    const at = loadout.indexOf(item.inst);
+    if (at >= 0) loadout.splice(at, 1);
+  }
+  item.dead = true;
+}
+export function updateThrownMelee(ctx, dt) {
+  const { G } = ctx;
+  if (!G.thrownMelee?.length) return;
+  for (const item of G.thrownMelee) {
+    const owner = G.players.find(pl => pl.id === item.owner);
+    if (item.state === "dropped") {
+      if (owner && Math.hypot(owner.x - item.x, owner.y - item.y) < 1.2) {
+        item.inst.thrown = false; item.dead = true;
+        ctx.fx(item.x, item.y, "🗡️", "#fbbf24");
+      }
+      continue;
+    }
+    if (item.state === "return") {
+      if (!owner) { item.dead = true; continue; }
+      const dx = owner.x - item.x, dy = owner.y - item.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1) { item.inst.thrown = false; item.dead = true; continue; }
+      item.x += dx / dist * 16 * dt;
+      item.y += dy / dist * 16 * dt;
+      continue;
+    }
+    // "out": voando pra longe.
+    item.x += item.vx * dt;
+    item.y += item.vy * dt;
+    item.travelled += Math.hypot(item.vx, item.vy) * dt;
+    const enemy = G.enemies.find(e => e.hp > 0 && !e.capturedBy
+      && Math.hypot(e.x - item.x, e.y - item.y) < e.w / 2 + 0.4);
+    const mech = !enemy && (G.enemyMechs || []).find(m => m.hp > 0
+      && Math.hypot(m.x - item.x, m.y - item.y) < 1.1);
+    if (enemy) {
+      damageEnemy(ctx, enemy, item.dmg, "#fbbf24", item.owner, 0, "melee");
+      if (owner) recoverGuard(owner, item.dmg);
+      settleThrown(ctx, item, owner);
+    } else if (mech) {
+      mech.hp -= item.dmg;
+      if (owner) recoverGuard(owner, item.dmg);
+      if (mech.hp <= 0) { grantOpressorPassive(ctx, owner); killEnemyMech(ctx, mech); }
+      settleThrown(ctx, item, owner);
+    } else if (item.travelled >= item.range) {
+      settleThrown(ctx, item, owner);
+    }
+  }
+  G.thrownMelee = G.thrownMelee.filter(item => !item.dead);
+}
+
 function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   const { G, MAP, Wep, UPG, fx } = ctx;
   const def = Wep.WEAPONS[inst.id];
@@ -969,32 +1269,14 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   if (player.mechType === "Watcher" && player.weaponConfigIndex === 1 && nearbyEnemies >= 5) {
     fireRateMult *= 1.5;
   }
-  inst.cooldown = def.fireRate / fireRateMult;
   if (def.kind === "melee") {
-    const dmg = Math.round(def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg")));
-    for (const enemy of G.enemies) {
-      const dx = enemy.x - player.x, dy = enemy.y - player.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > def.reach + enemy.w / 2) continue;
-      const angleDiff = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - aimAngle),
-        Math.cos(Math.atan2(dy, dx) - aimAngle)));
-      if (angleDiff > def.arc / 2) continue;
-      damageEnemy(ctx, enemy, dmg, "#fbbf24", player.id);
-      recoverGuard(player, dmg);
-      enemy.kx = (enemy.kx || 0) + Math.cos(aimAngle) * def.knockback;
-      enemy.ky = (enemy.ky || 0) + Math.sin(aimAngle) * def.knockback;
-    }
-    for (const mech of G.enemyMechs || []) {
-      if (Math.hypot(mech.x - player.x, mech.y - player.y) <= def.reach + 0.8) {
-        mech.hp -= dmg;
-        recoverGuard(player, dmg);
-        if (mech.hp <= 0) killEnemyMech(ctx, mech);
-      }
-    }
-    fx(player.x + Math.cos(aimAngle) * def.reach * 0.6,
-      player.y + Math.sin(aimAngle) * def.reach * 0.6, "⚔️", "#fbbf24");
-    return;
+    // Tempo deste golpe da sequência manda na cadência (base por
+    // tamanho no editor: S 0,5 / M 1 / L 1,5 / X 2s, editável).
+    inst.cooldown = (meleeStepOf(def, inst.seqIndex || 0).time ?? def.fireRate)
+      / fireRateMult;
+    return swingMelee(ctx, player, inst, def, bonus, aimAngle);
   }
+  inst.cooldown = def.fireRate / fireRateMult;
   inst.ammo--;
 
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"))
@@ -1025,8 +1307,15 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     Math.max(0, rangedEquipped.indexOf(inst)), Math.max(1, rangedEquipped.length),
     player.mechType, player.weaponConfigIndex || 0);
 
+  // Tiro múltiplo: bônus existente primeiro, passiva da Opressor depois
+  // (consome a carga desta arma só quando o tiro realmente sai).
+  const passivePct = inst.opressorPassive ? OPRESSOR_PASSIVE_MULTISHOT : 0;
+  if (passivePct) inst.opressorPassive = false;
+  const projectileCount = base => multishotCount(base,
+    existingMultishotPct(ctx, player), passivePct);
+
   if (def.type === "spread") {
-    for (let i = 0; i < def.count; i++) {
+    for (let i = 0; i < projectileCount(def.count); i++) {
       // Fragmentos aleatórios dentro do cone (não leque determinístico).
       const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
       G.shots.push({
@@ -1040,23 +1329,27 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     }
   } else if (def.type === "grenade") {
     const aoeBonus = bonus.aoeRadius || 1.0;
-    const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
-    G.shots.push({
-      x: muzzle.x, y: muzzle.y, z0,
-      vx: Math.cos(angle) * def.spd,
-      vy: Math.sin(angle) * def.spd,
-      dmg, life: def.range * (bonus.range || 1), aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
-      sprite: bulletSprite
-    });
+    for (let i = 0; i < projectileCount(1); i++) {
+      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
+      G.shots.push({
+        x: muzzle.x, y: muzzle.y, z0,
+        vx: Math.cos(angle) * def.spd,
+        vy: Math.sin(angle) * def.spd,
+        dmg, life: def.range * (bonus.range || 1), aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
+        sprite: bulletSprite
+      });
+    }
   } else {
-    const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
-    G.shots.push({
-      x: muzzle.x, y: muzzle.y, z0,
-      vx: Math.cos(angle) * def.spd,
-      vy: Math.sin(angle) * def.spd,
-      dmg, life: def.range * (bonus.range || 1), pierce: def.pierce || 0, f: "p", by: player.id,
-      sprite: bulletSprite
-    });
+    for (let i = 0; i < projectileCount(1); i++) {
+      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
+      G.shots.push({
+        x: muzzle.x, y: muzzle.y, z0,
+        vx: Math.cos(angle) * def.spd,
+        vy: Math.sin(angle) * def.spd,
+        dmg, life: def.range * (bonus.range || 1), pierce: def.pierce || 0, f: "p", by: player.id,
+        sprite: bulletSprite
+      });
+    }
   }
 
   if (inst.ammo <= 0 && def.reloadType === "magazine") {
@@ -1240,7 +1533,7 @@ function useSpecial2(ctx, player, input) {
           enemy.y = player.y + Math.sin(player.aim) * 1.2;
           enemy.kx = Math.cos(player.aim) * 12;
           enemy.ky = Math.sin(player.aim) * 12;
-          damageEnemy(ctx, enemy, st.dmg * 2, "#7dd3fc", player.id);
+          damageEnemy(ctx, enemy, st.dmg * 2, "#7dd3fc", player.id, 0, "other");
         }
         player.captured = null;
         player.special2Cd = 4;
@@ -1282,7 +1575,7 @@ function useSpecial2(ctx, player, input) {
       return;
     }
     case "Watcher": {
-      damageEnemiesInRadius(ctx, player.x, player.y, 3.2, st.dmg * 1.5, player.id);
+      damageEnemiesInRadius(ctx, player.x, player.y, 3.2, st.dmg * 1.5, player.id, "other");
       player.hp = Math.min(player.maxHp, player.hp + player.maxHp * 0.15);
       player.special2Cd = 10;
       fx(player.x, player.y, "CALOR + REPARO", "#fb923c");
@@ -1343,7 +1636,9 @@ function stats(ctx, player) {
   return {
     dmg: mech.damage * pct * (1 + 0.15 * L(ctx, "dmg")),
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
-    hp: Math.round(mech.hp * pct) + 40 * L(ctx, "hull"),
+    // Aura azul (elite): +20/30% HP máximo enquanto dura (bônus de
+    // cristal azul = quantidade; ver setPlayerAura).
+    hp: Math.round(mech.hp * pct * (player.aura?.id === "azul" ? 1 + (player.aura.pct ?? 0.2) : 1)) + 40 * L(ctx, "hull"),
     // Velocidade escala mais suave (50% + 50% do atributo) pra não travar o jogo.
     spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult,
     shots: 1 + L(ctx, "multi")
@@ -1454,7 +1749,7 @@ function updateClones(ctx, dt) {
     clone.life -= dt;
     if (clone.life <= 0 || clone.hp <= 0) {
       if (clone.type === "bait" && clone.hp <= 0) {
-        damageEnemiesInRadius(ctx, clone.x, clone.y, 2.5, 40, clone.owner);
+        damageEnemiesInRadius(ctx, clone.x, clone.y, 2.5, 40, clone.owner, "other");
         fx(clone.x, clone.y, "EXPLOSÃO", "#ef4444");
       }
       G.clones.splice(i, 1);
@@ -1565,9 +1860,12 @@ function updateShots(ctx, dt) {
         && Math.hypot(item.x - shot.x, item.y - shot.y) < 1.1);
       if (enemyMech) {
         enemyMech.hp -= shot.dmg;
-        ctx.fx(enemyMech.x, enemyMech.y, Math.round(shot.dmg), "#fca5a5");
+        ctx.fx(enemyMech.x, enemyMech.y, Math.round(shot.dmg), "#fca5a5", { damage: true, crit: shot.crit || 0 });
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
-        if (enemyMech.hp <= 0) killEnemyMech(ctx, enemyMech);
+        if (enemyMech.hp <= 0) {
+          grantOpressorPassive(ctx, G.players.find(pl => pl.id === shot.by));
+          killEnemyMech(ctx, enemyMech);
+        }
         if (shot.pierce > 0) { shot.pierce--; return true; }
         return false;
       }
@@ -1582,7 +1880,7 @@ function updateShots(ctx, dt) {
         }
         if (shot.tags?.watcherCrowd) hitDmg = Math.round(hitDmg * 1.3);
         const wasAlive = enemy.hp > 0;
-        damageEnemy(ctx, enemy, hitDmg, "#fde047", shot.by);
+        damageEnemy(ctx, enemy, hitDmg, "#fde047", shot.by, shot.crit || 0, "ranged");
         if (shot.tags?.jugglerB) {
           enemy.jugglerHits = (enemy.jugglerHits || 0) + 1;
           if (enemy.jugglerHits >= 2) {
@@ -1604,7 +1902,7 @@ function updateShots(ctx, dt) {
             if (!next) break;
             visited.add(next);
             chainDmg = Math.round(chainDmg * 0.7);
-            damageEnemy(ctx, next, chainDmg, "#67e8f9", shot.by);
+            damageEnemy(ctx, next, chainDmg, "#67e8f9", shot.by, 0, "ranged");
             current = next;
           }
           if (shot.tags.chainY && wasAlive && enemy.hp <= 0) {
@@ -1670,7 +1968,7 @@ function updateMines(ctx, dt) {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius);
       if (enemy) {
-        damageEnemiesInRadius(ctx, mine.x, mine.y, mine.radius, mine.dmg, mine.by);
+        damageEnemiesInRadius(ctx, mine.x, mine.y, mine.radius, mine.dmg, mine.by, "ranged");
         G.mines.splice(index, 1);
       }
     }
@@ -1685,7 +1983,44 @@ function spawnShotImpact(ctx, x, y, z = 0) {
 }
 
 
-function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
+// ===== Aura dos elites e aura no jogador =====
+// Elite com aura: cor fria vulnerável a corpo a corpo, quente a tiro
+// (enemies.js AURA_COLORS). Dano errado entra a 45% (Ygor 2026-12-24:
+// leitura "elite toma 45% do dano"). Nem todo elite tem aura. Aura fixa
+// (não muda de cor) = bônus de 20%; aura que muda de cor = 30% (Ygor).
+// O bônus NÃO transfere ao acertar: elite com aura que morre derruba um
+// ícone de raio no chão (onDeath); quem passar por cima pega — quem
+// matou ou um aliado — por 10s. Aura no jogador = UM bônus de cristal
+// daquela cor a 20/30%, autônomo (cristais ainda não existem no código):
+// azul HP máximo, verde regeneração, roxo crítico, vermelho velocidade,
+// laranja explosão em área, amarelo dano (tudo a 20% ou 30%).
+// kind do dano: "melee" | "ranged" | "other" (skill/área/ambiente: dano
+// cheio). Chakram conta como melee (lâmina de contato — assumido);
+// mina/granada/chain contam como ranged; reflexo de defesa conta como
+// melee; escravo bate melee; resto é "other".
+export function setPlayerAura(ctx, player, auraDef, pct = ctx.Fish.AURA_FIXED_BONUS) {
+  const oldMax = player.maxHp || stats(ctx, player).hp;
+  player.aura = auraDef
+    ? { id: auraDef.id, name: auraDef.name, hex: auraDef.hex, pct,
+        tier: ctx.Fish.auraTierForPct(pct).id,
+        temp: auraDef.temp, bonus: ctx.Fish.auraBonusText(auraDef, pct),
+        t: ctx.Fish.AURA_PLAYER_T }
+    : null;
+  const newMax = stats(ctx, player).hp;
+  player.maxHp = newMax;
+  // HP atual escala junto (azul entra/sai sem curar nem matar).
+  if (oldMax > 0 && newMax !== oldMax)
+    player.hp = Math.max(1, Math.round(player.hp * newMax / oldMax));
+  return player.aura;
+}
+// Rolagem do crítico da aura roxa (exportada pra teste determinístico).
+export function rollAuraCrit(player, rng = Math.random) {
+  return player?.aura?.id === "roxo" && rng() < (player.aura.pct ?? 0.2);
+}
+
+// critLevel 0..3 atravessa até o texto flutuante ("!" por nível, mesma
+// cor — Pacote A). A aura roxa gera critLevel 1 de verdade.
+function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null, critLevel = 0, kind = "other") {
   const { Fish, fx, S, G } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
@@ -1710,6 +2045,18 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
 
   const attacker = G.players.find(player => player.id === by);
   let finalDamage = damage;
+  // Aura do jogador: amarelo +20/30% dano; roxo crítico (tiro/melee).
+  if (attacker?.aura?.id === "amarelo") finalDamage *= 1 + (attacker.aura.pct ?? 0.2);
+  if ((kind === "melee" || kind === "ranged") && rollAuraCrit(attacker)) {
+    finalDamage *= 1 + (attacker.aura.pct ?? 0.2);
+    critLevel = Math.max(critLevel, 1);
+  }
+  // Aura do elite: dano errado entra a 45%; dano certo entra cheio
+  // (bônus só via ícone de raio ao matar — onDeath/updateLoot).
+  const eliteAura = enemy.elite && enemy.aura ? Fish.auraById(enemy.aura) : null;
+  const auraHit = eliteAura && (kind === "melee" || kind === "ranged")
+    ? (kind === eliteAura.vuln ? "right" : "wrong") : null;
+  if (auraHit === "wrong") finalDamage *= Fish.AURA_WRONG_FACTOR;
   if (attacker) {
     finalDamage *= 1 + 0.15 * buffCount(attacker, "heat");
     if (buffCount(attacker, "cold")) enemy.slowTimer = Math.max(enemy.slowTimer || 0, 1.5);
@@ -1737,8 +2084,25 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
     attacker.shield = Math.min(attacker.maxHp * (2 - (attacker.shieldBarsBroken || 0)),
       (attacker.shield || 0) + (heal - (attacker.hp - beforeHp)));
   }
+  // Aura: conta o que cada jogador fez e registra o golpe final
+  // (tipo certo/errado + aura ativa ou apagada) pra queda do ícone.
+  if (enemy.elite && enemy.auraHas) {
+    Fish.recordAuraHit(enemy, by, kind, finalDamage);
+    if (enemy.hp - finalDamage <= 0)
+      enemy.auraDeath = { kind, by, auraId: enemy.aura || null,
+        right: auraHit === "right" };
+  }
   Fish.hurt(enemy, finalDamage, by);
-  fx(enemy.x, enemy.y, Math.round(finalDamage), color);
+  fx(enemy.x, enemy.y, Math.round(finalDamage), color, { damage: true, crit: critLevel });
+  if (attacker?.aura?.id === "laranja" && kind !== "other") {
+    // Laranja (inesperado): acerto explode 20/30% do dano nos vizinhos.
+    for (const other of [...G.enemies]) {
+      if (other !== enemy && other.hp > 0
+        && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= 2.2)
+        damageEnemy(ctx, other, finalDamage * (attacker.aura.pct ?? 0.2), "#fb923c", by, 0, "other");
+    }
+  }
+  if (enemy.hp <= 0 && attacker) grantOpressorPassive(ctx, attacker);
   if (enemy.hp <= 0 && attacker?.mechType === "Opressor") {
     if (buffCount(attacker, "heat") >= 2) {
       for (const other of G.enemies) {
@@ -1759,10 +2123,10 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null) {
 
 
 
-function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null) {
+function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null, kind = "other") {
   for (const enemy of ctx.G.enemies) {
     if (!enemy.capturedBy && Math.hypot(enemy.x - x, enemy.y - y) <= radius) {
-      damageEnemy(ctx, enemy, amount, "#fde047", by);
+      damageEnemy(ctx, enemy, amount, "#fde047", by, 0, kind);
     }
   }
 }
@@ -1773,7 +2137,7 @@ function pushEnemiesFrom(ctx, x, y, radius, force, damage = 0, by = null) {
     const dx = enemy.x - x, dy = enemy.y - y;
     const distance = Math.hypot(dx, dy) || 0.01;
     if (distance > radius) continue;
-    if (damage > 0) damageEnemy(ctx, enemy, damage, "#fde047", by);
+    if (damage > 0) damageEnemy(ctx, enemy, damage, "#fde047", by, 0, "other");
     const amount = force * (1 - distance / radius);
     enemy.x += dx / distance * amount;
     enemy.y += dy / distance * amount;
@@ -1786,21 +2150,36 @@ function updateLoot(ctx, dt) {
   const { G, UPG, fx, say } = ctx;
 
   G.pickups = G.pickups.filter(pickup => {
-    const collected = G.players.some(player => {
+    // Ícone de raio da aura expira no chão (AURA_PICKUP_T, assumido).
+    if (pickup.kind === "aura" && (pickup.life -= dt) <= 0) return false;
+    const collector = G.players.find(player => {
       const actor = player.mode === "mecha" ? player : player.pilot;
       return player.respawn <= 0 && Math.hypot(actor.x - pickup.x, actor.y - pickup.y) < 1.1;
     });
-    if (collected) {
-      onBlueprint(ctx, pickup.kind || "upgrade", pickup.size);
+    if (collector) {
+      if (pickup.kind === "aura") {
+        // Passar por cima pega o buff: quem matou ou um aliado (Ygor).
+        const def = ctx.Fish.auraById(pickup.aura);
+        if (def) {
+          setPlayerAura(ctx, collector, def, pickup.pct);
+          fx(collector.x, collector.y,
+            `⚡ AURA ${def.name.toUpperCase()} +${Math.round(pickup.pct * 100)}%`,
+            def.hex, { important: true });
+        }
+      } else onBlueprint(ctx, pickup.kind || "upgrade", pickup.size);
     }
-    return !collected;
+    return !collector;
   });
 
   const magnetRadius = L(ctx, "magnet") ? 3 + L(ctx, "magnet") * 1.5 : 0;
-  // Com cultivo sendo alimentado, o ímã atrai pro cultivo, não pra barcaça:
-  // alvo é o furrow da vez na ordem de alimentação (um até o bastante,
-  // depois até o dobro). Sem cultivo/alvo, atrai pra barcaça como antes.
-  const cropArea = G.fertile.area?.state === "feeding" ? G.fertile.area : null;
+  // Cultivo puxa carcaças sozinho (inato, sem cristal) num raio de
+  // CROP_PULL_RADIUS blocos do furrow da vez, enquanto está comendo
+  // (feeding + grace). O ímã da barcaça continua puxando de mais longe pro
+  // cultivo, como antes. Alvo é o furrow da vez na ordem de alimentação
+  // (um até o bastante, depois até o dobro); cultivo cheio (dobro em todos)
+  // não puxa mais. Carcaça rebocada não é roubada da mão de ninguém.
+  const cropArea = ["feeding", "grace"].includes(G.fertile.area?.state)
+    ? G.fertile.area : null;
   const cropAlive = cropArea ? cropArea.furrows.filter(f => !f.destroyed) : [];
   const cropTarget = cropAlive.find(f => f.fed < cropArea.required)
     || cropAlive.find(f => f.fed < cropArea.required * 2) || null;
@@ -1808,13 +2187,13 @@ function updateLoot(ctx, dt) {
     ? cropTarget.tiles[Math.floor(cropTarget.tiles.length / 2)] : null;
   G.carcasses = G.carcasses.filter(carcass => {
     if (carcass.food <= 0) return false;
-    if (cropPoint && magnetRadius && !carcass.by) {
+    if (cropPoint && !carcass.by) {
       const dx = cropPoint.x - carcass.x, dy = cropPoint.y - carcass.y;
       const dist = Math.hypot(dx, dy);
       if (dist < 1.3) return !feedCrop(ctx, carcass);
-      if (dist < magnetRadius) {
-        carcass.x += dx / (dist || 0.01) * 3 * dt;
-        carcass.y += dy / (dist || 0.01) * 3 * dt;
+      if (dist <= CROP_PULL_RADIUS || (magnetRadius && dist < magnetRadius)) {
+        carcass.x += dx / (dist || 0.01) * CROP_PULL_SPEED * dt;
+        carcass.y += dy / (dist || 0.01) * CROP_PULL_SPEED * dt;
         return true;
       }
     }
@@ -2007,6 +2386,9 @@ function plowFertile(ctx, player) {
     area.furrows.push({ tiles, fed: 0, matGenerated: 0, partsWould: 0, destroyed: false, tier: null });
     area.timer += area.required * 3;
   }
+  // Furrow novo entra com fome: os avisos de "bastante/dobro" podem voltar.
+  area.enoughAnnounced = false;
+  area.doubleAnnounced = false;
   if (area.state === "dome") {
     area.state = "feeding";
     say("🚜 Cultivo iniciado! Os mobs esqueceram a barcaça...", "#6ee7b7");
@@ -2034,7 +2416,38 @@ function feedCrop(ctx, carcass) {
     area.readyAnnounced = ready;
     say(ready === 1 ? "🌱 Um cultivo pronto!" : ready === 2 ? "🌱 Outro cultivo pronto!" : "🌱 Mais um cultivo pronto!", "#6ee7b7");
   }
+  // Transições do conjunto (só uma vez cada, sem spam): todos comeram o
+  // bastante, depois todos no dobro. Arar furrow novo reseta os avisos.
+  if (alive.length && alive.every(furrow => furrow.fed >= area.required * 2)) {
+    if (!area.doubleAnnounced) {
+      area.doubleAnnounced = true;
+      area.enoughAnnounced = true;
+      say("🌾 Os cultivos atingiram o dobro de alimentação!", "#fbbf24");
+    }
+  } else if (alive.length && alive.every(furrow => furrow.fed >= area.required)
+    && !area.enoughAnnounced) {
+    area.enoughAnnounced = true;
+    say("🌱 Os cultivos não precisam de mais alimentação.", "#6ee7b7");
+  }
   return true;
+}
+
+// Cultivo (furrow) comido totalmente: 5 mobs próximos viram elite
+// (Ygor 2026-12-24). Raio assumido: 10 tiles do centro do furrow;
+// promove os não-elite vivos mais perto (pacificado fica de fora).
+export const CROP_ELITE_RADIUS = 10;
+export function promoteNearCrop(ctx, furrow) {
+  const cx = furrow.tiles.reduce((a, t) => a + t.x, 0) / furrow.tiles.length;
+  const cy = furrow.tiles.reduce((a, t) => a + t.y, 0) / furrow.tiles.length;
+  const near = ctx.G.enemies
+    .filter(e => e.hp > 0 && !e.elite && !e.pacified
+      && Math.hypot(e.x - cx, e.y - cy) <= CROP_ELITE_RADIUS)
+    .sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))
+    .slice(0, 5);
+  let promoted = 0;
+  for (const e of near) if (ctx.Fish.promoteElite(e)) promoted++;
+  if (promoted) ctx.say(`👹 O cultivo devorado enfureceu ${promoted} mob(s): viraram ELITE!`, "#f87171");
+  return promoted;
 }
 
 function checkCropDestroyed(ctx) {
@@ -2043,7 +2456,10 @@ function checkCropDestroyed(ctx) {
   if (!area || !area.furrows.length) return;
   if (!area.furrows.every(furrow => furrow.destroyed)) return;
   say("💀 Todos os cultivos caíram! Os mobs fogem e a onda recomeça.", "#f87171");
-  for (const enemy of G.enemies) { enemy.state = "gone"; enemy.provoked = null; }
+  // Elite não foge (inclui os promovidos pelo cultivo comido): fica.
+  for (const enemy of G.enemies) {
+    if (!enemy.elite) { enemy.state = "gone"; enemy.provoked = null; }
+  }
   G.fertile.area = null;
   G.fertile.nextWave = G.wave + 3 + (1 + (Math.random() * 5 | 0));
   G.phase = "combat";
@@ -2190,15 +2606,16 @@ function updateCrop(ctx, dt) {
   if (!area || !["feeding", "grace", "organize", "maturing"].includes(area.state)) return;
 
   // Carcaças rebocadas até um furrow alimentam em segredo (sem Mat/partes).
+  // Vale a posição da carcaça (que fica no mecha): piloto a pé perto do
+  // furrow, com o mecha e a carga longe, não alimenta à distância.
   for (const player of G.players) {
-    const actor = player.mode === "mecha" ? player : player.pilot;
-    const near = area.furrows.some(furrow => !furrow.destroyed &&
-      furrow.tiles.some(tile => tile.hp > 0 &&
-        Math.hypot(tile.x - actor.x, tile.y - actor.y) < 2.2));
-    if (!near) continue;
     for (const id of [...towIds(player)]) {
       const carcass = G.carcasses.find(item => item.id === id);
-      if (carcass && feedCrop(ctx, carcass)) {
+      if (!carcass) continue;
+      const near = area.furrows.some(furrow => !furrow.destroyed &&
+        furrow.tiles.some(tile => tile.hp > 0 &&
+          Math.hypot(tile.x - carcass.x, tile.y - carcass.y) < 2.2));
+      if (near && feedCrop(ctx, carcass)) {
         G.carcasses = G.carcasses.filter(item => item.id !== id);
         player.tow = towIds(player).filter(item => item !== id);
       }
@@ -2281,8 +2698,11 @@ function offerFruit(ctx, player) {
 const BASIC_WEAPON = { S: "blaster-a", M: "blaster-d", L: "blaster-h", X: "blaster-n" };
 export function enemyMechLoadout(mechType, MECHS) {
   const config = MECHS[mechType].configs[0];
-  const order = ["S", "M", "L", "X"];
-  const best = config.weaponSize.slice().sort((a, b) => order.indexOf(b) - order.indexOf(a))[0];
+  const order = ["P", "S", "M", "L", "X"];
+  // Config com compositions (Skipper A) não tem weaponSize no topo.
+  const sizes = config.weaponSize
+    || (config.compositions || []).flatMap(c => c.weaponSize || []);
+  const best = sizes.slice().sort((a, b) => order.indexOf(b) - order.indexOf(a))[0] || "S";
   const composition = config.compositions
     ? config.compositions.slice().sort((a, b) =>
         order.indexOf(b.weaponSize[0]) - order.indexOf(a.weaponSize[0]))[0]
@@ -2305,7 +2725,7 @@ export function spawnEnemyMech(ctx, { skill1 = false } = {}) {
     hp: stats.hp, maxHp: stats.hp, aim: 0, cd: 1, skillCd: 6,
     weapons: enemyMechLoadout(mechType, MECHS).map(id => Wep.createWeaponInstance(id))
   };
-  ctx.fixPos(mech, 1.2);
+  ctx.fixPos(mech, 1.2, { mechTiles: stats.size?.w || 1 });
   G.enemyMechs.push(mech);
   say(`🤖 Um mecha inimigo ${mechType} foi atraído pelo cultivo!`, "#f87171");
   return mech;
@@ -2342,7 +2762,7 @@ function updateEnemyMechs(ctx, dt) {
     const ideal = 7;
     if (dist > ideal + 1) ctx.move(mech, dx / dist * stats.speed * dt, dy / dist * stats.speed * dt);
     else if (dist < ideal - 2) ctx.move(mech, -dx / dist * stats.speed * 0.7 * dt, -dy / dist * stats.speed * 0.7 * dt);
-    ctx.fixPos(mech, 1.2);
+    ctx.fixPos(mech, 1.2, { mechTiles: stats.size?.w || 1 });
 
     mech.cd -= dt;
     if (mech.cd <= 0 && dist < 14) {
@@ -2824,6 +3244,15 @@ function opressorSkill1(ctx, player, input, dt) {
 function updateOpressor(ctx, dt) {
   const { G, fx } = ctx;
   for (const player of G.players) {
+    // Aura de elite no jogador: 10s; verde regenera 20/30% do HP máx.
+    // no período; ao expirar, azul devolve o HP máximo (escalando).
+    if (player.aura) {
+      if (player.aura.id === "verde" && player.hp > 0)
+        player.hp = Math.min(player.maxHp,
+          player.hp + player.maxHp * (player.aura.pct ?? 0.2) / ctx.Fish.AURA_PLAYER_T * dt);
+      player.aura.t -= dt;
+      if (player.aura.t <= 0) setPlayerAura(ctx, player, null);
+    }
     player.buffs = (player.buffs || []).filter(buff => (buff.t -= dt) > 0);
     const heat = buffCount(player, "heat");
     const cold = buffCount(player, "cold");
@@ -2841,7 +3270,7 @@ function updateOpressor(ctx, dt) {
       if (heat >= 2) {
         for (const enemy of G.enemies) {
           if (enemy.hp > 0 && Math.hypot(enemy.x - player.x, enemy.y - player.y) < 3) {
-            damageEnemy(ctx, enemy, 25 * dt, "#fb923c", player.id);
+            damageEnemy(ctx, enemy, 25 * dt, "#fb923c", player.id, 0, "other");
           }
         }
       }
@@ -2881,7 +3310,7 @@ function updateOpressor(ctx, dt) {
         const enemy = G.enemies.find(item => item.hp > 0
           && Math.hypot(item.x - disc.x, item.y - disc.y) < CHAKRAM.radius + (item.w || 1) / 4);
         if (enemy) {
-          damageEnemy(ctx, enemy, CHAKRAM.impact, "#f0abfc", disc.owner);
+          damageEnemy(ctx, enemy, CHAKRAM.impact, "#f0abfc", disc.owner, 0, "melee");
           if (enemy.hp > 0) {
             disc.state = "stuck"; disc.targetId = enemy.id;
             disc.x = enemy.x; disc.y = enemy.y;
@@ -2904,7 +3333,7 @@ function updateOpressor(ctx, dt) {
       if (dist <= Math.max(step, 0.5)) {
         disc.x = goal.x; disc.y = goal.y;
         if (disc.leapTargetId != null) {
-          damageEnemy(ctx, goal, CHAKRAM.impact, "#f0abfc", disc.owner);
+          damageEnemy(ctx, goal, CHAKRAM.impact, "#f0abfc", disc.owner, 0, "melee");
           if (goal.hp > 0) { disc.state = "stuck"; disc.targetId = goal.id; }
           else groundChakram(disc);
         } else { disc.state = "stuck"; disc.blockId = goal.id; }
@@ -2919,7 +3348,7 @@ function updateOpressor(ctx, dt) {
         if (!enemy || enemy.hp <= 0) groundChakram(disc);
         else {
           disc.x = enemy.x; disc.y = enemy.y;
-          damageEnemy(ctx, enemy, CHAKRAM.stuckDps * dt, "#f0abfc", disc.owner);
+          damageEnemy(ctx, enemy, CHAKRAM.stuckDps * dt, "#f0abfc", disc.owner, 0, "melee");
           if (enemy.hp <= 0) groundChakram(disc);
         }
       } else if (disc.blockId != null) {
@@ -2931,7 +3360,7 @@ function updateOpressor(ctx, dt) {
     } else if (disc.state === "ground") {
       for (const enemy of G.enemies) {
         if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < CHAKRAM.radius) {
-          damageEnemy(ctx, enemy, CHAKRAM.groundDps * dt, "#f0abfc", disc.owner);
+          damageEnemy(ctx, enemy, CHAKRAM.groundDps * dt, "#f0abfc", disc.owner, 0, "melee");
         }
       }
     } else if (disc.state === "return") {
@@ -2944,7 +3373,7 @@ function updateOpressor(ctx, dt) {
       }
       for (const enemy of G.enemies) {
         if (enemy.hp > 0 && Math.hypot(enemy.x - disc.x, enemy.y - disc.y) < CHAKRAM.radius) {
-          damageEnemy(ctx, enemy, CHAKRAM.returnDps * dt, "#f0abfc", disc.owner);
+          damageEnemy(ctx, enemy, CHAKRAM.returnDps * dt, "#f0abfc", disc.owner, 0, "melee");
         }
       }
       if (dist < 1) disc.dead = true;
@@ -2963,7 +3392,7 @@ function updateOpressor(ctx, dt) {
       slave.x += Math.cos(ang) * 1.6 * dt;
       slave.y += Math.sin(ang) * 1.6 * dt;
       if (Math.hypot(target.x - slave.x, target.y - slave.y) < 1) {
-        damageEnemy(ctx, target, 20 * dt, "#9ca3af", slave.owner);
+        damageEnemy(ctx, target, 20 * dt, "#9ca3af", slave.owner, 0, "melee");
       }
     } else {
       if (!slave.carcassId) {
@@ -3005,7 +3434,7 @@ function updateOpressor(ctx, dt) {
 
 // ============== Ondas e votação ==============
 
-export function spawnEnemy(ctx, type = null, at = null) {
+export function spawnEnemy(ctx, type = null, at = null, opts = {}) {
   const { G, MAP, Fish } = ctx;
   const barge = G.barges[Math.random() * G.barges.length | 0];
   const before = G.enemies.length;
@@ -3017,6 +3446,7 @@ export function spawnEnemy(ctx, type = null, at = null) {
     isBlocked: ctx.blocked,
     fixPos: ctx.fixPos,
     forcedType: type,
+    forcedElite: opts.elite ?? null,
     // Ondas: um ângulo/setor por leva, nascendo a 40+ tiles da barcaça.
     // Spawns com posição fixa (cultivo, viagem, anomalia, dev) não usam isto.
     sectorAngle: at ? null : (G.pulseAngle ?? G.spawnAngle ?? null),
@@ -3119,7 +3549,9 @@ const waveAlive = (G, pulseIndex = null) => G.enemies.filter(enemy =>
   enemy.fromWave && !enemy.capturedBy && enemy.state !== "gone" &&
   (pulseIndex == null || enemy.pulseIndex === pulseIndex)).length;
 
-function startWave(ctx, number) {
+// Exportada pra área de testes iniciar uma wave específica pelo mesmo
+// caminho da wave normal (pulsos, aviso, cultivo).
+export function startWave(ctx, number) {
   const { G, say } = ctx;
   const prepAngle = G.pulseAngle; // direção já avisada durante o prep
   G.wave = number;
@@ -3259,10 +3691,10 @@ export function gameOver(ctx) {
 
 // ============== Utilidades internas ==============
 
-function hurt(ctx, target, amount, attacker = null) {
+function hurt(ctx, target, amount, attacker = null, critLevel = 0) {
   const { G, S, fx, say } = ctx;
   if (target.k !== "barge" && S.dev.god) return;
-  fx(target.x, target.y, Math.round(amount), "#fca5a5");
+  fx(target.x, target.y, Math.round(amount), "#fca5a5", { damage: true, crit: critLevel });
   if (target.k === "barge") {
     if (G.travel.state === "traveling") return;
     const barge = target.ref;
@@ -3281,6 +3713,7 @@ function hurt(ctx, target, amount, attacker = null) {
     if (target.furrow.tiles.every(tile => tile.hp <= 0) && !target.furrow.destroyed) {
       target.furrow.destroyed = true;
       say("🥀 Um cultivo foi devorado...", "#f87171");
+      promoteNearCrop(ctx, target.furrow);
       checkCropDestroyed(ctx);
     }
     return;
@@ -3305,10 +3738,10 @@ function hurt(ctx, target, amount, attacker = null) {
         if (foe.hp > 0) {
           if ((G.enemyMechs || []).includes(foe)) {
             foe.hp -= reflected;
-            fx(foe.x, foe.y, Math.round(reflected), "#f0abfc");
+            fx(foe.x, foe.y, Math.round(reflected), "#f0abfc", { damage: true });
             if (foe.hp <= 0) killEnemyMech(ctx, foe);
           } else {
-            damageEnemy(ctx, foe, reflected, "#f0abfc", player.id);
+            damageEnemy(ctx, foe, reflected, "#f0abfc", player.id, 0, "melee");
           }
         }
       }
@@ -3345,17 +3778,18 @@ function towIds(player) {
   return player.tow == null ? [] : [player.tow];
 }
 
-function dropTow(ctx, player, inFront = false) {
+// angle != null: botão de soltar — carcaças na frente do mecha, na direção
+// encarada/mirada (quem chama resolve o ângulo). Sem ângulo (morte, viagem,
+// extração): só desgruda, onde estiverem.
+function dropTow(ctx, player, angle = null) {
   towIds(player).forEach((id, index) => {
     const carcass = ctx.G.carcasses.find(item => item.id === id);
     if (!carcass) return;
     carcass.by = null;
-    if (inFront) {
-      // Botão de soltar: carcaças na frente do mecha, na direção da mira.
-      const actor = player.mode === "mecha" ? player : player.pilot;
-      const distance = 1.8 + index * 0.6;
-      carcass.x = actor.x + Math.cos(player.aim) * distance;
-      carcass.y = actor.y + Math.sin(player.aim) * distance;
+    if (angle != null) {
+      const distance = Math.max(1.8, mechTilesOf(ctx, player) / 2 + 0.8) + index * 0.6;
+      carcass.x = player.x + Math.cos(angle) * distance;
+      carcass.y = player.y + Math.sin(angle) * distance;
     }
   });
   player.tow = [];
@@ -3404,6 +3838,11 @@ export function pack(ctx) {
       grown: !!player.grown,
       weaponConfigIndex: player.weaponConfigIndex || 0,
       chainStacks: player.chainStacks || 0,
+      aura: player.aura ? { id: player.aura.id, name: player.aura.name,
+        hex: player.aura.hex, temp: player.aura.temp, bonus: player.aura.bonus,
+        pct: player.aura.pct ?? null, tier: player.aura.tier || null,
+        t: r2(Math.max(0, player.aura.t)) } : null,
+      passiveCharges: passiveChargesOf(ctx, player),
       buffSel: player.buffSel || 0, skillSeq: player.skillSeq || 0, lastSkill: player.lastSkill || 0,
       dryClickSeq: player.dryClickSeq || 0,
       guard: Math.round(player.guard || 0), guardMax: player.guardMax || 0,
@@ -3441,6 +3880,10 @@ export function pack(ctx) {
       id: enemy.id,
       type: enemy.type,
       elite: enemy.elite,
+      leader: !!enemy.leader,
+      aura: enemy.aura ? (ctx.Fish.auraById(enemy.aura)?.hex || null) : null,
+      auraTemp: enemy.aura ? (ctx.Fish.auraById(enemy.aura)?.temp || null) : null,
+      auraChanging: enemy.aura ? !!enemy.auraChanging : null,
       face: enemy.face,
       x: r2(enemy.x),
       y: r2(enemy.y),
@@ -3453,6 +3896,7 @@ export function pack(ctx) {
 
     pills: (G.pills || []).map(pill => ({ x: r2(pill.x), y: r2(pill.y), type: pill.type })),
     chakrams: (G.chakrams || []).map(disc => ({ id: disc.id, owner: disc.owner, x: r2(disc.x), y: r2(disc.y), state: disc.state })),
+    thrownMelee: (G.thrownMelee || []).map(item => ({ id: item.id, owner: item.owner, weaponId: item.weaponId, x: r2(item.x), y: r2(item.y), state: item.state })),
     slaves: (G.slaves || []).map(slave => ({ x: r2(slave.x), y: r2(slave.y), type: slave.type })),
     alliedMech: G.alliedMech ? { mechType: G.alliedMech.mechType, x: r2(G.alliedMech.x),
       y: r2(G.alliedMech.y), hp: Math.round(G.alliedMech.hp), maxHp: Math.round(G.alliedMech.maxHp) } : null,
@@ -3503,7 +3947,13 @@ export function pack(ctx) {
     pickups: G.pickups.map(p => ({
       x: r2(p.x),
       y: r2(p.y),
-      kind: p.kind || "upgrade"
+      kind: p.kind || "upgrade",
+      aura: p.kind === "aura" ? p.aura : null,
+      auraHex: p.kind === "aura" ? (ctx.Fish.auraById(p.aura)?.hex || "#facc15") : null,
+      pct: p.kind === "aura" ? p.pct : null,
+      tier: p.kind === "aura" ? (p.tier || ctx.Fish.auraTierForPct(p.pct || 0).id) : null,
+      tierHex: p.kind === "aura" ? ctx.Fish.AURA_TIERS[p.tier || ctx.Fish.auraTierForPct(p.pct || 0).id].hex : null,
+      life: p.kind === "aura" ? r2(Math.max(0, p.life || 0)) : null
     })),
 
     travel: { state: G.travel.state, biome: G.travel.biome || null,

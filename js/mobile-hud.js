@@ -57,6 +57,10 @@ const CFG = {
   },
   // Button Bean maior acima dos botões da órbita: ativa o modo corpo a corpo.
   melee: { shape: "button_bean", highlight: "button_bean_highlight", label: "⚔️" },
+  // Câmera giratória: dois botões acima do joystick de movimento (acima do
+  // botão de entrar/sair do mecha, que já mora logo acima do stick).
+  camLeft:  { shape: "button_circle", highlight: "button_circle_highlight", label: "↺" },
+  camRight: { shape: "button_circle", highlight: "button_circle_highlight", label: "↻" },
   toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
   topBar: {
     top: 155,
@@ -244,6 +248,14 @@ function build() {
 
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
+  button("camLeft", CFG.camLeft);
+  button("camRight", CFG.camRight);
+  for (const name of ["camLeft", "camRight"]) {
+    els[name].style.transform =
+      "translate(-50%,-50%) scale(calc(var(--mhud-scale) * 0.8))";
+    els[name].title =
+      name === "camLeft" ? "Girar câmera para a esquerda" : "Girar câmera para a direita";
+  }
   button("melee", CFG.melee, () => {
     state.meleeMode = !state.meleeMode;
     els.melee?.classList.toggle("melee-on", state.meleeMode);
@@ -302,6 +314,12 @@ function layout() {
   const ta = tcfg.ang * Math.PI / 180;
   place(els.toggle, mx + orbitMove * Math.sin(ta), my - orbitMove * Math.cos(ta));
   els.toggle.style.setProperty("--r", `${tcfg.shape.includes("bean") ? tcfg.ang : 0}deg`);
+
+  // Girar câmera: fileira acima do toggle (que fica a 150 do centro do
+  // stick), botões de 128*0.8 — sem cobrir stick nem toggle e sem sair
+  // da tela pela esquerda (centro do stick a 160*scale da borda).
+  if (els.camLeft) place(els.camLeft, mx - 75 * scale, my - 262 * scale);
+  if (els.camRight) place(els.camRight, mx + 75 * scale, my - 262 * scale);
 
   const topY = CFG.topBar.top * scale;
   const topOffset = (128 + 64 + CFG.topBar.gap) * scale;
@@ -479,6 +497,8 @@ export const mobileHud = {
       special2: !!state.held.special2,
       special3: !!state.held.special3,
       toggle: !!state.edges.toggle,
+      camLeft: !!state.edges.camLeft,
+      camRight: !!state.edges.camRight,
       pickup: !!state.edges.pickup,
       drop: !!state.edges.drop,
       jump: !!state.edges.jump,

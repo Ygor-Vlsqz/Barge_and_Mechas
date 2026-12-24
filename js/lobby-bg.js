@@ -163,7 +163,7 @@ export function setupLobbyBackground(lobby) {
     starCanvas.style.height = "calc(100% + 80px)";
     bg.appendChild(starCanvas);
     drawStars(starCanvas);
-    layers.push({ el: starCanvas, depth: 0.12, base: "" });
+    layers.push({ el: starCanvas, depth: 0.07, base: "" });
 
     // Nebulosas suaves atrás dos planetas.
     for (let i = 0; i < 2; i++) {
@@ -176,21 +176,30 @@ export function setupLobbyBackground(lobby) {
       neb.style.top = `${rng() * 70 - 10}%`;
       neb.style.background = `radial-gradient(circle, hsl(${hue} 80% 55% / 0.16), transparent 65%)`;
       bg.appendChild(neb);
-      layers.push({ el: neb, depth: 0.08, base: "" });
+      layers.push({ el: neb, depth: 0.12, base: "" });
     }
 
     const anchors = [...ANCHORS].sort(() => rng() - 0.5);
     const count = 4 + Math.floor(rng() * 3); // 4 a 6 mundos
+    // 3 camadas de parallax bem separadas: longe (pequeno, mexe pouco),
+    // meio e perto (grande, mexe muito). A ordem garante as 3 camadas
+    // mesmo com 4 mundos; estrelas/nebulosas ficam atrás de todas.
+    const bands = [
+      { depth: 0.95, size: 62 }, { depth: 0.2, size: 18 },
+      { depth: 0.52, size: 36 }, { depth: 0.26, size: 22 },
+      { depth: 0.6, size: 42 }, { depth: 1.1, size: 74 },
+    ];
     for (let i = 0; i < count; i++) {
-      const depth = 0.15 + rng() * 0.5;
-      const sizeVmin = 14 + depth * 62; // perto = maior
+      const band = bands[i];
+      const depth = band.depth + (rng() - 0.5) * 0.08;
+      const sizeVmin = band.size * (0.9 + rng() * 0.2); // perto = maior
       const hue = Math.floor(rng() * 360);
       const wrap = document.createElement("div");
       wrap.className = "lb-layer lb-planet";
       wrap.style.width = wrap.style.height = `${sizeVmin}vmin`;
       wrap.style.left = `${anchors[i].x * 100}%`;
       wrap.style.top = `${anchors[i].y * 100}%`;
-      wrap.style.opacity = String(0.75 + depth * 0.4);
+      wrap.style.opacity = String(Math.min(1, 0.62 + depth * 0.38));
       const halo = document.createElement("div");
       halo.className = "lb-halo";
       halo.style.background = `radial-gradient(circle, hsl(${hue} 90% 65% / 0.28), transparent 68%)`;
@@ -215,13 +224,16 @@ export function setupLobbyBackground(lobby) {
 
   function applyParallax() {
     for (const layer of layers) {
-      const dx = current.x * layer.depth * 34;
-      const dy = current.y * layer.depth * 22 - current.scroll * layer.depth * 0.14;
+      // Movimento bem mais forte que o anterior (34/22/0.14): a camada
+      // perto anda ~3x a longe. prefers-reduced-motion continua sem
+      // listener nenhum, então nada se move pra quem pediu menos.
+      const dx = current.x * layer.depth * 84;
+      const dy = current.y * layer.depth * 56 - current.scroll * layer.depth * 0.38;
       layer.el.style.transform = `${layer.base}translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
       if (layer.clouds) {
         // Nuvens deslizam um pouco mais que o planeta: profundidade dentro dele.
         layer.clouds.style.transform =
-          `translate(${(current.x * layer.depth * 10).toFixed(1)}px, ${(current.y * layer.depth * 6).toFixed(1)}px)`;
+          `translate(${(current.x * layer.depth * 22).toFixed(1)}px, ${(current.y * layer.depth * 14).toFixed(1)}px)`;
       }
     }
   }

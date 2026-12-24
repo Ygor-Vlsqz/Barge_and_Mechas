@@ -13,7 +13,7 @@ export const MECHS = {
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
     difficulty: "normal", energy: 180,
-    size: { w: 3, h: 3 },
+    size: { w: 2, h: 2 }, // footprint 2x2 (Ygor 2026-12-24; era 3x3)
 
     tags: ["heavy", "tank", "armor"],
 
@@ -297,6 +297,20 @@ export const MECHS = {
     difficulty: "high", energy: 250,
     size: { w: 1, h: 1 },
     tags: ["tech", "energy", "area", "support"],
+    // Identidade (Ygor 2026-12-24): mecha de energia (tem escudo) da
+    // facção robótica (robôs autômatos/IAs). Registro apenas — sistema
+    // de facções não reestruturado agora.
+    faction: "robotica",
+    energyMech: true,
+    // Passiva (Ygor 2026-12-24): após um abate, o primeiro tiro de cada
+    // arma de tiro da config atual sai com +300% de tiro múltiplo
+    // (carga por arma, consumida ao atirar; chakram não recebe).
+    passive: {
+      id: "multishot_on_kill",
+      name: "Primeiro tiro multiplicado",
+      multishotPct: 300,
+      effect: "Após um abate, o primeiro tiro de cada arma da configuração atual ganha +300% de tiro múltiplo."
+    },
     configs: [
       { letter: "A", name: "Três Braços", slots: 3, weaponSize: ["S"], weaponKind: ["ranged", "melee"], fireMode: "simultaneous", bonus: {} },
       { letter: "B", name: "Opressão", slots: 3, weaponSize: ["S", "M"], weaponKind: ["ranged", "melee"], fireMode: "cycle", bonus: { dmg: 1.2, fireRate: 0.91, pierce: 1, spread: 1.8 } },

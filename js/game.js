@@ -1,5 +1,5 @@
 import { Net } from "./net.js";
-import { loadBase, generateMap } from "./mapgen.js";
+import { loadBase, generateMap, BIOMES } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
 import { MECHS, configUnlockLevel, skillUnlockLevel } from "./mechs.js";
@@ -10,26 +10,41 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 
 import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
+import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
+import { createTestActions, buildTestPanel } from "./test-mode.js";
+import {
+  normalizeCamRot, rotatedDirLetter, worldToScreen, screenToWorld,
+  worldDirToScreen, depthKey, tileDepthKey, facingForAim, pilotFacing, visibleWindow
+} from "./camera.js";
+import {
+  CRYSTAL_BONUS, GLAND_BONUS, RESOURCE_ICONS, weaponFitsConfig, copyCounter,
+  crystalSelectionOk, takeCrystals, critSuffix, dismantleWeaponCopy
+} from "./arsenal.js";
 import {
   installAudioUnlock, isMuted, toggleMute, playSkill, playShot,
   playShieldUp, playShieldDown, playLose, playTwoTone, playDryClick, preloadSounds
 } from "./audio.js";
 import {
-  ISO, DEV_CODE, SAVE_KEY, GAME_VERSION, EDGES, COLORS, PMAX, MW, PW, FISH,
+  ISO, DEV_CODE, SAVE_KEY, TEST_SAVE_KEY, GAME_VERSION, EDGES, COLORS, PMAX, MW, PW, FISH,
   PAINT_REGIONS, PAINT_COLORS, PAINT_KEYS, PAINT_CACHE_MAX, PAINT_PACKS, PILOT_COLOR_PACKS, UPG
 } from "./config.js";
 import {
-  createGameState, updateWorld, pack,
+  createGameState, updateWorld, pack, rockPassableForMech,
   spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, accelerateCraft
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, accelerateCraft, startWave
 } from "./world.js";
 
 
 // Câmera e zoom precisam ser acessíveis ao input manager
 window.__mbarge_cam = { x: 30, y: 30 };
 window.__mbarge_zoom = 0.65;
+// Câmera giratória: ângulo LOCAL deste jogador (0-3, passos de 90°).
+// Nunca vai pro pack de rede nem pro input do host — quem gira é o
+// input-manager (botões/teclas), quem lê é o render e a mira.
+window.__mbarge_camRot = 0;
+const camRot = () => normalizeCamRot(window.__mbarge_camRot || 0);
 const cam = window.__mbarge_cam;
 let zoom = window.__mbarge_zoom;
 // Zoom manual escolhido pelo jogador (vale no mecha). No piloto a câmera
@@ -56,9 +71,18 @@ const S = {
 };
 
 let fps = 60;
+// Área de testes: só liga com a flag explícita que testes.html define
+// antes de carregar este script. No index.html ela nunca existe, então
+// jogador normal não vê painel nem ganha poderes. No modo teste o
+// cofre é um sandbox em chave separada (TEST_SAVE_KEY): a chave real
+// (SAVE_KEY) não é lida nem gravada.
+const TEST_MODE = typeof window !== "undefined" && window.__TEST_MODE__ === true;
+const ACTIVE_SAVE_KEY = TEST_MODE ? TEST_SAVE_KEY : SAVE_KEY;
+const NAME_KEY = TEST_MODE ? "mbarge_name_testes" : "mbarge_name";
+let pendingTestBiome = null; // bioma escolhido no lobby de testes
 let vault;
 try {
-  vault = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"mat":0,"diag":0}');
+  vault = JSON.parse(localStorage.getItem(ACTIVE_SAVE_KEY) || '{"mat":0,"diag":0}');
 } catch {
   vault = { mat: 0, diag: 0 };
 }
@@ -76,6 +100,40 @@ vault.crystals = vault.crystals || {};
 vault.glands = vault.glands || {};
 vault.fruits = vault.fruits || {};
 vault.weaponBonus = vault.weaponBonus || {};
+// Pacote A: registro por cópia de arma (cristais/glândulas/receita paga)
+// pro desmanche devolver o que estava nela. Save antigo não tem: {} e
+// as cópias antigas desmancham pela receita, sem inventar cristal.
+vault.weaponCopies = vault.weaponCopies && typeof vault.weaponCopies === "object"
+  && !Array.isArray(vault.weaponCopies) ? vault.weaponCopies : {};
+for (const [id, copies] of Object.entries(vault.weaponCopies)) {
+  vault.weaponCopies[id] = (Array.isArray(copies) ? copies : [])
+    .filter(copy => copy && typeof copy === "object")
+    .map(copy => ({
+      crystals: Array.isArray(copy.crystals) ? copy.crystals : [],
+      glands: Array.isArray(copy.glands) ? copy.glands : [],
+      paid: copy.paid && typeof copy.paid === "object" ? copy.paid : null
+    }));
+}
+// Migração (Ygor 2026-12-24): as melee antigas foram apagadas e as
+// novas nascem no editor. Referência a arma que não existe mais sai
+// do cofre sem quebrar nada: desbloqueio, arsenal, configs, cópias,
+// bônus e fila de fabricação. Config melee fica sem arma até existirem
+// novas no arquivo js/melee-weapons-data.js.
+{
+  const known = id => !!Wep.WEAPONS[id];
+  vault.unlockedWeapons = vault.unlockedWeapons.filter(known);
+  for (const id of Object.keys(vault.arsenal)) if (!known(id)) delete vault.arsenal[id];
+  for (const id of Object.keys(vault.weaponCopies)) if (!known(id)) delete vault.weaponCopies[id];
+  for (const id of Object.keys(vault.weaponBonus)) if (!known(id)) delete vault.weaponBonus[id];
+  for (const mechType of Object.keys(vault.loadouts)) {
+    if (!Array.isArray(vault.loadouts[mechType])) { delete vault.loadouts[mechType]; continue; }
+    vault.loadouts[mechType] = vault.loadouts[mechType].map(loadout =>
+      Array.isArray(loadout) ? loadout.filter(known) : []);
+  }
+  if (Array.isArray(vault.craftQueue))
+    vault.craftQueue = vault.craftQueue.filter(job =>
+      job?.kind !== "weapon" || known(job.targetId));
+}
 vault.mechBonus = vault.mechBonus || {};
 vault.fruitEffect = vault.fruitEffect || null;
 vault.offerings = vault.offerings || {};
@@ -97,7 +155,7 @@ vault.unlockedMechBlueprints = Array.isArray(vault.unlockedMechBlueprints) ? vau
     vault.ownedMechs = hadProgress ? Object.keys(MECHS) : ["Watcher"];
 }
 const progressionOf = mechType => vault.mechProgress[mechType] || { level: 0, xp: 0 };
-const saveVault = () => localStorage.setItem(SAVE_KEY, JSON.stringify(vault));
+const saveVault = () => localStorage.setItem(ACTIVE_SAVE_KEY, JSON.stringify(vault));
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
   diagFragments: vault.diagFragments, mobParts: vault.mobParts,
@@ -420,7 +478,6 @@ function setupPaintPreview(panel) {
       background: radial-gradient(ellipse at center, #1e3a50, #0b1220 75%);
       text-align: center;
     }
-    #mech-paint-preview figcaption { color: #bae6fd; font-weight: 700; }
     #mech-paint-preview canvas { display: block; width: 100%; height: auto; max-width: 280px; margin: 0 auto; touch-action: auto; }
     #mech-paint-preview-note { margin: 0; color: #fde68a; font-size: 12px; overflow-wrap: anywhere; }
     #mech-paint-preview-note[hidden] { display: none; }
@@ -438,7 +495,6 @@ function setupPaintPreview(panel) {
   controls.id = "mech-paint-controls";
   const figure = document.createElement("figure");
   figure.id = "mech-paint-preview";
-  const caption = document.createElement("figcaption");
   const canvas = document.createElement("canvas");
   canvas.width = 320;
   canvas.height = 240;
@@ -453,23 +509,23 @@ function setupPaintPreview(panel) {
     note.hidden = !message;
   }
 
-  figure.append(caption, canvas, note);
+  figure.append(canvas, note);
   layout.append(controls, figure);
   for (const card of panel.querySelectorAll("[data-paint-region]")) controls.appendChild(card);
   panel.insertBefore(layout, $("mech-paint-status"));
 
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  // A prévia gira pelas 4 vistas diagonais SEM mostrar nome do mecha nem
+  // direção (Ygor 2026-12-24) — nome continua só no seletor de mecha.
   const poses = [
-    { label: "Nordeste", side: "back", flip: false },
-    { label: "Sudeste", side: "front", flip: false },
-    { label: "Sudoeste", side: "front", flip: true },
-    { label: "Noroeste", side: "back", flip: true }
+    { side: "back", flip: false },
+    { side: "front", flip: false },
+    { side: "front", flip: true },
+    { side: "back", flip: true }
   ];
   const poseMs = 1000;
-  const spriteSize = 214;
   let colors = normalizePaintColors();
   let raf = 0, visible = false, startedAt = null, lastDraw = -Infinity;
-  caption.textContent = "Prévia do mecha";
 
   function draw(now) {
     raf = 0;
@@ -482,8 +538,6 @@ function setupPaintPreview(panel) {
       const mech = MECHS[type];
       const index = reducedMotion.matches ? 1 : Math.floor((now - startedAt) / poseMs) % poses.length;
       const pose = poses[index];
-      const title = `${type} · ${pose.label}`;
-      if (caption.textContent !== title) caption.textContent = title;
 
       img(mech.sprites.front);
       img(mech.sprites.back);
@@ -492,10 +546,15 @@ function setupPaintPreview(panel) {
       previewCtx.clearRect(0, 0, canvas.width, canvas.height);
       if (image) {
         const sprite = getPaintedMechSprite(image, path, colors, report);
+        // Largura visível igual em todas as vistas (bbox alpha da vista):
+        // frente/costas não mudam de tamanho ao girar a prévia.
+        const box = spriteBox(image, path);
+        const { canvas: spriteSize } = previewDrawSize({ box });
         previewCtx.save();
         previewCtx.translate(canvas.width / 2, canvas.height / 2);
         if (pose.flip) previewCtx.scale(-1, 1);
-        previewCtx.drawImage(sprite, -spriteSize / 2, -spriteSize / 2, spriteSize, spriteSize);
+        previewCtx.drawImage(sprite, -spriteSize * box.cx,
+          -spriteSize * (box.top + box.bottom) / 2, spriteSize, spriteSize);
         previewCtx.restore();
       } else {
         const filename = path.split("/").pop();
@@ -519,7 +578,7 @@ function setupPaintPreview(panel) {
     });
     observer.observe(figure);
   } else {
-    caption.textContent = "Prévia indisponível";
+    report("Prévia indisponível");
   }
 
   return {
@@ -584,7 +643,10 @@ function bindPaintLobby() {
       const unlocked = paint.unlocked[region];
       pick.textContent = current === "original" ? "Original ▾" : `${current.replaceAll("_", " ")} ▾`;
       const swatch = panel.querySelector(`[data-paint-swatch="${region}"]`);
-      if (swatch) swatch.style.background = current === "original" ? "" : `rgb(${PAINT_COLORS[current].join(",")})`;
+      if (swatch) {
+        swatch.style.background = current === "original" ? "" : `rgb(${PAINT_COLORS[current].join(",")})`;
+        swatch.disabled = !unlocked;
+      }
       pick.disabled = !unlocked;
       button.textContent = `Desbloquear — ${formatMat.format(cost)} Mat`;
       button.hidden = unlocked;
@@ -636,7 +698,9 @@ function bindPaintLobby() {
       refresh(`🎨 Pacote ${PAINT_PACKS[packId].name} desbloqueado: +16 cores!`);
       return;
     }
-    const pickRegion = event.target.closest("button[data-paint-pick]")?.dataset.paintPick;
+    // Quadrado colorido e dropdown abrem o mesmo seletor.
+    const pickRegion = event.target.closest("button[data-paint-pick]")?.dataset.paintPick
+      || event.target.closest("button[data-paint-swatch]")?.dataset.paintSwatch;
     if (PAINT_KEYS.includes(pickRegion)) {
       const paint = readVaultPaint();
       if (!paint.unlocked[pickRegion]) return;
@@ -675,22 +739,21 @@ function bindPaintLobby() {
 }
 
 // ===================== CÂMERA ISO =====================
+const camView = () => ({
+  camX: cam.x, camY: cam.y, camZ: cam.z || 0, zoom, rot: camRot(),
+  viewW: cv.width, viewH: cv.height, iso: ISO
+});
 function w2s(x, y, z = 0) {
-  return {
-    x: ((x - y) - (cam.x - cam.y)) * ISO.W / 2 * zoom + cv.width / 2,
-    y: ((x + y) - (cam.x + cam.y)) * ISO.H / 2 * zoom - (z - (cam.z || 0)) * ISO.Z * zoom + cv.height / 2
-  };
+  return worldToScreen(x, y, z, camView());
 }
 const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
 
 function s2w(sx, sy) {
-  const a = (sx - cv.width / 2) / (ISO.W / 2 * zoom) + (cam.x - cam.y);
-  const b = (sy - cv.height / 2) / (ISO.H / 2 * zoom) + (cam.x + cam.y);
-  return { x: (a + b) / 2, y: (b - a) / 2 };
+  return screenToWorld(sx, sy, camView());
 }
 
 // ===================== COFRE / ARSENAL =====================
-const SIZE_LABEL = { S: "P", M: "M", L: "G", X: "X" };
+const SIZE_LABEL = { P: "Pistola", S: "P", M: "M", L: "G", X: "X" };
 const PART_LABEL = Object.fromEntries(Wep.MOB_PARTS.map(part => [part.id, part.name]));
 const COLOR_LABEL = { pink: "rosa", red: "vermelho", blue: "azul", green: "verde", orange: "laranja" };
 let vaultConfigIndex = 0;
@@ -725,6 +788,63 @@ function weaponIcon(def) {
   return span;
 }
 
+// Atributos um por linha (arsenal/fabricação); a versão em texto corrido
+// continua pras linhas compactas (config equipada, terminal).
+function weaponStatsLines(def) {
+  const angle = Wep.weaponAngleDeg(def);
+  if (def.kind === "melee") return [
+    `Dano ${def.dmg}`,
+    `Tipo ${Wep.meleeTypeOf(def)?.name || "—"} • Tamanho ${def.size} (${Wep.MELEE_SIZES[def.size] || def.size})`,
+    `Facção fabricante: ${Wep.MELEE_FACTIONS[def.faction] || "—"}`,
+    `Alcance ${def.reach}`,
+    `Arco de ataque ${Wep.attackArcDeg(def)}°`,
+    `🛡️ Defende ${def.guardPct ?? 50}% • Ângulo de aparo ${Wep.parryArcDeg(def)}°`,
+    ...(def.distPct ? [`Dano por área: perto ${def.distPct[0]}% • meio ${def.distPct[1]}% • longe ${def.distPct[2]}%`] : []),
+    ...(def.guardAngles ? [`Guarda: parado ${def.guardAngles.still}° • andando ${def.guardAngles.walking}° • em guarda andando ${def.guardAngles.guardWalking}°`] : []),
+    ...(def.sequence?.length > 1 ? [`Sequência de ${def.sequence.length} golpes`] : []),
+    ...(def.throwable?.enabled ? [`🗡️ Arremessável (${def.throwable.returns ? "volta pra mão" : "não volta: " + def.throwable.onNoReturn})`] : []),
+    ...(def.guardReflectPct ? [`↩️ Reflete ${def.guardReflectPct}% do defendido`] : []),
+    ...(Wep.mechsWithAffinity(def).length
+      ? [`⭐ Afinidade (+${Math.round(Wep.MELEE_AFFINITY_BONUS * 100)}% dano): ${Wep.mechsWithAffinity(def).join(", ")}`] : [])
+  ];
+  const dmg = def.type === "spread"
+    ? `Dano ${def.dmg}×${def.count} projéteis (${def.dmg * def.count} se acertar tudo)`
+    : `Dano ${def.dmg}`;
+  return [
+    dmg,
+    `Cone de precisão ${angle}°`,
+    `Cadência ${def.fireRate}s`,
+    `Pente ${def.magSize}`,
+    ...(def.aoe ? [`Área ${def.aoe}`] : []),
+    ...(def.pierce ? [`Perfura ${def.pierce}`] : [])
+  ];
+}
+function weaponStatsEl(def) {
+  const box = document.createElement("div");
+  box.className = "weapon-stats";
+  for (const line of weaponStatsLines(def)) {
+    const row = document.createElement("div");
+    row.textContent = line;
+    box.append(row);
+  }
+  return box;
+}
+// Ícone em quadrinho com contador disponível/total (4/4 → 3/4 ao equipar).
+function weaponIconBox(def, owned, equipped) {
+  const box = document.createElement("span");
+  box.className = "weapon-icon-box";
+  box.append(weaponIcon(def));
+  const badge = document.createElement("span");
+  badge.className = "weapon-count";
+  badge.textContent = copyCounter(owned, equipped).text;
+  badge.title = "Cópias disponíveis / total";
+  box.append(badge);
+  return box;
+}
+// Recurso legível: ícone próprio + número grande.
+const resChip = (icon, label, value) =>
+  `<span class="res-chip" title="${label}">${icon} <b>${value}</b> ${label}</span>`;
+
 function recipeText(def) {
   const recipe = Wep.weaponRecipe(def);
   const parts = recipe.parts.map(need =>
@@ -732,16 +852,7 @@ function recipeText(def) {
   return `${recipe.mat} Mat${parts.length ? " + " + parts.join(" + ") : ""}`;
 }
 function weaponStatsText(def) {
-  const angle = Wep.weaponAngleDeg(def);
-  if (def.kind === "melee")
-    return `Dano ${def.dmg} • Alcance ${def.reach} • Ângulo ${angle}°`
-      + ` • 🛡️ Defende ${def.guardPct ?? 50}% em arco de ${def.guardArcDeg ?? 90}°`
-      + (def.guardReflectPct ? ` • ↩️ Reflete ${def.guardReflectPct}% do defendido` : "");
-  const dmg = def.type === "spread"
-    ? `Dano ${def.dmg}×${def.count} projéteis (${def.dmg * def.count} se acertar tudo)`
-    : `Dano ${def.dmg}`;
-  return `${dmg} • Cone de precisão ${angle}° • Cadência ${def.fireRate}s • Pente ${def.magSize}`
-    + (def.aoe ? ` • Área ${def.aoe}` : "") + (def.pierce ? ` • Perfura ${def.pierce}` : "");
+  return weaponStatsLines(def).join(" • ");
 }
 function partsHave(mobParts, need) {
   const colors = need.color ? [need.color] : Wep.MOB_COLORS;
@@ -754,16 +865,19 @@ function canAfford(mat, mobParts, def) {
 function payRecipe(matHolder, mobParts, def) {
   const recipe = Wep.weaponRecipe(def);
   matHolder.mat -= recipe.mat;
+  const paid = { mat: recipe.mat, parts: [] };
   for (const need of recipe.parts) {
     let remaining = need.qty;
     for (const color of need.color ? [need.color] : Wep.MOB_COLORS) {
       if (!remaining) break;
       const key = `${need.part}:${color}`;
       const take = Math.min(mobParts[key] || 0, remaining);
+      if (take > 0) paid.parts.push({ part: need.part, color, qty: take });
       mobParts[key] = (mobParts[key] || 0) - take;
       remaining -= take;
     }
   }
+  return paid;
 }
 function fragmentsText(fragments, wildDiag = 0) {
   return ["S", "M", "L", "X"].map(size =>
@@ -870,12 +984,19 @@ function completeCraftQueue() {
     changed = true;
     if (job.kind === "weapon") {
       vault.arsenal[job.targetId] = (vault.arsenal[job.targetId] || 0) + 1;
+      // Registro da cópia pro desmanche devolver o que estava nela.
+      // Fila antiga com glândula continua valendo (só não entra mais).
+      (vault.weaponCopies[job.targetId] ||= []).push({
+        crystals: [...(job.crystals || [])],
+        glands: [...(job.glands || [])],
+        paid: job.paid || null
+      });
       for (const q of job.crystals || [])
         vault.weaponBonus[job.targetId] = (vault.weaponBonus[job.targetId] || 0)
-          + { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 }[q];
+          + (CRYSTAL_BONUS[q] || 0);
       for (const q of job.glands || [])
         vault.weaponBonus[job.targetId] = (vault.weaponBonus[job.targetId] || 0)
-          + { apatica: 0.02, perfeita: 0.04, mutagenica: 0.06 }[q];
+          + (GLAND_BONUS[q] || 0);
     } else if (job.kind === "mech") {
       if (!vault.ownedMechs.includes(job.targetId)) vault.ownedMechs.push(job.targetId);
       vault.mechBonus[job.targetId] = vault.mechBonus[job.targetId] || {};
@@ -903,10 +1024,13 @@ function renderCraft() {
   const info = $("craft-info"), queue = $("craft-queue"),
     weapons = $("craft-weapons"), mechs = $("craft-mechs");
   if (!info) return;
-  info.textContent = `${vault.mat} Mat • 💎 ${ingredientCount(vault.crystals, CRYSTAL_Q)} cristais`
-    + ` • 🧬 ${ingredientCount(vault.glands, GLAND_Q)} glândulas`
-    + ` • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)}`
-    + ` • Acelerar: 1000 Mat = -1h`;
+  info.innerHTML = `<span class="res-bar">`
+    + resChip(RESOURCE_ICONS.mat, "Mat", vault.mat)
+    + resChip(RESOURCE_ICONS.crystal, "cristais", ingredientCount(vault.crystals, CRYSTAL_Q))
+    + resChip(RESOURCE_ICONS.gland, "glândulas", ingredientCount(vault.glands, GLAND_Q))
+    + resChip(RESOURCE_ICONS.fragment, "fragmentos", fragmentsText(vault.diagFragments, vault.wildDiag))
+    + resChip("⏩", "acelerar", "1000 Mat = -1h")
+    + `</span>`;
   queue.replaceChildren();
   if (!vault.craftQueue.length) queue.textContent = "Nenhuma fabricação em andamento.";
   vault.craftQueue.forEach((job, index) => {
@@ -927,33 +1051,47 @@ function renderCraft() {
     queue.append(row);
   });
   weapons.replaceChildren();
+  const crystalLabel = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
   Object.values(Wep.WEAPONS)
     .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
     .forEach(def => {
-      const card = document.createElement("div"); card.className = "card";
+      const card = document.createElement("div"); card.className = "card arsenal-card";
       const title = document.createElement("b");
       title.textContent = `${def.name} (${SIZE_LABEL[def.size]}) — ${Wep.craftHours(def)}h`;
       const line = document.createElement("div");
-      line.textContent = `${weaponStatsText(def)} • Receita: ${recipeText(def)} • Cópias: ${vault.arsenal[def.id] || 0}`;
-      const cSel = document.createElement("select");
-      [0, 1, 2, 3].forEach(n => cSel.add(new Option(`💎 ${n} cristal(is)`, n)));
-      const gSel = document.createElement("select");
-      [0, 1].forEach(n => gSel.add(new Option(`🧬 ${n} glândula`, n)));
+      line.textContent = `Receita: ${recipeText(def)} • Cópias: ${vault.arsenal[def.id] || 0}`;
+      // Arma não usa glândula. Cristais (até 3) quem escolhe é o jogador,
+      // um por seletor — o jogo não pega mais o melhor sozinho.
+      const picks = document.createElement("div");
+      picks.className = "crystal-picks";
+      const selects = [0, 1, 2].map(() => {
+        const sel = document.createElement("select");
+        sel.setAttribute("aria-label", "Cristal da fabricação");
+        sel.add(new Option("💎 nenhum", ""));
+        for (const quality of ["aspero", "perfeito", "rutilado"])
+          sel.add(new Option(
+            `💎 ${crystalLabel[quality]} (+${CRYSTAL_BONUS[quality] * 100}% dano, tem ${vault.crystals[quality] || 0})`,
+            quality));
+        picks.append(sel);
+        return sel;
+      });
       const btn = document.createElement("button");
       btn.textContent = "Fabricar";
       btn.onclick = () => {
-        const nc = +cSel.value, ng = +gSel.value;
+        const chosen = selects.map(sel => sel.value).filter(Boolean);
         if (!canAfford(vault.mat, vault.mobParts, def)) return;
-        if (ingredientCount(vault.crystals, CRYSTAL_Q) < nc
-          || ingredientCount(vault.glands, GLAND_Q) < ng) return;
-        payRecipe(vault, vault.mobParts, def);
-        const crystals = takeIngredients(vault.crystals, CRYSTAL_Q, nc);
-        const glands = takeIngredients(vault.glands, GLAND_Q, ng);
-        vault.craftQueue.push({ kind: "weapon", targetId: def.id, crystals, glands,
+        if (!crystalSelectionOk(chosen, vault.crystals)) {
+          alert("Cristais insuficientes pra essa escolha.");
+          return;
+        }
+        const paid = payRecipe(vault, vault.mobParts, def);
+        const crystals = takeCrystals(vault.crystals, chosen);
+        vault.craftQueue.push({ kind: "weapon", targetId: def.id, crystals,
+          glands: [], paid,
           startedAt: Date.now(), readyAt: Date.now() + Wep.craftHours(def) * 3600000 });
         saveVault(); renderCraft();
       };
-      card.append(weaponIcon(def), title, line, cSel, gSel, btn);
+      card.append(weaponIcon(def), title, weaponStatsEl(def), line, picks, btn);
       weapons.append(card);
     });
   mechs.replaceChildren();
@@ -1017,11 +1155,16 @@ function renderVault() {
   const mech = MECHS[mechType];
   const loadouts = mechLoadouts(mechType);
   const prog = progressionOf(mechType);
-  $("vault-info").textContent =
-    `${mechType} [${mech.difficulty}] nível ${prog.level}/10 • energia ${mech.energy} • `
-    + `${vault.mat} Mat • Fragmentos: ${fragmentsText(vault.diagFragments, vault.wildDiag)} • Partes: ${partsText(vault.mobParts)}` +
-    (vault.diag > 0 ? ` • 🏺 Relíquias: ${vault.diag} Diag antigos` : "") +
-    planetaryText();
+  $("vault-info").innerHTML =
+    `<div>${mechType} [${mech.difficulty}] nível ${prog.level}/10 • energia ${mech.energy}</div>`
+    + `<span class="res-bar">`
+    + resChip(RESOURCE_ICONS.mat, "Mat", vault.mat)
+    + resChip(RESOURCE_ICONS.crystal, "cristais", ingredientCount(vault.crystals, CRYSTAL_Q))
+    + resChip(RESOURCE_ICONS.gland, "glândulas", ingredientCount(vault.glands, GLAND_Q))
+    + resChip(RESOURCE_ICONS.fragment, "fragmentos", fragmentsText(vault.diagFragments, vault.wildDiag))
+    + resChip(RESOURCE_ICONS.part, "partes", partsText(vault.mobParts))
+    + (vault.diag > 0 ? resChip(RESOURCE_ICONS.relic, "Diag antigos", vault.diag) : "")
+    + `</span>` + planetaryText();
 
   renderVaultUpgrades();
   const configsBox = $("vault-configs");
@@ -1065,23 +1208,26 @@ function renderVault() {
   const list = $("vault-list");
   list.replaceChildren();
   const config = mech.configs[vaultConfigIndex];
+  const crystalLabel = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
   Object.values(Wep.WEAPONS)
     .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
+    // Só armas que cabem na config (slot) escolhida.
+    .filter(def => weaponFitsConfig(def, config))
     .filter(def => !sizeFilter || def.size === sizeFilter)
     .filter(def => !kindFilter || def.kind === kindFilter)
     .filter(def => !search || def.name.toLowerCase().includes(search))
     .forEach(def => {
       const card = document.createElement("div");
-      card.className = "card";
+      card.className = "card arsenal-card";
       const owned = vault.arsenal[def.id] || 0;
+      const equipped = equippedCount(mechType, def.id);
       const free = freeCopies(mechType, def.id);
       const title = document.createElement("b");
       title.textContent = `${def.name} (${SIZE_LABEL[def.size]} • ${def.kind === "melee" ? "corpo a corpo" : "distância"})`;
       const info = document.createElement("div");
-      info.textContent = `${weaponStatsText(def)} • Cópias: ${owned} (${free} livres) • Receita: ${recipeText(def)} • Fabricação: ${Wep.craftHours(def)}h`;
-      const craft = document.createElement("button");
-      craft.textContent = "🛠️ Fabricar (área de fabricação)";
-      craft.onclick = () => { $("vault").classList.add("hide"); renderCraft(); $("craft").classList.remove("hide"); };
+      info.textContent = `Receita: ${recipeText(def)} • Fabricação: ${Wep.craftHours(def)}h`;
+      // Selecionar/equipar aqui não empurra pra fabricação: fabricar é
+      // só pela Área de Fabricação do lobby.
       const equip = document.createElement("button");
       equip.textContent = `Equipar na ${config.letter}`;
       equip.disabled = free <= 0 ||
@@ -1090,23 +1236,70 @@ function renderVault() {
         loadouts[vaultConfigIndex].push(def.id);
         saveVault(); renderVault();
       };
-      const crystal = document.createElement("button");
-      const quality = ["rutilado", "perfeito", "aspero"].find(item => vault.crystals[item] > 0);
+      // Cristal na arma: quem escolhe a qualidade é o jogador.
       const bonusPct = Math.round((vault.weaponBonus[def.id] || 0) * 100);
-      crystal.textContent = quality
-        ? `💎 Cristal ${quality} (+dano${bonusPct ? `, atual +${bonusPct}%` : ""})`
-        : "💎 Sem cristais";
-      crystal.disabled = !quality;
+      const crystalRow = document.createElement("div");
+      crystalRow.className = "crystal-picks";
+      const crystalSel = document.createElement("select");
+      crystalSel.setAttribute("aria-label", "Cristal pra aplicar na arma");
+      for (const quality of ["aspero", "perfeito", "rutilado"])
+        crystalSel.add(new Option(
+          `💎 ${crystalLabel[quality]} (+${CRYSTAL_BONUS[quality] * 100}% dano, tem ${vault.crystals[quality] || 0})`,
+          quality));
+      const crystal = document.createElement("button");
+      crystal.textContent = `Aplicar cristal${bonusPct ? ` (atual +${bonusPct}%)` : ""}`;
+      crystalSel.value = ["aspero", "perfeito", "rutilado"]
+        .find(quality => vault.crystals[quality] > 0) || "aspero";
+      crystal.disabled = !CRYSTAL_Q.some(quality => vault.crystals[quality] > 0);
       crystal.onclick = () => {
+        const quality = crystalSel.value;
+        if (!(vault.crystals[quality] > 0)) return;
         vault.crystals[quality]--;
         vault.weaponBonus[def.id] = (vault.weaponBonus[def.id] || 0)
-          + { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 }[quality];
+          + CRYSTAL_BONUS[quality];
+        // O cristal fica registrado numa cópia: desmanchar ela devolve.
+        const copies = (vault.weaponCopies[def.id] ||= []);
+        if (!copies.length && owned > 0)
+          copies.push({ crystals: [], glands: [], paid: null });
+        if (copies.length) copies[copies.length - 1].crystals.push(quality);
         saveVault(); renderVault();
       };
-      card.append(weaponIcon(def), title, info, craft, equip, crystal);
+      crystalRow.append(crystalSel, crystal);
+      // Desmanche: devolve na hora o que estava na cópia. Só cópia livre
+      // (equipada tira da config antes). Mecha não desmancha.
+      const dismantle = document.createElement("button");
+      dismantle.textContent = "♻️ Desmanchar 1 cópia";
+      dismantle.disabled = free <= 0 || (def.id === "blaster-a" && owned <= 1);
+      dismantle.title = free <= 0
+        ? "Sem cópia livre: remova da config antes de desmanchar"
+        : "Devolve Mat, partes e cristais que estavam na cópia";
+      dismantle.onclick = () => {
+        if (freeCopies(mechType, def.id) <= 0) return;
+        const copies = vault.weaponCopies[def.id] || [];
+        const record = copies[copies.length - 1];
+        const back = record
+          ? [...(record.crystals || []).map(q => `💎 cristal ${crystalLabel[q] || q}`),
+             ...(record.glands || []).map(q => `🧬 glândula ${q}`)]
+          : [];
+        const recipe = Wep.weaponRecipe(def);
+        const summary = `Desmanchar 1× ${def.name}?\n`
+          + `Volta na hora: ${record?.paid?.mat ?? recipe.mat} Mat + partes da receita`
+          + (back.length ? ` + ${back.join(" + ")}` : "")
+          + (record ? "" : "\nCópia antiga sem registro: cristal antigo (se houve) não volta, o bônus fica no cofre.");
+        if (!confirm(summary)) return;
+        let hash = 0;
+        for (const ch of def.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+        const result = dismantleWeaponCopy(
+          vault, def, recipe, Wep.MOB_COLORS[hash % Wep.MOB_COLORS.length]);
+        if (!result.ok) return;
+        saveVault(); renderVault();
+      };
+      card.append(weaponIconBox(def, owned, equipped), title,
+        weaponStatsEl(def), info, equip, crystalRow, dismantle);
       list.append(card);
     });
-  if (!list.children.length) list.textContent = "Nenhuma arma com esses filtros.";
+  if (!list.children.length)
+    list.textContent = `Nenhuma arma que caiba na config ${config.letter} com esses filtros.`;
 }
 
 // ===================== INTERFACE =====================
@@ -1140,9 +1333,9 @@ function buildUI() {
   <div id="mech-info"></div>
   ${$("tpl-mech-paint")?.innerHTML ?? ""}
   <label for="btn-pilot-color">Cor do piloto</label>
-  <div class="row"><span class="color-swatch" id="pilot-color-swatch" aria-hidden="true"></span><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px">Escolher cor ▾</button></div>
+  <div class="row"><button type="button" class="color-swatch" id="pilot-color-swatch" aria-label="Escolher cor do piloto"></button><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px">Escolher cor ▾</button></div>
   <div class="row" id="pilot-color-packs"></div>
-  <div>Cofre: <b id="v-mat"></b> Mat • <b id="v-diag"></b> Diag</div>
+  <div class="res-bar">Cofre: <span class="res-chip" title="Material">📦 <b id="v-mat"></b> Mat</span> <span class="res-chip" title="Diagramas">📐 <b id="v-diag"></b> Diag</span></div>
   <button id="b-vault">🎒 Inventário / Arsenal</button>
   <button id="b-craft">🛠️ Área de Fabricação</button>
   <label for="sel-dev">Plataforma</label>
@@ -1168,8 +1361,8 @@ function buildUI() {
   <h3 style="margin:6px 0 0">Redes sociais</h3>
   <div style="display:flex;flex-direction:column;gap:4px">
     <a href="https://www.instagram.com/ygor.velasquez" target="_blank" rel="noopener" style="color:#7dd3fc">📷 Instagram: @ygor.velasquez</a>
-    <span>👍 Facebook: Ygor Velasquez</span>
-    <span>🧵 Threads: Ygor Velasquez</span>
+    <a href="https://www.facebook.com/profile.php?id=100003974570593" target="_blank" rel="noopener" style="color:#7dd3fc">👍 Facebook: Ygor Velasquez</a>
+    <a href="https://www.threads.com/@ygor.velasquez" target="_blank" rel="noopener" style="color:#7dd3fc">🧵 Threads: @ygor.velasquez</a>
   </div>
   <h3 style="margin:6px 0 0">Créditos</h3>
   <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px">
@@ -1222,7 +1415,7 @@ function buildUI() {
   <p id="craft-info"></p>
   <h3>Em andamento</h3>
   <div id="craft-queue"></div>
-  <h3>Armas (P/M 1h • G/X 3h • até 3 cristais + 1 glândula)</h3>
+  <h3>Armas (P/M 1h • G/X 3h • até 3 cristais escolhidos por você, sem glândula)</h3>
   <div id="craft-weapons" class="grid"></div>
   <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
   <div id="craft-mechs" class="grid"></div>
@@ -1265,7 +1458,7 @@ function buildUI() {
 
   $("v-mat").textContent = vault.mat;
   $("v-diag").textContent = vault.diag;
-  $("in-name").value = localStorage.getItem("mbarge_name") || "";
+  $("in-name").value = localStorage.getItem(NAME_KEY) || "";
   $("sel-mech").value = S.selectedMech;
   function refreshPilotColors() {
     const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
@@ -1280,7 +1473,7 @@ function buildUI() {
         `<button data-pilot-pack-buy="${packId}" ${vault.mat < pack.cost ? "disabled" : ""}>🎨 Piloto ${pack.name} — ${pack.cost} Mat${packColorStrip(pack.colors)}</button>`).join("");
     $("v-mat").textContent = vault.mat;
   }
-  $("btn-pilot-color").onclick = () => {
+  const openPilotColorPicker = () => {
     const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
     openColorPicker({
       title: "Cor do piloto",
@@ -1297,6 +1490,8 @@ function buildUI() {
       }
     });
   };
+  $("btn-pilot-color").onclick = openPilotColorPicker;
+  $("pilot-color-swatch").onclick = openPilotColorPicker;
   $("pilot-color-packs").onclick = event => {
     const packId = event.target.closest("button[data-pilot-pack-buy]")?.dataset.pilotPackBuy;
     const pack = PILOT_COLOR_PACKS[packId];
@@ -1419,7 +1614,7 @@ function buildUI() {
 }
 
 function readLobbySelection() {
-  localStorage.setItem("mbarge_name", myName());
+  localStorage.setItem(NAME_KEY, myName());
   const device = $("sel-dev")?.value || "auto";
   const isTouch = matchMedia("(pointer:coarse)").matches
     || navigator.maxTouchPoints > 0 || "ontouchstart" in window;
@@ -1781,7 +1976,8 @@ function startAsHost() {
 }
 
 function beginGame(seed, roster) {
-  MAP = generateMap(BASE, roster.length, seed);
+  MAP = generateMap(BASE, roster.length, seed,
+    TEST_MODE ? (pendingTestBiome || undefined) : undefined);
   preloadPhase(MAP);
   matchPaint = new Map(roster.map(entry => [entry.id, normalizePaintColors(entry.paint)]));
   $("lobby").classList.add("hide");
@@ -1797,6 +1993,8 @@ function beginGame(seed, roster) {
   const spawn = MAP.bases[baseIndex].spawns[localIndex % 4];
   cam.x = spawn.x;
   cam.y = spawn.y;
+  cam.z = 0;
+  window.__mbarge_camRot = 0; // partida nova começa no ângulo padrão
 
   log(`🗺️ Bioma: ${MAP.biomeName}`, "#7dd3fc");
   $("b-stay").textContent = S.device === "mobile" ? "✅ Ficar" : `✅ Ficar (${K().stay})`;
@@ -1833,7 +2031,10 @@ const readInput = () => inputManager.read();
 const clearEdges = () => inputManager.clear();
 
 // ===================== FÍSICA E UTILITÁRIOS DO MUNDO =====================
-function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
+// opts.mechTiles: footprint do mecha em blocos (size.w). Pedra menor que o
+// mecha não trava o movimento dele (todos os mechas); pedra igual/maior e
+// árvores continuam bloqueando. Sem opts (piloto, mob, clone), nada muda.
+function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null) {
   const half = width / 2;
   if (x - half < 0.2 || y - half < 0.2 || x + half > MAP.w - 0.2 || y + half > MAP.h - 0.2) return true;
   if (!air) {
@@ -1848,6 +2049,7 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
   }
   if (!air && MAP.decorNear) {
     for (const deco of MAP.decorNear(x, y, half + 2.2)) {
+      if (rockPassableForMech(deco, opts?.mechTiles)) continue;
       const dh = (deco.size || 1) / 2;
       if (Math.abs(x - deco.x) < half + dh && Math.abs(y - deco.y) < half + dh) return true;
     }
@@ -1863,19 +2065,19 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false) {
   return false;
 }
 
-function move(object, dx, dy, width, air, ignoreHeight = false) {
+function move(object, dx, dy, width, air, ignoreHeight = false, opts = null) {
   const fromHeight = air || ignoreHeight ? null : MAP.gz(object.x, object.y);
-  if (!blocked(object.x + dx, object.y, width, air, fromHeight, ignoreHeight)) object.x += dx;
-  if (!blocked(object.x, object.y + dy, width, air, fromHeight, ignoreHeight)) object.y += dy;
+  if (!blocked(object.x + dx, object.y, width, air, fromHeight, ignoreHeight, opts)) object.x += dx;
+  if (!blocked(object.x, object.y + dy, width, air, fromHeight, ignoreHeight, opts)) object.y += dy;
 }
 
-function fixPos(object, width) {
-  if (!blocked(object.x, object.y, width, false, null)) return;
+function fixPos(object, width, opts = null) {
+  if (!blocked(object.x, object.y, width, false, null, false, opts)) return;
   for (let radius = 0.5; radius < 8; radius += 0.5) {
     for (let angle = 0; angle < 6.28; angle += 0.5) {
       const x = object.x + Math.cos(angle) * radius;
       const y = object.y + Math.sin(angle) * radius;
-      if (!blocked(x, y, width, false, null)) {
+      if (!blocked(x, y, width, false, null, false, opts)) {
         object.x = x;
         object.y = y;
         return;
@@ -1909,8 +2111,14 @@ function dropTow(player) {
   player.tow = [];
 }
 
-function fx(x, y, text, color) {
-  G.fx.push({ x, y, txt: text, c: color, t: 0.8 });
+// Texto flutuante. Dano (opts.damage) aparece pra todo jogador por
+// padrão; opts.crit = nível de crítico 0..3 (o sistema de crítico em si
+// ainda não existe — o campo já viaja no evento e no pack pro cliente).
+function fx(x, y, text, color, opts = {}) {
+  G.fx.push({ x, y, txt: text, c: color, t: 0.8,
+    damage: !!opts.damage,
+    important: !!opts.important,
+    crit: Math.max(0, Math.min(3, Math.floor(Number(opts.crit) || 0))) });
 }
 
 // ===================== FERRAMENTAS DEV =====================
@@ -2255,7 +2463,8 @@ function devAction(data) {
     x: Number.isFinite(data.x) ? data.x : 0,
     y: Number.isFinite(data.y) ? data.y : 0 };
   if (data.a.startsWith("fish_")) {
-    return spawnEnemy(getGameCtx(), data.a.slice(5), { x: data.x, y: data.y });
+    return spawnEnemy(getGameCtx(), data.a.slice(5), { x: data.x, y: data.y },
+      { elite: data.elite ?? null });
   }
 
   const player = G.players.find(item => item.id === data.id);
@@ -2409,11 +2618,25 @@ function ell(x, y, radius, fill, z = 0) {
   ctx.fill();
 }
 
-function bar(x, y, fraction, color) {
+// Anel no chão (aura de elite/jogador, líder): elipse iso só contorno.
+function ring(x, y, radius, color, width = 2.5, dashed = false) {
+  const point = ws(x, y);
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(point.x, point.y, radius * ISO.W / 2 * zoom * 1.41,
+    radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  if (dashed) ctx.setLineDash([7, 5]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function bar(x, y, fraction, color, width = 40) {
   ctx.fillStyle = "#0008";
-  ctx.fillRect(x - 20, y, 40, 5);
+  ctx.fillRect(x - width / 2, y, width, 5);
   ctx.fillStyle = color;
-  ctx.fillRect(x - 20, y, 40 * Math.max(0, Math.min(1, fraction)), 5);
+  ctx.fillRect(x - width / 2, y, width * Math.max(0, Math.min(1, fraction)), 5);
 }
 
 const offscreen = point =>
@@ -2455,10 +2678,10 @@ function tileHash(gx, gy, salt = 0) {
   return ((h ^ (h >> 16)) % 1000) / 1000;
 }
 
-function drawTile(tile, gx, gy, z, alpha) {
+function drawTile(tile, gx, gy, z) {
   const point = w2s(gx + 0.5, gy + 0.5, z);
   if (offscreen(point)) return;
-  const path = `sprites/tiles/${tile.base}_${tile.dir}.png`;
+  const path = `sprites/tiles/${tile.base}_${rotatedDirLetter(tile.dir, camRot())}.png`;
   const image = img(path);
   const height = ISO.H * zoom;
   const layer = Math.max(0, Number(z) || 0);
@@ -2474,47 +2697,63 @@ function drawTile(tile, gx, gy, z, alpha) {
     const flaw = tileHash(Math.floor(gx / 6), Math.floor(gy / 6), 7) < 0.18;
     dark = (((gx + gy) % 2 !== 0) !== flaw);
   }
-  const previousAlpha = ctx.globalAlpha;
-  ctx.globalAlpha = alpha;
+  // Offset do Level Editor: water_center desce 12px (× zoom), igual lá
+  // ((spriteOffsetY + waterOffsetY) * zoom, waterOffsetY padrão 12).
+  const waterDy = tile.base === "water_center" ? 12 * zoom : 0;
   if (image) {
     const variant = getTileVariant(path, layer, image, dark);
     const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
-      point.y + height / 2 + ISO.OFF * zoom - spriteHeight, width, spriteHeight);
+      point.y + height / 2 + ISO.OFF * zoom + waterDy - spriteHeight, width, spriteHeight);
   } else {
     diamond(point.x, point.y, ISO.W * zoom, height,
       dark ? "#274e31" : layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
   const tNow = performance.now() / 1000;
   if (wk === 2 && isTop) {
-    // Correnteza: feixe CLARO fluindo no sentido do rio (1 claro + 2 normais).
+    // Correnteza sem feixe de luz: bolhas/brilho fluindo na direção do
+    // rio. Cada bolha nasce atrás, atravessa o tile no sentido da
+    // correnteza e some — posição determinística por tile + tempo.
     const dir = MAP.waterDir?.[gy * MAP.w + gx];
-    const along = dir === "N" ? -gy : dir === "S" ? gy : dir === "W" ? -gx : gx;
-    const phase = ((along - Math.floor(tNow * 2)) % 3 + 3) % 3;
-    if (phase === 0) {
-      const vec = { N: [1, -0.5], S: [-1, 0.5], E: [1, 0.5], W: [-1, -0.5] }[dir] || [1, 0.5];
-      const len = ISO.W * zoom * 0.34;
-      ctx.strokeStyle = "rgba(215,242,255,0.38)";
-      ctx.lineWidth = Math.max(2, ISO.H * zoom * 0.30);
-      ctx.lineCap = "round";
+    const vec = { N: [1, -0.5], S: [-1, 0.5], E: [1, 0.5], W: [-1, -0.5] }[rotatedDirLetter(dir, camRot())] || [1, 0.5];
+    const perp = [-vec[1], vec[0]];
+    for (let i = 0; i < 3; i++) {
+      const speed = 0.55 + tileHash(gx, gy, 31 + i) * 0.5;
+      const along = ((tNow * speed + tileHash(gx, gy, 37 + i)) % 1) * 2 - 1;
+      const side = (tileHash(gx, gy, 41 + i) - 0.5) * 0.7;
+      const fade = 1 - Math.abs(along);
+      const bx = point.x + (vec[0] * along + perp[0] * side) * ISO.W * zoom * 0.30;
+      const by = point.y + waterDy + (vec[1] * along + perp[1] * side) * ISO.H * zoom * 0.60;
+      const r = Math.max(1.8, ISO.W * zoom * (0.028 + tileHash(gx, gy, 43 + i) * 0.03));
+      ctx.strokeStyle = `rgba(225,246,255,${(0.85 * fade).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.2, r * 0.45);
       ctx.beginPath();
-      ctx.moveTo(point.x - vec[0] * len, point.y - vec[1] * len);
-      ctx.lineTo(point.x + vec[0] * len, point.y + vec[1] * len);
+      ctx.ellipse(bx, by, r, r * 0.55, 0, 0, 6.29);
       ctx.stroke();
-      ctx.lineCap = "butt";
+      ctx.fillStyle = `rgba(225,246,255,${(0.35 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(bx - r * 0.3, by - r * 0.2, r * 0.35, r * 0.2, 0, 0, 6.29);
+      ctx.fill();
     }
   } else if (wk === 1 && isTop) {
-    // Lago: só gotinhas de brilho esparsas, piscando suave.
-    if (tileHash(gx, gy, 13) < 0.22) {
-      const drops = tileHash(gx, gy, 17) < 0.4 ? 2 : 1;
+    // Lago: bolhas bem mais visíveis (antes quase sumiam) — mais tiles,
+    // mais bolhas, anel + brilho, piscando suave.
+    if (tileHash(gx, gy, 13) < 0.55) {
+      const drops = tileHash(gx, gy, 17) < 0.45 ? 3 : 2;
       for (let i = 0; i < drops; i++) {
         const ox = (tileHash(gx, gy, 19 + i) - 0.5) * ISO.W * zoom * 0.55;
         const oy = (tileHash(gx, gy, 23 + i) - 0.5) * height * 0.55;
-        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(tNow * 1.6 + tileHash(gx, gy, 29 + i) * 6.28));
-        ctx.fillStyle = `rgba(225,246,255,${(0.55 * tw).toFixed(3)})`;
+        const tw = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(tNow * 1.6 + tileHash(gx, gy, 29 + i) * 6.28));
+        const r = Math.max(2.2, ISO.W * zoom * (0.04 + tileHash(gx, gy, 47 + i) * 0.035));
+        ctx.strokeStyle = `rgba(230,248,255,${(0.95 * tw).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, r * 0.4);
         ctx.beginPath();
-        ctx.ellipse(point.x + ox, point.y + oy,
-          Math.max(1.5, ISO.W * zoom * 0.035), Math.max(1, ISO.H * zoom * 0.035), 0, 0, 6.29);
+        ctx.ellipse(point.x + ox, point.y + waterDy + oy, r, r * 0.55, 0, 0, 6.29);
+        ctx.stroke();
+        ctx.fillStyle = `rgba(230,248,255,${(0.5 * tw).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(point.x + ox - r * 0.3, point.y + waterDy + oy - r * 0.2,
+          r * 0.38, r * 0.22, 0, 0, 6.29);
         ctx.fill();
       }
     }
@@ -2522,9 +2761,8 @@ function drawTile(tile, gx, gy, z, alpha) {
       const nx = gx + dx, ny = gy + dy;
       return nx < 0 || ny < 0 || nx >= MAP.w || ny >= MAP.h || !MAP.waterKind[ny * MAP.w + nx];
     });
-    if (shore) diamond(point.x, point.y, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.10)", null);
+    if (shore) diamond(point.x, point.y + waterDy, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.10)", null);
   }
-  ctx.globalAlpha = previousAlpha;
 }
 
 // Flash/strobo: estouro de luz com raios e brilho, não ponto sólido.
@@ -2570,7 +2808,18 @@ function drawBarge(barge) {
   if (image) {
     const height = width * image.height / image.width;
     topY = baseY - height;
-    ctx.drawImage(image, point.x - width / 2, topY, width, height);
+    // Sprite único (sem vistas giradas): nos ângulos ímpares o eixo longo
+    // 6x8 troca de lado na tela, e espelhar é a aproximação mais próxima
+    // com o asset atual. Em 180° não há vista de costas — fica como está.
+    if (camRot() % 2 === 1) {
+      ctx.save();
+      ctx.translate(point.x, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(image, -width / 2, topY, width, height);
+      ctx.restore();
+    } else {
+      ctx.drawImage(image, point.x - width / 2, topY, width, height);
+    }
   } else {
     diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
   }
@@ -2614,15 +2863,15 @@ function drawBarge(barge) {
       const dx = enemy.x - barge.x, dy = enemy.y - barge.y;
       const dist = Math.hypot(dx, dy) || 1;
       const weight = 1 / Math.max(2, dist);
-      // Direção do mundo -> tela isométrica.
-      dirX += (dx - dy) / dist * weight;
-      dirY += (dx + dy) / 2 / dist * weight;
+      dirX += dx / dist * weight;
+      dirY += dy / dist * weight;
     }
     if (pulseComing && !hostileNear) {
-      // Direção do pulso (mundo -> tela isométrica), sem hostil pra ponderar.
-      const dx = Math.cos(VIEW.pulseAngle), dy = Math.sin(VIEW.pulseAngle);
-      dirX = dx - dy; dirY = (dx + dy) / 2;
+      // Direção do pulso no mundo, sem hostil pra ponderar.
+      dirX = Math.cos(VIEW.pulseAngle); dirY = Math.sin(VIEW.pulseAngle);
     }
+    // Mundo -> tela já com a rotação da câmera deste jogador.
+    ({ x: dirX, y: dirY } = worldDirToScreen(dirX, dirY, camRot()));
     const dirLen = Math.hypot(dirX, dirY);
     if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
     const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
@@ -2682,8 +2931,9 @@ function drawMech(player) {
   const mech = MECHS[type];
   const grown = type === "Islander" && player.grown && mech.sprites.grownFront;
   const cx = Math.cos(player.aim), cy = Math.sin(player.aim);
-  const flip = cx - cy < 0;
-  let path = cx + cy >= 0
+  const facing = facingForAim(player.aim, camRot());
+  const flip = facing.flip;
+  let path = facing.front
     ? (grown ? mech.sprites.grownFront : mech.sprites.front)
     : (grown ? mech.sprites.grownBack : mech.sprites.back);
   let image = img(path);
@@ -2700,18 +2950,25 @@ function drawMech(player) {
   const rawImage = image;
   if (image) image = getPaintedMechSprite(image, path, matchPaint.get(player.id));
 
-  // Regra dos tiles: o CORPO do mecha ocupa size.w tiles de largura
-  // (1, 2, 3; Islander crescido 4). Só desenho — colisão não muda.
+  // Regra dos tiles (Ygor 2026-12-24): o CORPO VISÍVEL ocupa size.w tiles
+  // de largura em TODAS as vistas (Juggler 2, Teacher 3, Islander crescido
+  // 4), normalizado pela bbox alpha da vista — frente e costas com a mesma
+  // largura visível. Sem paliativo de 75% pra mecha grande.
   const tiles = player.grown && mech.grown?.size?.w
     ? mech.grown.size.w : (mech.size?.w || 1);
   const box = rawImage ? spriteBox(rawImage, path)
     : { cx: 0.5, top: 0.08, bottom: 0.96, w: 0.7, h: 0.88 };
-  const size = ISO.W * zoom * tiles / Math.max(0.3, box.w); // canvas quadrado
-  const bodyH = size * box.h;
+  const { canvas: size, visibleW, visibleH: bodyH } =
+    mechDrawSize({ tiles, isoW: ISO.W, zoom, box });
   const feetY = point.y + ISO.H * zoom * 0.18;
   const topY = feetY - bodyH;
 
   ell(player.x, player.y, Math.max(0.42, tiles * 0.44), player.color + "44");
+  if (player.aura) {
+    const pulse = 0.8 + 0.2 * Math.sin(performance.now() / 180);
+    ell(player.x, player.y, Math.max(0.55, tiles * 0.55), player.aura.hex + "2e");
+    ring(player.x, player.y, Math.max(0.55, tiles * 0.55) * pulse, player.aura.hex, 3);
+  }
   // Arco frontal de defesa: setor âmbar no chão enquanto defende.
   if (player.defending && player.guardArcDeg) {
     const half = player.guardArcDeg * Math.PI / 360;
@@ -2740,7 +2997,7 @@ function drawMech(player) {
     ctx.drawImage(image, -size * box.cx, -size * box.bottom, size, size);
     ctx.restore();
   } else {
-    diamond(point.x, feetY - bodyH / 2, ISO.W * zoom * tiles, bodyH * 0.6, player.color, "#fff");
+    diamond(point.x, feetY - bodyH / 2, visibleW, bodyH * 0.6, player.color, "#fff");
   }
   ctx.globalAlpha = 1;
   const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
@@ -2751,21 +3008,28 @@ function drawMech(player) {
   ctx.lineTo(target.x, target.y);
   ctx.stroke();
   ctx.lineWidth = 1;
+  // Nome/barras acompanham o tamanho do corpo (barra fixa de 40px sumia
+  // num mecha de 3 tiles) e o nome sobe acima das barras de escudo, sem
+  // sobrepor.
+  const barW = Math.max(40, Math.min(110, visibleW * 0.35));
+  const shieldBars = player.shield > 0 ? (player.shield > player.maxHp ? 2 : 1) : 0;
   ctx.fillStyle = player.color;
   ctx.font = "bold 11px sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(`${player.name} • ${type}`, point.x, topY - 14);
-  bar(point.x, topY - 10, player.hp / player.maxHp, "#22c55e");
+  ctx.fillText((player.name ? `${player.name} • ${type}` : type)
+    + (player.passiveCharges ? ` ✖4×${player.passiveCharges}` : ""),
+    point.x, topY - 14 - shieldBars * 7);
+  bar(point.x, topY - 10, player.hp / player.maxHp, "#22c55e", barW);
   if (player.guardMax > 0) {
     bar(point.x, topY - 3, Math.max(0, player.guard || 0) / player.guardMax,
-      player.defending ? "#f59e0b" : "#92400e");
+      player.defending ? "#f59e0b" : "#92400e", barW);
   }
   if (player.shield > 0) {
     bar(point.x, topY - 17,
-      Math.min(1, player.shield / player.maxHp), "#67e8f9");
+      Math.min(1, player.shield / player.maxHp), "#67e8f9", barW);
     if (player.shield > player.maxHp) {
       bar(point.x, topY - 24,
-        Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc");
+        Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc", barW);
     }
   }
 }
@@ -2814,14 +3078,13 @@ function drawPilot(player) {
   const point = ws(pilot.x, pilot.y, pilot.z || 0);
   // Anel colorido no chão para identificar o jogador
   ell(pilot.x, pilot.y, 0.35, pilotColor + "66");
+  if (player.aura) ring(pilot.x, pilot.y, 0.5, player.aura.hex, 3);
 
-  // Direção na tela a partir do ângulo no mundo (projeção isométrica)
-  const ang = pilot.ang || 0;
-  const screenX = Math.cos(ang) - Math.sin(ang);
-  const screenY = (Math.cos(ang) + Math.sin(ang)) / 2;
-  const dir = screenY < -0.35 ? 0 : (Math.abs(screenX) > 0.9 && Math.abs(screenY) <= 0.35 ? 1 : 3);
-  const flip = screenX < 0;
-  const frame = pilot.moving ? pilotRunFrame(player) : 0;
+  // Direção na tela a partir do ângulo no mundo, já com a câmera girada
+  const { dir, flip } = pilotFacing(pilot.ang || 0, camRot());
+  // Vista 4 (SW) só tem Run0..6 no repo: limita o frame pra não pedir
+  // Human_4_Run7..9 (inexistentes) e cair no círculo de fallback.
+  const frame = pilot.moving ? pilotRunFrame(player) % (dir === 4 ? 7 : 10) : 0;
   if (!pilot.moving) pilotRunFrame(player); // mantém a posição anterior em dia
   const anim = pilot.moving ? `Run${frame}` : "Idle0";
   const pilotPath = `sprites/actors/agent/Human_${dir}_${anim}.png`;
@@ -2859,11 +3122,47 @@ function drawCarcass(carcass) {
   const point = ws(carcass.x, carcass.y);
   const w = ISO.W * zoom * 0.85;
   const h = w * (image.naturalHeight / image.naturalWidth);
-  ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
+  if (camRot() % 2 === 1) {
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    ctx.scale(-1, 1);
+    ctx.drawImage(image, -w / 2, -h / 2, w, h);
+    ctx.restore();
+  } else {
+    ctx.drawImage(image, point.x - w / 2, point.y - h / 2, w, h);
+  }
+}
+
+// Direção de movimento do mob derivada localmente (o pack só traz face,
+// que é sinal de vx no mundo — insuficiente com a câmera girada).
+const ENEMY_DIR = new Map();
+function enemyScreenFlip(enemy) {
+  let track = ENEMY_DIR.get(enemy.id);
+  if (!track) {
+    track = { x: enemy.x, y: enemy.y, dx: enemy.face > 0 ? -1 : 1, dy: 0 };
+    ENEMY_DIR.set(enemy.id, track);
+    if (ENEMY_DIR.size > 600) ENEMY_DIR.clear();
+  }
+  const stepX = enemy.x - track.x, stepY = enemy.y - track.y;
+  const step = Math.hypot(stepX, stepY);
+  if (step > 3) { track.dx = enemy.face > 0 ? -1 : 1; track.dy = 0; } // teleporte/id reusado
+  else if (step > 0.02) { track.dx = stepX; track.dy = stepY; }
+  track.x = enemy.x; track.y = enemy.y;
+  // Sprite aponta pra direita: espelha quando anda pra esquerda NA TELA.
+  return worldDirToScreen(track.dx, track.dy, camRot()).x < 0;
 }
 
 function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
+  // Aura do elite: brilho + anel na cor da aura (fria = corpo a corpo,
+  // quente = tiro; ícone acima da barra ensina o dano certo). Líder:
+  // anel dourado tracejado + coroa — visual distinto da aura.
+  if (enemy.aura) {
+    const pulse = 0.75 + 0.25 * Math.sin(performance.now() / 180 + enemy.id);
+    ell(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95, enemy.aura + "33");
+    ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95 * pulse, enemy.aura, 3);
+  }
+  if (enemy.leader) ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.85, "#fbbf24", 2.5, true);
   const inWater = MAP.isDifficult ? MAP.isDifficult(enemy.x, enemy.y) : false;
   const prevAlpha = ctx.globalAlpha;
   if (inWater) ctx.globalAlpha = 0.6;
@@ -2884,7 +3183,7 @@ function drawEnemy(enemy) {
     const h = w * (image.naturalHeight / image.naturalWidth);
     ctx.save();
     ctx.translate(point.x, point.y - h / 2);
-    if (enemy.face > 0) ctx.scale(-1, 1);
+    if (enemyScreenFlip(enemy)) ctx.scale(-1, 1);
     ctx.drawImage(image, -w / 2, -h / 2, w, h);
     ctx.restore();
     top = point.y - h - 6;
@@ -2896,6 +3195,18 @@ function drawEnemy(enemy) {
     bar(point.x, top, enemy.hp / enemy.maxHp, "#f87171");
   }
 
+  if (enemy.aura) {
+    ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center";
+    // ↻ = aura que muda de cor (bônus 30%); sem ↻ é fixa (20%).
+    ctx.fillText((enemy.auraTemp === "cold" ? "⚔️" : "🔫")
+      + (enemy.auraChanging ? "↻" : ""), point.x, top - 6);
+  }
+  if (enemy.leader) {
+    ctx.font = "bold 14px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("👑", point.x, top - (enemy.aura ? 22 : 6));
+  }
   if (enemy.capturedBy) {
     ctx.fillStyle = "#7dd3fc";
     ctx.font = "bold 12px sans-serif";
@@ -2946,13 +3257,14 @@ function drawSplat(splat) {
   ctx.globalAlpha = alpha;
   ctx.save();
   ctx.translate(point.x, point.y);
-  if (splat.flip) ctx.scale(-1, 1);
+  if (!!splat.flip !== (camRot() % 2 === 1)) ctx.scale(-1, 1);
   ctx.drawImage(tintedSplat(image, splat.sprite, splat.color || "#cc0000"), -w / 2, -h / 2, w, h);
   ctx.restore();
   ctx.globalAlpha = previousAlpha;
 }
 
-const dk = (x, y) => Math.floor(x) + Math.floor(y) + 1 + (MAP.gz(x, y) + 0.5) * 0.01;
+// Profundidade no espaço girado (em rot=0 é a fórmula antiga exata).
+const dk = (x, y) => depthKey(x, y, camRot()) + (MAP.gz(x, y) + 0.5) * 0.01;
 
 function render() {
   ctx.fillStyle = "#0a0f1a";
@@ -2968,44 +3280,35 @@ function render() {
     cam.z = (cam.z || 0) + (actorZ - (cam.z || 0)) * 0.12;
   }
 
-  const kx = ISO.W / 2 * zoom, ky = ISO.H / 2 * zoom;
-  const cameraSum = cam.x + cam.y, cameraDiff = cam.x - cam.y;
-  const sumMin = Math.floor(cameraSum - cv.height / 2 / ky) - 3;
-  const sumMax = Math.ceil(cameraSum + cv.height / 2 / ky) + 12;
-  const diffMin = Math.floor(cameraDiff - cv.width / 2 / kx) - 3;
-  const diffMax = Math.ceil(cameraDiff + cv.width / 2 / kx) + 3;
-
-  const visible = (x, y) => {
-    const sum = x + y, diff = x - y;
-    return sum >= sumMin && sum <= sumMax && diff >= diffMin && diff <= diffMax;
-  };
-  for (let sum = Math.max(0, sumMin); sum <= Math.min(MAP.w + MAP.h - 2, sumMax); sum++) {
-    const xMin = Math.max(0, sum - MAP.h + 1, Math.ceil((sum + diffMin) / 2));
-    const xMax = Math.min(MAP.w - 1, sum, Math.floor((sum + diffMax) / 2));
-    for (let x = xMin; x <= xMax; x++) {
-      const tile = MAP.layers[0][sum - x][x];
-      if (tile) drawTile(tile, x, sum - x, 0, 1);
+  // Culling e ordem de desenho no espaço girado: a janela visível gira
+  // junto, e o chão é desenhado de trás pra frente no ângulo atual.
+  const win = visibleWindow(camView());
+  const visible = (x, y) => win.isVisible(x, y);
+  const ground = [];
+  for (let y = Math.max(0, win.yMin); y <= Math.min(MAP.h - 1, win.yMax); y++) {
+    for (let x = Math.max(0, win.xMin); x <= Math.min(MAP.w - 1, win.xMax); x++) {
+      if (!visible(x, y)) continue;
+      const tile = MAP.layers[0][y][x];
+      if (tile) ground.push([tileDepthKey(x, y, 0, camRot()), tile, x, y]);
     }
   }
+  ground.sort((a, b) => a[0] - b[0]);
+  for (const [, tile, x, y] of ground) drawTile(tile, x, y, 0);
 
   const list = [];
-  const actorSum = actor ? actor.x + actor.y : 0, actorDiff = actor ? actor.x - actor.y : 0;
-  const actorZ = actor?.z ?? me?.z ?? 0;
   for (const tile of MAP.upper) {
     if (!visible(tile.x, tile.y)) continue;
-    // Só desvanece tile mais alto que o ator e na frente dele (oclusão real).
-    // Parede do platô onde o ator está em cima não fica transparente.
-    const fade = actor && tile.z > actorZ + 0.05
-      && tile.d > actorSum + 0.5 && tile.d - actorSum < 3
-      && Math.abs((tile.x - tile.y) - actorDiff) < 2;
-    list.push([tile.d, () => drawTile(tile.c, tile.x, tile.y, tile.z, fade ? 0.4 : 1)]);
+    // Sem transparência de bloco na frente do mecha (decisão do Ygor):
+    // quem está atrás gira a câmera. Ordem pela profundidade girada.
+    list.push([tileDepthKey(tile.x, tile.y, tile.z, camRot()),
+      () => drawTile(tile.c, tile.x, tile.y, tile.z)]);
   }
   if (VIEW.fertile) {
     const area = VIEW.fertile;
     if (area.state === "dome") {
       list.push([dk(area.x, area.y) + 0.45, () => {
         const point = ws(area.x, area.y);
-        const image = img(`sprites/tiles/${area.kind}_S.png`);
+        const image = img(`sprites/tiles/${area.kind}_${rotatedDirLetter("S", camRot())}.png`);
         const width = ISO.W * zoom * 2;
         if (image) {
           const height = width * image.height / image.width;
@@ -3023,11 +3326,12 @@ function render() {
         // na tela), _S na final (sudeste) e furrow_N no meio. Antes tudo
         // era _E e as pontas ficavam dos lados da linha.
         const last = furrow.tiles.length - 1;
-        const sprite = furrow.harvested ? "furrow_N"
-          : area.state === "ready" && furrow.tier !== "insufficient" ? "furrow_cropWheat_N"
-          : area.state === "maturing" || area.state === "ready" ? "furrow_crop_N"
-          : index === 0 ? "furrow_end_N"
-          : index === last ? "furrow_end_S" : "furrow_N";
+        const [furrowBase, furrowDir] = furrow.harvested ? ["furrow", "N"]
+          : area.state === "ready" && furrow.tier !== "insufficient" ? ["furrow_cropWheat", "N"]
+          : area.state === "maturing" || area.state === "ready" ? ["furrow_crop", "N"]
+          : index === 0 ? ["furrow_end", "N"]
+          : index === last ? ["furrow_end", "S"] : ["furrow", "N"];
+        const sprite = `${furrowBase}_${rotatedDirLetter(furrowDir, camRot())}`;
         list.push([dk(tile.x, tile.y) + 0.45, () => {
           const point = ws(tile.x, tile.y);
           const image = img(`sprites/tiles/${sprite}.png`);
@@ -3053,9 +3357,9 @@ function render() {
   // profundidade (atrás de quem está ao norte, na frente de quem está ao sul).
   for (const deco of MAP.decor || []) {
     if (!visible(Math.floor(deco.x), Math.floor(deco.y))) continue;
-    list.push([deco.x + deco.y + (deco.z || 0) * 0.01, () => {
+    list.push([depthKey(deco.x, deco.y, camRot()) + (deco.z || 0) * 0.01, () => {
       const point = ws(deco.x, deco.y); // ws já soma a altura do chão
-      const image = img(`sprites/tiles/${deco.kind}_${deco.dir}.png`);
+      const image = img(`sprites/tiles/${deco.kind}_${rotatedDirLetter(deco.dir, camRot())}.png`);
       if (!image) return;
       const size = ISO.W * zoom * (deco.size || (deco.kind === "rocks" ? 1.1 : 1.5)) * (deco.kind === "rocks" ? 1.05 : 1.35);
       const height = size * image.height / image.width;
@@ -3067,46 +3371,69 @@ function render() {
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
     const point = ws(p.x, p.y, 0.2);
+    if (p.kind === "aura") {
+      // Ícone de raio da aura no chão: tier pelo bônus (Ygor: bronze
+      // 10% / prata 20% / ouro 30%) — anel externo e ⚡ na cor do tier,
+      // anel interno na cor da aura, percentual legível. Passar pega.
+      const pulse = 0.85 + 0.15 * Math.sin(performance.now() / 160);
+      const tierHex = p.tierHex || "#facc15";
+      ell(p.x, p.y, 0.6 * pulse, tierHex + "33");
+      ring(p.x, p.y, 0.6 * pulse, tierHex, 4);
+      ring(p.x, p.y, 0.42 * pulse, p.auraHex || tierHex, 3);
+      ctx.font = `bold ${Math.round(52 * zoom)}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.lineWidth = Math.max(2, 4 * zoom);
+      ctx.strokeStyle = "rgba(0,0,0,0.65)";
+      ctx.strokeText("⚡", point.x, point.y + 18 * zoom);
+      ctx.fillStyle = tierHex;
+      ctx.fillText("⚡", point.x, point.y + 18 * zoom);
+      if (p.pct) {
+        ctx.font = `bold ${Math.max(11, Math.round(20 * zoom))}px sans-serif`;
+        ctx.strokeText(`+${Math.round(p.pct * 100)}%`, point.x, point.y + 46 * zoom);
+        ctx.fillStyle = tierHex;
+        ctx.fillText(`+${Math.round(p.pct * 100)}%`, point.x, point.y + 46 * zoom);
+      }
+      return;
+    }
     const spritePath = DIAGRAM_SPRITES[p.kind] || DIAGRAM_SPRITES.upgrade;
     const image = img(spritePath);
     if (image) {
-      const size = 32 * zoom;
+      // Crate bem maior (Ygor: ícone muito pequeno): 32 -> 96 (x zoom),
+      // ~44% da largura do tile, legível sem cobrir o tile inteiro.
+      const size = 96 * zoom;
       ctx.drawImage(image, point.x - size / 2, point.y - size / 2, size, size);
     } else {
       const fallbackColor = p.kind === "wild" ? "#eab308" : (p.kind === "weapon" ? "#e2e8f0" : "#d97706");
-      ell(p.x, p.y, 0.3, fallbackColor);
+      ell(p.x, p.y, 0.45, fallbackColor);
     }
   }]));
 
   VIEW.blocks?.forEach(b => list.push([dk(b.x, b.y), () => {
-    // Bloco de terra do Juggler: cubo isométrico de 1 tile, 1 nível de
-    // altura, subindo do chão nos primeiros ~0,3s (age vem no pack).
-    const ground = ws(b.x, b.y);
-    const w = ISO.W * zoom, h = ISO.H * zoom;
+    // Bloco de terra do Juggler (e muros de ruína, mesmo G.blocks): sprite
+    // de bloco de terra que já existe (grass_block), desenhado como um tile
+    // da camada seguinte (gz + 1), com a mesma fórmula do drawTile, subindo
+    // do chão nos primeiros ~0,3s (age vem no pack; ruína nasce age 99).
+    const point = ws(b.x, b.y, 1); // camada seguinte sobre o chão do tile
     const age = b.age ?? 99;
     const t = Math.min(1, age / 0.3);
     const rise = ISO.Z * zoom * (1 - (1 - t) * (1 - t)); // ease-out
-    const topY = ground.y - rise;
-    const left = [ground.x - w / 2, topY], right = [ground.x + w / 2, topY];
-    const front = [ground.x, topY + h / 2], back = [ground.x, topY - h / 2];
-    const poly = (pts, fill) => {
-      ctx.fillStyle = fill;
-      ctx.beginPath();
-      pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py));
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.stroke();
-    };
-    // faces laterais (terra): esquerda mais clara, direita mais escura
-    poly([left, front, [front[0], front[1] + rise], [left[0], left[1] + rise]], "#7a5636");
-    poly([front, right, [right[0], right[1] + rise], [front[0], front[1] + rise]], "#5b3f27");
-    // topo (grama)
-    poly([back, right, front, left], "#79b83a");
-    if (b.hp != null && b.hp <= 2) { // rachadura quando apanhou
+    const sink = ISO.Z * zoom - rise; // começa 1 camada abaixo e sobe
+    const image = img(`sprites/tiles/grass_block_${rotatedDirLetter("S", camRot())}.png`);
+    const width = 256 * zoom, spriteHeight = 352 * zoom;
+    const drawY = point.y + ISO.H * zoom / 2 + ISO.OFF * zoom - spriteHeight + sink;
+    if (image) {
+      ctx.drawImage(image, point.x - width / 2, drawY, width, spriteHeight);
+    } else {
+      diamond(point.x, point.y + sink, ISO.W * zoom, ISO.H * zoom, "#79b83a", "#0003");
+    }
+    if (b.hp != null && b.hp <= 2) { // rachadura quando apanhou, no topo do bloco
+      const topY = drawY + spriteHeight * 0.455; // centro do diamante do topo
+      const w = ISO.W * zoom, h = ISO.H * zoom;
       ctx.strokeStyle = "rgba(40,25,10,0.55)";
       ctx.beginPath();
-      ctx.moveTo(ground.x - w * 0.18, topY - h * 0.1);
-      ctx.lineTo(ground.x, topY + h * 0.12);
-      ctx.lineTo(ground.x + w * 0.15, topY - h * 0.05);
+      ctx.moveTo(point.x - w * 0.18, topY - h * 0.1);
+      ctx.lineTo(point.x, topY + h * 0.12);
+      ctx.lineTo(point.x + w * 0.15, topY - h * 0.05);
       ctx.stroke();
     }
   }]));
@@ -3134,18 +3461,24 @@ function render() {
   }]));
   (VIEW.slaves || []).forEach(slave => list.push([dk(slave.x, slave.y), () =>
     ell(slave.x, slave.y, 0.55, "#6b7280")]));
+  (VIEW.thrownMelee || []).forEach(item => list.push([dk(item.x, item.y), () => {
+    const point = ws(item.x, item.y, item.state === "dropped" ? 0 : 0.4);
+    if (item.state === "dropped") {
+      ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(point.x, point.y, 26 * zoom, 13 * zoom, 0, 0, Math.PI * 2);
+      ctx.stroke(); ctx.lineWidth = 1;
+    }
+    ctx.font = `${Math.max(14, 30 * zoom)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillText("🗡️", point.x, point.y);
+  }]));
   if (VIEW.alliedMech) list.push([dk(VIEW.alliedMech.x, VIEW.alliedMech.y), () =>
     drawMech({ ...VIEW.alliedMech, color: "#22c55e", mode: "mecha", wreck: 0, grown: false, aim: 0, id: "ally" })]);
   if (VIEW.anomaly?.specimen) list.push([dk(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y), () =>
     ell(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y, 0.6, "#92400e")]);
-  (VIEW.enemyMechs || []).forEach(mech => list.push([dk(mech.x, mech.y), () => {
-    drawMech({ ...mech, color: "#ef4444", mode: "mecha", wreck: 0, grown: false, id: "enemy-" + mech.id });
-    const point = ws(mech.x, mech.y);
-    ctx.fillStyle = "#000a";
-    ctx.fillRect(point.x - 30, point.y - 90 * zoom, 60, 6);
-    ctx.fillStyle = "#ef4444";
-    ctx.fillRect(point.x - 30, point.y - 90 * zoom, 60 * Math.max(0, mech.hp / mech.maxHp), 6);
-  }]));
+  (VIEW.enemyMechs || []).forEach(mech => list.push([dk(mech.x, mech.y), () =>
+    drawMech({ ...mech, color: "#ef4444", mode: "mecha", wreck: 0, grown: false, id: "enemy-" + mech.id })]));
   VIEW.players.forEach(player => {
     list.push([dk(player.x, player.y), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
@@ -3163,10 +3496,9 @@ function render() {
       const image = img(spritePath);
       if (image) {
         const worldAngle = shot.ang ?? 0;
-        const wx = Math.cos(worldAngle);
-        const wy = Math.sin(worldAngle);
-        const sx = (wx - wy) * (ISO.W / 2);
-        const sy = (wx + wy) * (ISO.H / 2);
+        const dirScreen = worldDirToScreen(Math.cos(worldAngle), Math.sin(worldAngle), camRot());
+        const sx = dirScreen.x * (ISO.W / 2);
+        const sy = dirScreen.y * ISO.H;
         const screenAngle = Math.atan2(sy, sx) + Math.PI / 2;
 
         // Rastro curto atrás do projétil, cor pelo tipo do feixe.
@@ -3245,15 +3577,21 @@ function render() {
       diamond(point.x, point.y, ISO.W * zoom * enemy.w, ISO.H * zoom * enemy.w, null, "#f00");
     });
   }
-  if (S.dev.nums) {
-    VIEW.fx.forEach(effect => {
-      const point = ws(effect.x, effect.y, 1 + (0.8 - effect.t));
-      ctx.fillStyle = effect.c;
-      ctx.font = "bold 14px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(effect.txt, point.x, point.y);
-    });
-  }
+  // Dano flutuante ligado por padrão pra todos (não é mais só dev).
+  // O toggle dev "Dano Flutuante" agora só soma os outros textos (IMPACTO…).
+  VIEW.fx.forEach(effect => {
+    if (!effect.damage && !effect.important && !S.dev.nums) return;
+    const crit = Math.max(0, Math.min(3, Math.floor(Number(effect.crit) || 0)));
+    const point = ws(effect.x, effect.y, 1 + (0.8 - effect.t));
+    ctx.font = `bold ${14 + crit * 3}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0,0,0,0.65)";
+    const text = `${effect.txt}${critSuffix(crit)}`;
+    ctx.strokeText(text, point.x, point.y);
+    ctx.fillStyle = effect.c; // crítico mantém a cor do dano
+    ctx.fillText(text, point.x, point.y);
+  });
   if (S.dev.fps) {
     ctx.fillStyle = "#0f0";
     ctx.font = "12px monospace";
@@ -3274,8 +3612,8 @@ function drawPulseArrow() {
   if (VIEW.phase !== "prep" && VIEW.phase !== "combat") return;
   const warning = VIEW.pulseWarnT > 0;
   if (!warning && !(VIEW.pulseLeft > 0)) return;
-  const dx = Math.cos(VIEW.pulseAngle), dy = Math.sin(VIEW.pulseAngle);
-  let sx = dx - dy, sy = (dx + dy) / 2; // mundo -> tela isométrica
+  const dirScreen = worldDirToScreen(Math.cos(VIEW.pulseAngle), Math.sin(VIEW.pulseAngle), camRot());
+  let sx = dirScreen.x, sy = dirScreen.y; // mundo -> tela, com a câmera girada
   const len = Math.hypot(sx, sy) || 1;
   sx /= len; sy /= len;
   const margin = 56;
@@ -3322,9 +3660,17 @@ function updateHUD(dt) {
   }[view.phase];
   $("h-wave").textContent = `Onda ${view.wave} • ${phaseText}`;
   const myInventory = view.players.find(player => player.id === S.myId)?.inventory;
-  $("h-loot").textContent = myInventory
-    ? `📦 ${myInventory.mat} Mat • 🧩 ${Object.values(myInventory.mobParts || {}).reduce((a, b) => a + b, 0)} partes`
-    : "";
+  if (myInventory) {
+    const parts = Object.values(myInventory.mobParts || {}).reduce((a, b) => a + b, 0);
+    const planetary = Object.values(myInventory.planetary || {}).reduce((a, b) => a + b, 0);
+    $("h-loot").innerHTML = `<span class="res-bar">`
+      + resChip(RESOURCE_ICONS.mat, "Mat", myInventory.mat)
+      + resChip(RESOURCE_ICONS.part, "partes", parts)
+      + (myInventory.pendingDiag
+          ? resChip(RESOURCE_ICONS.fragment, "diagramas", myInventory.pendingDiag) : "")
+      + (planetary ? resChip(RESOURCE_ICONS.planetary, "matéria-prima", planetary) : "")
+      + `</span>`;
+  } else $("h-loot").textContent = "";
 
   const me = myP();
   if (me) {
@@ -3347,7 +3693,9 @@ function updateHUD(dt) {
       ? `Renascendo em ${Math.ceil(me.respawn)}s`
       : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
         ` • Nv.${me.level ?? 10} • 🔋 ${me.energy ?? 0}/${me.maxEnergy ?? 150}`
-        + (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "") +
+        + (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "")
+        + (me.aura ? ` • ✨ Aura ${me.aura.name} (${me.aura.bonus}) ${Math.ceil(me.aura.t)}s` : "")
+        + (me.passiveCharges ? ` • ✖4 Passiva: ${me.passiveCharges} arma(s) carregada(s)` : "") +
         ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}` +
         (me.guardMax ? ` • ⚔️ Defesa ${me.guard || 0}/${me.guardMax}`
           + (me.guardPct != null ? ` (${me.guardPct}%${me.guardArcDeg ? `/${me.guardArcDeg}°` : ""}${me.guardReflectPct ? ` ↩️${me.guardReflectPct}%` : ""})` : "") : "");
@@ -3367,7 +3715,7 @@ function updateHUD(dt) {
     let promptText = "";
     if (me.mode === "pilot" && Math.hypot(me.x - active.x, me.y - active.y) < 2.2 && !me.wreck) {
       promptText = `${K().toggle} Entrar no mecha`;
-    } else if (towCount) {
+    } else if (towCount && me.mode === "mecha") {
       promptText = `${K().drop} Soltar carcaça(s)`;
     } else if (me.mode === "mecha" && view.carcasses.some(item => Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
       promptText = `${K().pickup} Rebocar carcaça`;
@@ -3738,9 +4086,90 @@ function resize() {
 
 addEventListener("resize", resize);
 
+// Área de testes: painel + ações ligadas nos caminhos reais do jogo.
+// Só é chamada em TEST_MODE (testes.html). Multiplayer desligado aqui:
+// solo/local, pra poder nenhum vazar pra partida de verdade.
+function setupTestPanel() {
+  for (const id of ["b-host", "b-join", "in-code"]) {
+    const node = $(id);
+    if (node) { node.disabled = true; node.title = "Multiplayer desligado na área de testes"; }
+  }
+  const actions = createTestActions({
+    biomeIds: Object.keys(BIOMES),
+    mechIds: Object.keys(MECHS),
+    mobTypes: Fish.ENEMY_TYPES,
+    vault,
+    saveVault,
+    log,
+    myId: S.myId,
+    getGame: () => G,
+    getPlayer: () => G?.players.find(player => player.id === S.myId) || null,
+    setPendingBiome: biome => { pendingTestBiome = biome; },
+    regenerateMap: biome => {
+      pendingTestBiome = biome;
+      getGameCtx().onNewMap(Math.random() * 1e9 | 0, biome, false);
+    },
+    rebuildPlayer: (mechType, level) => {
+      // createGameState limpa Fish.enemies: guarda e devolve os mobs.
+      const saved = [...Fish.enemies];
+      const fresh = createGameState([{
+        id: S.myId, name: myName(), mechType, pilotColor: vault.pilotColor,
+        vault: vaultSnapshot(), loadouts: mechLoadouts(mechType),
+        upgrades: upgradesSnapshot(), progression: { level, xp: 0 }
+      }], MAP, { Fish, Wep, MECHS, COLORS, PMAX }).players[0];
+      Fish.enemies.length = 0;
+      Fish.enemies.push(...saved);
+      return fresh;
+    },
+    setSelectedMech: mechType => {
+      S.selectedMech = mechType;
+      const sel = $("sel-mech");
+      if (sel) sel.value = mechType;
+    },
+    refreshLobby: () => {
+      refreshLobbyMechs();
+      if (!$("vault").classList.contains("hide")) renderVault();
+      if (!$("craft").classList.contains("hide")) renderCraft();
+    },
+    devAction,
+    startWave: number => startWave(getGameCtx(), number),
+    setGod: on => { S.dev.god = on; },
+    fill: {
+      crystalQ: CRYSTAL_Q, glandQ: GLAND_Q, fruitQ: ["podre", "perfeito", "raro"],
+      mobParts: Wep.MOB_PARTS.map(part => part.id), mobColors: Wep.MOB_COLORS,
+      weaponIds: Object.keys(Wep.WEAPONS)
+    }
+  });
+  document.body.appendChild(buildTestPanel({
+    version: GAME_VERSION,
+    biomes: Object.entries(BIOMES).map(([id, biome]) => ({ id, name: biome.nome })),
+    mechs: Object.values(MECHS).map(mech => ({ id: mech.id, name: mech.name })),
+    mobTypes: Fish.ENEMY_TYPES,
+    actions,
+    getStatus: () => {
+      const player = G?.players.find(item => item.id === S.myId);
+      return {
+        inGame: !!G, god: S.dev.god, pendingBiome: pendingTestBiome,
+        biomeId: MAP?.biome || null, biomeName: MAP?.biomeName || null,
+        wave: G?.wave ?? 0, phase: G?.phase || "lobby",
+        mobs: G ? G.enemies.length + G.enemyMechs.length : 0,
+        mechType: player?.mechType || S.selectedMech,
+        level: player?.level ?? progressionOf(S.selectedMech).level
+      };
+    },
+    startSolo: () => {
+      if (G) return log("🧪 Já está em partida. Volte ao lobby pra recomeçar.", "#fbbf24");
+      $("b-solo").click();
+    },
+    backToLobby: () => location.reload()
+  }));
+  log("🧪 Área de testes ativa — cofre separado, multiplayer desligado.", "#7dd3fc");
+}
+
 (async function boot() {
   resize();
   buildUI();
+  if (TEST_MODE) setupTestPanel();
   installAudioUnlock();
   const muteBtn = document.createElement("button");
   muteBtn.id = "mute-btn";

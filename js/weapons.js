@@ -1,4 +1,7 @@
+import MELEE_EDITOR_DATA from "./melee-weapons-data.js";
+
 export const SIZES = {
+  P: { id: "P", name: "Pistola" },
   S: { id: "S", name: "Pequena" },
   M: { id: "M", name: "Média" },
   L: { id: "L", name: "Grande" },
@@ -54,17 +57,7 @@ export const WEAPONS = {
   "blaster-o": { id: "blaster-o", name: "Obliterador Flak", size: "X", kind: "ranged", sprite: "sprites/gun/blaster-o.png", bulletSprite: "sprites/effects/laserRed14.png", type: "spread", count: 14, spreadAngle: 0.55, dmg: 24, fireRate: 1.1, range: 1.3, spd: 16, magSize: 80, reloadTime: 0.5, reloadType: "bullet", coneDeg: 63, tags: ["heavy", "explosive", "area"] },
   "blaster-p": { id: "blaster-p", name: "Pulverizador Titan", size: "X", kind: "ranged", sprite: "sprites/gun/blaster-p.png", bulletSprite: "sprites/effects/laserGreen02.png", type: "projectile", dmg: 28, fireRate: 0.08, range: 1.8, spd: 24, magSize: 1000, reloadTime: 0.05, reloadType: "belt", coneDeg: 8, tags: ["heavy", "ranged", "kinetic"] },
   "blaster-q": { id: "blaster-q", name: "Quasar Sniper", size: "L", kind: "ranged", sprite: "sprites/gun/blaster-q.png", bulletSprite: "sprites/effects/laserBlue12.png", type: "projectile", dmg: 110, fireRate: 1.3, range: 2.8, spd: 32, pierce: 2, magSize: 50, reloadTime: 2.2, reloadType: "magazine", coneDeg: 0.5, tags: ["tech", "ranged", "energy"] },
-  "blaster-r": { id: "blaster-r", name: "Railgun Ruína", size: "X", kind: "ranged", sprite: "sprites/gun/blaster-r.png", bulletSprite: "sprites/effects/laserBlue12.png", type: "projectile", dmg: 240, fireRate: 2.2, range: 3.2, spd: 36, pierce: 5, magSize: 30, reloadTime: 4.0, reloadType: "magazine", coneDeg: 0, tags: ["tech", "ranged", "energy"] },
-  // Defesa ao bloquear (Ygor 2026-12-22): guardPct = % do dano que a barra
-  // segura (menor defende menos, maior defende mais, exaltada/X 100%);
-  // guardReflectPct = % do dano defendido que volta pra quem atacou
-  // (varia por arma, em torno da metade: umas mais, outras menos).
-  // guardArcDeg = arco frontal de defesa em graus (menor arma, menor
-  // arco; maior arma, maior arco) — só defende atacante dentro dele.
-  "melee-a": { id: "melee-a", name: "Lâmina Curta", size: "S", kind: "melee", type: "melee", guardPct: 50, guardReflectPct: 40, guardArcDeg: 70, dmg: 45, fireRate: 0.45, reach: 2.2, arc: 1.6, knockback: 3, magSize: 999, reloadTime: 0, reloadType: "none", tags: ["melee", "kinetic"] },
-  "melee-b": { id: "melee-b", name: "Machado de Assalto", size: "M", kind: "melee", type: "melee", guardPct: 70, guardArcDeg: 100, dmg: 95, fireRate: 0.75, reach: 2.6, arc: 1.9, knockback: 6, magSize: 999, reloadTime: 0, reloadType: "none", tags: ["melee", "kinetic", "heavy"] },
-  "melee-c": { id: "melee-c", name: "Martelo Sísmico", size: "L", kind: "melee", type: "melee", guardPct: 85, guardArcDeg: 140, dmg: 190, fireRate: 1.15, reach: 3.1, arc: 2.2, knockback: 11, magSize: 999, reloadTime: 0, reloadType: "none", tags: ["melee", "kinetic", "heavy", "area"] },
-  "melee-d": { id: "melee-d", name: "Espada de Singularidade", size: "X", kind: "melee", type: "melee", guardPct: 100, guardReflectPct: 70, guardArcDeg: 180, dmg: 420, fireRate: 1.6, reach: 3.8, arc: 2.6, knockback: 18, magSize: 999, reloadTime: 0, reloadType: "none", tags: ["melee", "energy", "heavy"] }
+  "blaster-r": { id: "blaster-r", name: "Railgun Ruína", size: "X", kind: "ranged", sprite: "sprites/gun/blaster-r.png", bulletSprite: "sprites/effects/laserBlue12.png", type: "projectile", dmg: 240, fireRate: 2.2, range: 3.2, spd: 36, pierce: 5, magSize: 30, reloadTime: 4.0, reloadType: "magazine", coneDeg: 0, tags: ["tech", "ranged", "energy"] }
 };
 
 // Configurações de armas por mecha ficam em mechs.js (MECHS[x].configs)
@@ -102,7 +95,8 @@ export function canFitWeapons(weaponIds, config) {
   if (defs.some(def => !kinds.includes(def.kind || "ranged"))) return false;
   return configCompositions(config).some(comp =>
     weaponIds.length <= comp.slots &&
-    defs.every(def => comp.weaponSize.includes(def.size)));
+    defs.every(def => comp.weaponSize.includes(def.size)
+      || (def.size === "P" && comp.weaponSize.includes("S")))); // P (pistola) cabe em slot S
 }
 
 export function getWeaponTags(weaponIds) {
@@ -135,3 +129,191 @@ export function weaponAngleDeg(def) {
   if (def.kind === "melee") return Math.round((def.arc || 0) * 180 / Math.PI);
   return Math.round(coneDegFor(def) * 10) / 10;
 }
+
+// ===== Melee: classificação (Ygor 2026-12-24) =====
+// Tamanhos melee: S small, M medium, L large, X exalted. P não se
+// cria: é a postura de pistola que já existe (Ygor 2026-12-24).
+// Tipos e facções fabricantes abaixo; arco de ataque padrão por tipo e
+// perfil de dano por distância são ASSUMIDOS (aguardando o Ygor): a arma
+// do editor sobrescreve arco, aparo, dano por área e guarda.
+export const MELEE_SIZES = {
+  P: "Pistola", S: "Small", M: "Medium", L: "Large", X: "Exalted"
+};
+export const MELEE_FACTIONS = {
+  roboticos: "Robóticos", ancestrais: "Ancestrais", exploradores: "Exploradores",
+  // Fabricante alienígena (Ygor 2026-12-24): nome decidido por ele,
+  // "Xenos". Trocar aqui muda código/UI inteiro — o id "forasteiros" fica.
+  forasteiros: "Xenos"
+};
+// dist: multiplicador de dano por faixa do alcance (perto <=40%,
+// meio <=75%, longe >75% do reach). Lança forte longe, faca forte perto.
+export const MELEE_TYPES = {
+  "faca":          { name: "Faca",          arcDeg: 70,  dist: [1.3, 1.0, 0.7] },
+  "lamina-leve":   { name: "Lâmina leve",   arcDeg: 100, dist: [1.15, 1.0, 0.85] },
+  "lamina-pesada": { name: "Lâmina pesada", arcDeg: 130, dist: [0.85, 1.0, 1.15] },
+  "espada":        { name: "Espada",        arcDeg: 120, dist: [1.0, 1.1, 1.0] },
+  "gancho":        { name: "Gancho",        arcDeg: 80,  dist: [0.8, 1.0, 1.25] },
+  "arremesso":     { name: "Arremesso",     arcDeg: 60,  dist: [0.7, 0.9, 1.2] },
+  "lanca":         { name: "Lança",         arcDeg: 50,  dist: [0.6, 0.9, 1.3] },
+  "escudo":        { name: "Escudo",        arcDeg: 90,  dist: [1.1, 1.0, 0.8] },
+  "baioneta":      { name: "Baioneta",      arcDeg: 45,  dist: [0.75, 1.0, 1.2] },
+  "ferramental":   { name: "Ferramental",   arcDeg: 90,  dist: [1.0, 1.0, 1.0] },
+  "machado":       { name: "Machado",       arcDeg: 110, dist: [0.85, 1.05, 1.15] },
+  "perfurador":    { name: "Perfurador",    arcDeg: 40,  dist: [0.7, 1.0, 1.25] },
+  "espinhos":      { name: "Espinhos",      arcDeg: 140, dist: [1.2, 1.0, 0.8] },
+  "soqueiras":     { name: "Soqueiras",     arcDeg: 80,  dist: [1.35, 1.0, 0.65] },
+  "martelos":      { name: "Martelos",      arcDeg: 140, dist: [0.8, 1.0, 1.2] },
+  "hastes":        { name: "Hastes",        arcDeg: 100, dist: [0.85, 1.1, 1.05] }
+};
+export const meleeTypeOf = def => MELEE_TYPES[def?.meleeType] || null;
+// Arco de ataque em graus: arcDeg da arma > arc (rad) existente > padrão do tipo.
+export function attackArcDeg(def) {
+  if (!def || def.kind !== "melee") return 0;
+  if (def.arcDeg != null) return def.arcDeg;
+  if (def.arc != null) return Math.round(def.arc * 180 / Math.PI);
+  return meleeTypeOf(def)?.arcDeg ?? 90;
+}
+// Ângulo de aparo (Ygor 2026-12-24): padrão pela fórmula
+// (180 - arco de ataque) / 2, mas a arma do editor pode trazer
+// parryArcDeg próprio (ele pediu poder alterar manualmente).
+export const parryArcDeg = def => def?.parryArcDeg != null
+  ? Math.max(0, Math.min(360, Number(def.parryArcDeg) || 0))
+  : Math.max(0, (180 - attackArcDeg(def)) / 2);
+export const parryFormulaDeg = def =>
+  Math.max(0, (180 - attackArcDeg(def)) / 2);
+// Área de guarda por estado (editor): parado / andando / em guarda
+// andando. Sem guardAngles na arma, vale o ângulo de aparo nos três.
+export const GUARD_STATES = ["still", "walking", "guardWalking"];
+export function guardAngleDeg(def, state = "still") {
+  const angles = def?.guardAngles;
+  if (angles && angles[state] != null)
+    return Math.max(0, Math.min(360, Number(angles[state]) || 0));
+  return parryArcDeg(def);
+}
+// Faixa de distância dentro do alcance: 0 perto, 1 meio, 2 longe.
+export const meleeDistanceBand = (def, dist) => {
+  const frac = def?.reach ? dist / def.reach : 0;
+  return frac <= 0.4 ? 0 : frac <= 0.75 ? 1 : 2;
+};
+// Dano por área: distPct da arma do editor ([perto, meio, longe] em %)
+// manda; sem ele, perfil assumido do tipo.
+export const meleeDistanceFactor = (def, dist) => {
+  const band = meleeDistanceBand(def, dist);
+  if (Array.isArray(def?.distPct) && def.distPct[band] != null)
+    return Math.max(0, Number(def.distPct[band]) || 0) / 100;
+  return meleeTypeOf(def)?.dist[band] ?? 1;
+};
+// Afinidade mecha x tipo de melee (ASSUMIDA, pro Ygor corrigir):
+// +15% de dano com arma de tipo afim.
+export const MELEE_AFFINITY_BONUS = 0.15;
+export const MECH_MELEE_AFFINITY = {
+  Juggler: ["escudo", "martelos", "hastes"],
+  Roamer: ["faca", "lamina-leve", "gancho"],
+  Skipper: ["faca", "lamina-leve", "baioneta"],
+  Watcher: ["lanca", "perfurador", "hastes"],
+  Teacher: ["ferramental", "gancho", "espinhos"],
+  Stinger: ["faca", "espinhos", "soqueiras"],
+  Islander: ["hastes", "martelos", "lamina-pesada"],
+  Opressor: ["arremesso", "lamina-leve", "gancho"]
+};
+export const mechHasAffinity = (mechType, def) =>
+  !!def?.meleeType && (MECH_MELEE_AFFINITY[mechType] || []).includes(def.meleeType);
+export const affinityFactor = (mechType, def) =>
+  mechHasAffinity(mechType, def) ? 1 + MELEE_AFFINITY_BONUS : 1;
+export const mechsWithAffinity = def => Object.keys(MECH_MELEE_AFFINITY)
+  .filter(mechType => mechHasAffinity(mechType, def));
+
+// ===== Armas do Editor de Armas Melee (Ygor 2026-12-24) =====
+// As melee antigas (Lâmina Curta, Machado, Martelo, Espada) foram
+// apagadas a pedido dele: as novas nascem no editor e entram pelo
+// arquivo js/melee-weapons-data.js (exportado pelo editor). Tamanhos
+// de criação só S/M/L/X — P é a postura de pistola que já existe.
+// special (efeito especial) é guardado como anotação: ainda SEM
+// efeito no jogo (o editor avisa isso na tela).
+const slugify = text => String(text || "arma-melee").normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "arma-melee";
+const num = (value, fallback, min, max) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+};
+export const MELEE_STEP_BASE_TIME = { S: 0.5, M: 1, L: 1.5, X: 2 };
+export function normalizeMeleeWeapon(raw, takenIds = new Set()) {
+  if (!raw || typeof raw !== "object") return null;
+  const name = String(raw.name || "").trim();
+  if (!name) return null;
+  let id = slugify(raw.id || name);
+  if (!id.startsWith("melee-")) id = "melee-" + id;
+  let unique = id, suffix = 2;
+  while (takenIds.has(unique) || WEAPONS[unique]) unique = `${id}-${suffix++}`;
+  id = unique;
+  const size = ["S", "M", "L", "X"].includes(raw.size) ? raw.size : "S";
+  const meleeType = MELEE_TYPES[raw.meleeType] ? raw.meleeType : "faca";
+  const faction = MELEE_FACTIONS[raw.faction] ? raw.faction : "exploradores";
+  const arcDeg = num(raw.arcDeg, MELEE_TYPES[meleeType].arcDeg, 5, 720); // pode passar de 360 (giro + voltas)
+  const reach = num(raw.reach, 2.2, 0.5, 8);
+  const sequence = (Array.isArray(raw.sequence) && raw.sequence.length
+    ? raw.sequence : [{}]).slice(0, 12).map(step => ({
+      dirDeg: num(step?.dirDeg, 0, -180, 180),
+      shape: step?.shape === "line" ? "line" : "arc",
+      arcDeg: num(step?.arcDeg, arcDeg, 5, 720),
+      width: num(step?.width, 1, 0.2, 6),
+      reach: num(step?.reach, reach, 0.5, 10),
+      dmgMult: num(step?.dmgMult, 1, 0, 5),
+      // Sentido da varredura do golpe: "cw" horário, "ccw" anti-horário.
+      sweep: step?.sweep === "ccw" ? "ccw" : "cw",
+      // Tempo do golpe (s). Base por tamanho: S 0,5 / M 1 / L 1,5 /
+      // X 2 (X assumido) — editor parte da base, golpe edita depois.
+      time: num(step?.time, MELEE_STEP_BASE_TIME[size], 0.1, 10)
+    }));
+  const throwableRaw = raw.throwable || {};
+  return {
+    id, name, size, kind: "melee", type: "melee", meleeType, faction,
+    guardPct: num(raw.guardPct, { S: 50, M: 70, L: 85, X: 100 }[size], 0, 100),
+    guardReflectPct: num(raw.guardReflectPct, 0, 0, 100),
+    dmg: num(raw.dmg, 50, 1, 5000),
+    // Cadência total = soma dos tempos da sequência (documentado).
+    fireRate: Math.round(sequence.reduce((sum, step) => sum + step.time, 0) * 100) / 100,
+    reach, arcDeg, arc: arcDeg * Math.PI / 180,
+    parryArcDeg: raw.parryArcDeg != null
+      ? num(raw.parryArcDeg, Math.max(0, (180 - arcDeg) / 2), 0, 360) : null,
+    knockback: num(raw.knockback, 4, 0, 30),
+    distPct: Array.isArray(raw.distPct)
+      ? [0, 1, 2].map(i => num(raw.distPct[i], 100, 0, 500)) : null,
+    guardAngles: raw.guardAngles && typeof raw.guardAngles === "object" ? {
+      still: num(raw.guardAngles.still, Math.max(0, (180 - arcDeg) / 2), 0, 360),
+      walking: num(raw.guardAngles.walking, Math.max(0, (180 - arcDeg) / 2), 0, 360),
+      guardWalking: num(raw.guardAngles.guardWalking, Math.max(0, (180 - arcDeg) / 2), 0, 360)
+    } : null,
+    sequence,
+    throwable: {
+      enabled: !!throwableRaw.enabled,
+      returns: throwableRaw.returns !== false,
+      onNoReturn: ["cai", "quebra", "some"].includes(throwableRaw.onNoReturn)
+        ? throwableRaw.onNoReturn : "cai",
+      range: num(throwableRaw.range, 8, 2, 20),
+      dmgMult: num(throwableRaw.dmgMult, 1, 0, 5)
+    },
+    special: raw.special && typeof raw.special === "object" ? {
+      trigger: String(raw.special.trigger || ""),
+      effect: String(raw.special.effect || ""),
+      text: String(raw.special.text || "")
+    } : null,
+    fromEditor: true,
+    magSize: 999, reloadTime: 0, reloadType: "none",
+    tags: ["melee", "kinetic"]
+  };
+}
+export function meleeDefsFromEditorJson(data) {
+  const list = Array.isArray(data) ? data : (data?.weapons || []);
+  const taken = new Set();
+  const defs = [];
+  for (const raw of list) {
+    const def = normalizeMeleeWeapon(raw, taken);
+    if (def) { taken.add(def.id); defs.push(def); }
+  }
+  return defs;
+}
+// Registra as armas do arquivo de dados no catálogo do jogo.
+export const EDITOR_MELEE_DEFS = meleeDefsFromEditorJson(MELEE_EDITOR_DATA);
+for (const def of EDITOR_MELEE_DEFS) WEAPONS[def.id] = def;

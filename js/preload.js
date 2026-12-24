@@ -36,25 +36,36 @@ export function lobbyPreloadPaths({ mechs, weapons }) {
 // prioridade: chão primeiro (é o que aparece na entrada), resto depois.
 export function phasePreloadPaths({ map, weapons, fishPrefix = "sprites/actors/enemies/fish_" }) {
   const tiles = new Set();
+  // Câmera giratória: a variante exibida gira com o ângulo, então pré-carrega
+  // as 4 direções de cada base usada no mapa (todas existem no repo).
+  const addTileAllDirs = base => {
+    for (const dir of "NESW") tiles.add(`sprites/tiles/${base}_${dir}.png`);
+  };
   for (const layer of map?.layers || []) {
     for (const row of layer || []) {
       for (const cell of row || []) {
-        if (cell?.base && cell?.dir) tiles.add(`sprites/tiles/${cell.base}_${cell.dir}.png`);
+        if (cell?.base && cell?.dir) addTileAllDirs(cell.base);
       }
     }
   }
   for (const deco of map?.decor || []) {
-    if (deco?.kind && deco?.dir) tiles.add(`sprites/tiles/${deco.kind}_${deco.dir}.png`);
+    if (deco?.kind && deco?.dir) addTileAllDirs(deco.kind);
   }
   // Cultivo: domo e furrows nascem durante a fase, fora das camadas do mapa.
   for (const kind of ["dome", "dome_small", "furrow", "furrow_crop", "furrow_cropWheat", "furrow_end"]) {
     for (const dir of "NESW") tiles.add(`sprites/tiles/${kind}_${dir}.png`);
   }
+  // Bloco de terra do Juggler/ruínas: sprite grass_block, pode nascer em
+  // qualquer mapa mesmo se o bioma não usa esse tile no chão.
+  addTileAllDirs("grass_block");
 
   const actors = [];
-  for (const dir of [0, 1, 3]) {
+  // Piloto: 5 vistas (0 costas NE, 1 perfil E, 2 frente SE, 3 frente S,
+  // 4 frente SW; flip cobre NW/W). Human_4_Run7..9 não existem no repo.
+  for (const dir of [0, 1, 2, 3, 4]) {
     actors.push(`sprites/actors/agent/Human_${dir}_Idle0.png`);
-    for (let f = 0; f < 10; f++) actors.push(`sprites/actors/agent/Human_${dir}_Run${f}.png`);
+    const frames = dir === 4 ? 7 : 10;
+    for (let f = 0; f < frames; f++) actors.push(`sprites/actors/agent/Human_${dir}_Run${f}.png`);
   }
   for (const color of ["pink", "blue", "orange", "green", "red"]) {
     actors.push(`${fishPrefix}${color}.png`, `${fishPrefix}${color}_outline.png`,

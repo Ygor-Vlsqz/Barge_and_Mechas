@@ -36,7 +36,11 @@ const CFG = {
     pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: false, group: "util" },
     drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
     toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: ["KeyF"],             hold: false, group: "util" },
-    melee:    { shape: "button_bean",         highlight: "button_bean_highlight",            label: "⚔️",                key: "V",      codes: ["KeyV"],             hold: false, group: "combat" }
+    melee:    { shape: "button_bean",         highlight: "button_bean_highlight",            label: "⚔️",                key: "V",      codes: ["KeyV"],             hold: false, group: "combat" },
+    // Câmera giratória local (R/T). codes vazio de propósito: quem escuta
+    // R/T é o input-manager (gira na hora); aqui é só clique + selo da tecla.
+    camLeft:  { shape: "button_circle",       highlight: "button_circle_highlight",          label: "↺",                 key: "R",      codes: [],                   hold: false, group: "cam" },
+    camRight: { shape: "button_circle",       highlight: "button_circle_highlight",          label: "↻",                 key: "T",      codes: [],                   hold: false, group: "cam" }
   },
   topBar: {
     prev:   { shape: "direction_left",  key: "Z", codes: ["KeyZ"] },
@@ -450,6 +454,8 @@ export const pcHud = {
       special2: !!state.held.special2,
       special3: !!state.held.special3,
       toggle: !!state.edges.toggle,
+      camLeft: !!state.edges.camLeft,
+      camRight: !!state.edges.camRight,
       pickup: !!state.edges.pickup,
       drop: !!state.edges.drop,
       jump: !!state.edges.jump,

@@ -1,20 +1,222 @@
+// Inimigos (mobs) e IA — roda só no host (world.js chama Fish.update).
+//
+// IA (2026-12-24, pedido do Ygor "tudo isso"; valores ASSUMIDOS marcados):
+// - Desvio de obstáculos: steering barato (7 sondas à frente) + detecção de
+//   travamento com desvio lateral temporário. Sem pathfinding. Regra de
+//   pedra do mob: pedra bloqueia mob sempre (blocked() sem mechTiles —
+//   pedra menor que o mecha só libera o MECHA, Pacote B); árvore bloqueia;
+//   água não bloqueia nem lentifica mob (são peixes), mas o steering
+//   prefere rota seca; terreno/altura bloqueia via blocked() (fromHeight).
+// - Flanco: parte dos mobs (flankSide ±1 sorteado no spawn) aproxima por
+//   ponto lateral que converge ao chegar perto; resto vai de frente.
+// - Aggro por proximidade: jogador (mecha/piloto) dentro do raio do tipo
+//   vira alvo mesmo se barcaça/furrow estiver mais perto. Verde (passivo)
+//   não ataca por proximidade: só afasta se encostarem nele.
+// - Fuga com HP baixo: mob MELEE (range <= 1.5: rosa/azul/verde) NUNCA
+//   foge por HP baixo (Ygor 2026-12-24) — fica e luta. Só o laranja
+//   (atirador) recua atirando com HP <35% (kite, ASSUMIDO); vermelho
+//   NUNCA foge; elite e líder NUNCA fogem. Azul (Ygor 2026-12-24): sem
+//   perigo fica batendo sem recuar; confrontado (tomou dano de jogador),
+//   persegue quem bateu nele até o fim — memória permanente, sem recuo.
+// - Separação do jogador (Ygor 2026-12-24): mob não fica sobreposto ao
+//   jogador (mesmo tile = jogador não acerta). Após mover, é empurrado
+//   pra distância mínima = raio do jogador + metade do corpo do mob +
+//   PLAYER_SEPARATION_GAP; continua dentro do alcance melee, então
+//   segue batendo. Separação leve entre mobs também (não empilhar).
+// - Memória de agressor: quem causou dano é o alvo por AGGRO_MEMORY_T
+//   segundos (renova a cada dano); depois volta ao alvo normal. Exceção:
+//   azul confrontado guarda o agressor pra sempre (até um dos dois morrer).
+// - Líder: bando rosa sempre tem 1 líder; spawn de pulso de wave de outros
+//   tipos (exceto verde) tem LEADER_CHANCE de nascer líder e adotar até 6
+//   mobs próximos sem líder; mob novo perto de líder vivo entra no grupo.
+//   Grupo usa o alvo do líder (exceto agressor próprio ou jogador colado)
+//   e ganha buff leve perto dele (+15% velocidade, +10% dano — ASSUMIDO).
+//   Líder: +60% HP, +20% dano, corpo 35% maior (ASSUMIDO), nunca foge,
+//   vai de frente (grupo flanqueia). Visual: coroa + anel dourado
+//   tracejado (aura de elite é brilho colorido — não confunde).
+//   Morte do líder: grupo perde o buff na hora, dispersa por
+//   LEADER_DISPERSE_T segundos (cada um pra um lado, sem atacar) e depois
+//   volta a atacar normalmente (Ygor 2026-12-24: dispersão temporária).
+// - Rosa misto: elite é sorteado por mob do bando, não pro bando inteiro
+//   (forcedElite da área de testes continua mandando em todos).
+// - Pacificado (Islander/anomalia) agora é respeitado pela IA: não persegue
+//   nem ataca, só vagueia devagar e afasta de quem encosta. Antes a flag
+//   existia mas a IA ignorava (comportamento sem sentido corrigido).
+// - slowTimer (frio da Opressor) agora lentifica de verdade: 40% mais
+//   lento enquanto dura (ASSUMIDO; antes era setado e nunca lido).
 const MAX_MULTIPLIER = 10;
 
+export const AGGRO_MEMORY_T = 6;      // s lembrando quem causou dano (assumido)
+export const FLEE_T = 3;              // s fugindo antes de voltar (assumido)
+export const FLEE_CD = 9;             // s até poder fugir de novo (assumido)
+export const FLANK_CHANCE = 0.45;     // fração que flanqueia (assumido)
+export const LEADER_CHANCE = 0.22;    // spawn solo de wave virar líder (assumido)
+export const LEADER_RADIUS = 12;      // tiles: buff/coordenação do líder
+export const LEADER_MAX_FOLLOWERS = 6;
+export const LEADER_BUFF_SPEED = 1.15; // assumido
+export const LEADER_BUFF_DMG = 1.10;   // assumido
+export const LEADER_DISPERSE_T = 4;    // s disperso após morte do líder (assumido)
+export const SLOW_FACTOR = 0.6;        // velocidade com slowTimer ativo (assumido)
+export const PLAYER_SEPARATION_GAP = 0.1; // folga além dos corpos (assumido)
+
+// Aura dos elites (Ygor 2026-12-24): cor fria = vulnerável a corpo a
+// corpo; cor quente = vulnerável a tiro. Cores são as dos cristais.
+// Classificação fria/quente das secundárias é ASSUMIDA: verde e roxo
+// frias, laranja quente. Variantes (obsidiana/opala/opaco/ágata) não são
+// cores de aura. Dano errado: elite toma 45% (Ygor). Nem todo elite tem
+// aura (AURA_ELITE_CHANCE, assumido). Aura fixa (não muda de cor) dá
+// bônus de 20%; aura que muda de cor dá 30% (Ygor 2026-12-24). O bônus
+// NÃO transfere ao acertar: ao morrer, o elite com aura derruba um ícone
+// de raio no chão; quem passar por cima (quem matou ou aliado) pega o
+// bônus por 10s — ver world.js.
+export const AURA_WRONG_FACTOR = 0.45; // dano errado entra a 45% (Ygor)
+export const AURA_PLAYER_T = 10;       // s de aura no jogador (Ygor)
+export const AURA_CYCLE_T = 14;        // s com a mesma cor antes de apagar (assumido)
+export const AURA_OFF_T = 4;           // s sem aura entre cores (assumido)
+export const AURA_ELITE_CHANCE = 0.4;  // fração dos elites com aura (assumido)
+export const AURA_CHANGING_CHANCE = 0.5; // das auras, fração que muda de cor (assumido)
+export const AURA_FIXED_BONUS = 0.2;   // bônus da aura fixa (Ygor)
+export const AURA_CHANGING_BONUS = 0.3; // bônus da aura que muda (Ygor)
+export const AURA_PICKUP_T = 20;       // s do ícone de raio no chão (assumido)
+export const AURA_REDUCED_BONUS = 0.1; // bônus reduzido: apagada/jeito errado (Ygor)
+export const AURA_REDUCED_CHANCE = 0.25; // chance do ícone reduzido (Ygor)
+export const AURA_HUNT_RADIUS = 14;    // tiles: caça a quem está com arma errada (assumido)
+// Tier do ícone pelo bônus (Ygor 2026-12-24): bronze 10, prata 20, ouro 30.
+export const AURA_TIERS = {
+  bronze: { id: "bronze", name: "Bronze", hex: "#cd7f32" },
+  prata:  { id: "prata",  name: "Prata",  hex: "#d7dde8" },
+  ouro:   { id: "ouro",   name: "Ouro",   hex: "#ffd700" }
+};
+export const auraTierForPct = pct =>
+  pct >= 0.3 ? AURA_TIERS.ouro : pct >= 0.2 ? AURA_TIERS.prata : AURA_TIERS.bronze;
+export const AURA_COLORS = [
+  { id: "azul",    name: "Azul",    hex: "#38bdf8", temp: "cold", vuln: "melee",
+    bonus: "HP máximo" },
+  { id: "verde",   name: "Verde",   hex: "#34d399", temp: "cold", vuln: "melee",
+    bonus: "regeneração de HP" },
+  { id: "roxo",    name: "Roxo",    hex: "#a78bfa", temp: "cold", vuln: "melee",
+    bonus: "chance de crítico" },
+  { id: "vermelho", name: "Vermelho", hex: "#f87171", temp: "warm", vuln: "ranged",
+    bonus: "velocidade de movimento" },
+  { id: "laranja", name: "Laranja", hex: "#fb923c", temp: "warm", vuln: "ranged",
+    bonus: "explosão em área nos acertos" },
+  { id: "amarelo", name: "Amarelo", hex: "#facc15", temp: "warm", vuln: "ranged",
+    bonus: "dano" }
+];
+export const auraById = id => AURA_COLORS.find(a => a.id === id) || null;
+export const auraBonusPct = e => e?.auraChanging ? AURA_CHANGING_BONUS : AURA_FIXED_BONUS;
+export function auraBonusText(def, pct) {
+  const p = Math.round(pct * 100);
+  return def.id === "verde" ? `regenera ${p}% do HP máximo em 10s`
+    : def.id === "roxo" ? `${p}% de chance de crítico (+${p}% de dano)`
+    : def.id === "laranja" ? `acertos explodem: ${p}% do dano em área`
+    : `+${p}% ${def.bonus}`;
+}
+// Rola se o elite tem aura e se ela muda de cor (uma vez por elite).
+export function rollEliteAura(e, rng = Math.random) {
+  e.auraRolled = true;
+  e.auraHas = rng() < AURA_ELITE_CHANCE;
+  e.auraChanging = e.auraHas && rng() < AURA_CHANGING_CHANCE;
+  e.firstAuraId = null; e.auraLedger = {}; e.auraDeath = null;
+  if (e.auraHas) assignAura(e, null); else { e.aura = null; e.auraOffT = 0; }
+  return e.auraHas;
+}
+
+// Sorteia aura nova (diferente da anterior quando dá) e liga no mob.
+export function assignAura(e, excludeId = e.lastAuraId) {
+  const pool = AURA_COLORS.filter(a => a.id !== excludeId);
+  const aura = pool[Math.floor(Math.random() * pool.length)];
+  e.aura = aura.id;
+  e.lastAuraId = aura.id;
+  if (!e.firstAuraId) e.firstAuraId = aura.id; // primeira cor (queda apagada)
+  e.auraT = AURA_CYCLE_T;
+  e.auraOffT = 0;
+  return aura;
+}
+
+// Registro do que cada jogador fez no mob com aura (Ygor 2026-12-24):
+// por jogador, acertos/dano certos e errados (relativos à aura ativa no
+// momento; aura apagada conta só por tipo, sem certo/errado).
+export function recordAuraHit(e, playerId, kind, amount) {
+  if (!e?.auraHas || !playerId || (kind !== "melee" && kind !== "ranged")) return null;
+  const led = (e.auraLedger ||= {})[playerId]
+    ||= { right: 0, wrong: 0, rightDmg: 0, wrongDmg: 0, melee: 0, ranged: 0, lastKind: null };
+  led[kind]++; led.lastKind = kind;
+  const def = e.aura ? auraById(e.aura) : null;
+  if (def) {
+    if (kind === def.vuln) { led.right++; led.rightDmg += amount || 0; }
+    else { led.wrong++; led.wrongDmg += amount || 0; }
+  }
+  return led;
+}
+// Queda do ícone ao morrer (Ygor 2026-12-24): aura ativa + golpe final
+// do tipo certo = garantido (20% fixa / 30% que muda). Aura apagada ou
+// golpe final do tipo errado (incl. "other"/desconhecido) = 25% de
+// chance de ícone de 10% na PRIMEIRA cor da aura. Sem aura: nada.
+export function auraDropFor(e, rng = Math.random) {
+  if (!e?.elite || !e.auraHas) return null;
+  const death = e.auraDeath || {};
+  const activeId = death.auraId ?? e.aura;
+  if (activeId && death.right) {
+    const pct = auraBonusPct(e);
+    return { aura: activeId, pct, tier: auraTierForPct(pct).id, changing: !!e.auraChanging };
+  }
+  if (rng() >= AURA_REDUCED_CHANCE) return null;
+  const aura = e.firstAuraId || e.lastAuraId || activeId;
+  if (!aura) return null;
+  return { aura, pct: AURA_REDUCED_BONUS, tier: "bronze", changing: !!e.auraChanging };
+}
+// Alvo da caça da aura: jogador com a arma ATUAL do tipo errado pra aura
+// ativa, dentro de AURA_HUNT_RADIUS. Entre eles, quem mais errou (ledger:
+// dano errado - dano certo); empate/sem ledger: o mais perto. "Arma
+// atual" vem no alvo (t.weaponKind ou t.p.currentWeaponKind): modo corpo
+// a corpo em uso = melee; fora dele, tiro se a config tem arma de tiro,
+// senão melee (ver world.js currentWeaponKindOf).
+export function auraHuntTarget(e, players) {
+  if (!e?.elite || !e.aura) return null;
+  const def = auraById(e.aura);
+  if (!def) return null;
+  const wrongKind = def.vuln === "melee" ? "ranged" : "melee";
+  const cands = (players || []).filter(t => isPlayerTarget(t)
+    && (t.weaponKind || t.p?.currentWeaponKind) === wrongKind
+    && dist(e, t) <= AURA_HUNT_RADIUS);
+  if (!cands.length) return null;
+  const score = t => {
+    const led = e.auraLedger?.[t.p?.id];
+    return led ? led.wrongDmg - led.rightDmg : 0;
+  };
+  return cands.sort((a, b) => score(b) - score(a) || dist(e, a) - dist(e, b))[0];
+}
+
 // spd e range em tiles; cd = intervalo entre ataques; w = hitbox
+// aggro = raio (tiles) em que jogador próximo vira alvo; fleeHp = fração
+// de HP em que foge (0 = nunca; elite/líder nunca, mesmo com fleeHp > 0).
 const TYPES = {
   pink:   { hp: 30,  spd: 2.2, dmg: 6,  range: 0.9, cd: 0.6, drop: 1, w: 0.6, ai: swarm,
+            aggro: 6, fleeHp: 0, // melee não foge (Ygor)
             bleedThreshold: 10, bleedAmount: 2, bleedColor: "#ddec0c" },
   red:    { hp: 260, spd: 1.4, dmg: 35, range: 6,   cd: 3.0, drop: 5, w: 1.4, ai: tank, aoe: 2,
+            aggro: 9, fleeHp: 0,
             bleedThreshold: 25, bleedAmount: 3, bleedColor: "#37e615" },
   blue:   { hp: 80,  spd: 4.8, dmg: 12, range: 1.0, cd: 0.5, drop: 3, w: 0.8, ai: hitRun,
+            aggro: 7, fleeHp: 0, // melee não foge (Ygor)
             bleedThreshold: 20, bleedAmount: 2, bleedColor: "#25d4eb" },
   green:  { hp: 160, spd: 2.6, dmg: 18, range: 1.1, cd: 0.9, drop: 5, w: 1.1, ai: passive,
+            aggro: 2.5, fleeHp: 0, // melee não foge (Ygor)
             bleedThreshold: 20, bleedAmount: 2, bleedColor: "#b1bd0f" },
   orange: { hp: 70,  spd: 3.0, dmg: 10, range: 7,   cd: 1.4, drop: 3, w: 0.9, ai: ranged,
+            aggro: 8, fleeHp: 0.35,
             bleedThreshold: 20, bleedAmount: 2, bleedColor: "#0c61c2" },
 };
 
 const ELITE = { hp: 1.8, dmg: 1.5, drop: 2 };
+
+// Tipos de mob existentes (pra área de testes montar o seletor).
+export const ENEMY_TYPES = Object.keys(TYPES);
+// Perfil de IA por tipo (pra teste/documentação sem expor as funções).
+export const isMeleeType = type => (TYPES[type]?.range ?? 99) <= 1.5;
+export const ENEMY_AI_PROFILE = Object.fromEntries(Object.entries(TYPES)
+  .map(([type, T]) => [type, { aggro: T.aggro, fleeHp: T.fleeHp, melee: isMeleeType(type) }]));
 
 export const enemies = [];
 let nid = 1;
@@ -40,52 +242,139 @@ export function spawn(type, x, y, elite = false, maxMul = MAX_MULTIPLIER) {
     dmg: T.dmg, drop: T.drop,
     cd: 0, state: "idle", t: 0, face: -1,
     provoked: null, capturedBy: null,
+    // IA: flanco, agressor, fuga, líder, dispersão, travamento.
+    flankSide: Math.random() < FLANK_CHANCE ? (Math.random() < 0.5 ? -1 : 1) : 0,
+    aggroId: null, aggroT: 0,
+    fleeT: 0, fleeCd: 0,
+    leader: false, leaderId: null, leaderBuff: false, aiTarget: null,
+    dispersedT: 0, scatterAng: 0,
+    stuckT: 0, detourT: 0, detourSide: Math.random() < 0.5 ? -1 : 1,
+    lastX: x, lastY: y,
+    // Aura de elite (só fração dos elites; auraHas/auraChanging sorteados).
+    aura: null, auraT: 0, auraOffT: 0, lastAuraId: null,
+    auraHas: false, auraChanging: false, auraRolled: false,
+    firstAuraId: null, auraLedger: {}, auraDeath: null,
 
-    // NOVO: sangramento
+    // Sangramento
     bleedThreshold: base.bleedThreshold ?? 25,  // % de HP perdido para sangrar
     bleedAmount:    base.bleedAmount    ?? 1,   // splats por threshold
     bleedColor:     base.bleedColor     ?? "#cc0000"
   };
+  if (elite) rollEliteAura(e);
 
   enemies.push(e);
   return e;
 }
 
+// elite: true = todos elite (área de testes), false = nenhum,
+// número 0..1 = probabilidade por mob (bando misto da wave).
 export function spawnPinkGroup(x, y, n = 6, elite = false, maxMul) {
+  const spawned = [];
   for (let i = 0; i < n; i++) {
-    spawn("pink", x + Math.random() * 2 - 1, y + Math.random() * 2 - 1, elite, maxMul);
+    const isElite = typeof elite === "number" ? Math.random() < elite : !!elite;
+    spawned.push(spawn("pink", x + Math.random() * 2 - 1, y + Math.random() * 2 - 1, isElite, maxMul));
+  }
+  // Bando rosa sempre tem líder: prefere um não-elite (coroa ≠ aura).
+  const leader = spawned.find(e => !e.elite) || spawned[0];
+  if (leader && spawned.length > 1) {
+    makeLeader(leader);
+    for (const e of spawned) if (e !== leader) e.leaderId = leader.id;
+  }
+  return spawned;
+}
+
+export function makeLeader(e) {
+  if (e.leader) return e;
+  e.leader = true;
+  e.leaderId = null;
+  e.flankSide = 0; // líder vai de frente; o grupo flanqueia
+  e.hp *= 1.6; e.max *= 1.6; e.maxHp *= 1.6;
+  e.dmg *= 1.2;
+  e.w = Math.round(e.w * 1.35 * 100) / 100;
+  return e;
+}
+
+// Promove mob vivo a elite (cultivo comido: 5 próximos viram elite).
+// Stats de elite aplicados sobre os atuais preservando a fração de HP;
+// aura sorteada como num elite que nasceu elite. Já elite: não duplica.
+export function promoteElite(e, rng = Math.random) {
+  if (!e || e.elite || e.hp <= 0) return false;
+  e.elite = true;
+  e.hp *= ELITE.hp; e.max *= ELITE.hp; e.maxHp *= ELITE.hp;
+  e.dmg *= ELITE.dmg; e.drop *= ELITE.drop;
+  if (e.T) { e.T.hp *= ELITE.hp; e.T.dmg *= ELITE.dmg; e.T.drop *= ELITE.drop; }
+  rollEliteAura(e, rng);
+  return true;
+}
+
+const followersOf = leader => enemies.filter(e => e.leaderId === leader.id && e.hp > 0);
+
+// Morte do líder: buff some (recalculado no update), grupo dispersa por
+// LEADER_DISPERSE_T e depois volta a atacar. Chamado antes do onDeath.
+export function onLeaderDeath(leader) {
+  for (const e of followersOf(leader)) {
+    e.leaderId = null;
+    e.leaderBuff = false;
+    e.dispersedT = LEADER_DISPERSE_T;
+    e.scatterAng = Math.atan2(e.y - leader.y, e.x - leader.x)
+      + (Math.random() * 2 - 1) * 0.9;
+    if (!e.aggroPermanent) { e.aggroId = null; e.aggroT = 0; e.provoked = null; }
+    if (!e.flankSide) e.flankSide = Math.random() < 0.5 ? -1 : 1;
   }
 }
 
 // attackerId = id do jogador que causou o dano (opcional)
 export function hurt(e, amount, attackerId = null) {
   e.hp -= amount;
-  if (attackerId) e.provoked = attackerId;
-
-  if (e.type === "blue" && e.state === "attack") {
-    e.state = "flee";
-    e.t = 2;
+  if (attackerId) {
+    e.provoked = attackerId;
+    e.aggroId = attackerId;      // memória de agressor (tempo limitado)
+    e.aggroT = AGGRO_MEMORY_T;
+    if (e.type === "blue") {
+      // Confrontado: vai em quem bateu nele até o fim (Ygor 2026-12-24).
+      e.aggroPermanent = true;
+      e.aggroT = Infinity;
+      if (e.state === "flee") e.state = "attack";
+    }
+    if (e.pacified) { e.pacified = false; e.pacifiedBy = null; }
   }
 }
 
 // ---------- utilitários ----------
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const reach = (e, p) => dist(e, p) - (p.r || 0);
+const hpFrac = e => e.hp / (e.maxHp || e.max || 1);
+const isPlayerTarget = t => t && (t.k === "mecha" || t.k === "pilot");
 
 const nearest = (e, list) =>
   list.reduce((best, p) => !best || reach(e, p) < reach(e, best) ? p : best, null);
+
+function speedOf(e, speed) {
+  return speed * (e.leaderBuff ? LEADER_BUFF_SPEED : 1);
+}
 
 function moveTo(e, target, speed, away = false) {
   const dx = target.x - e.x, dy = target.y - e.y;
   const d = Math.hypot(dx, dy) || 1;
   const dir = away ? -1 : 1;
-  e.vx = dx / d * speed * dir;
-  e.vy = dy / d * speed * dir;
+  const s = speedOf(e, speed);
+  e.vx = dx / d * s * dir;
+  e.vy = dy / d * s * dir;
+}
+
+// Aproximação com flanco: mira num ponto lateral do alvo que converge
+// conforme chega perto (longe: desvia ~3 tiles pro lado; perto: direto).
+function approach(e, target, speed) {
+  const d = dist(e, target);
+  if (!e.flankSide || d <= 3) return moveTo(e, target, speed);
+  const dx = (target.x - e.x) / (d || 1), dy = (target.y - e.y) / (d || 1);
+  const offset = Math.min(3, (d - 3) * 0.5) * e.flankSide;
+  moveTo(e, { x: target.x - dy * offset, y: target.y + dx * offset }, speed);
 }
 
 function melee(e, p, W) {
   if (reach(e, p) <= e.T.range && e.cd <= 0) {
-    W.damagePlayer(p, e.dmg, e);
+    W.damagePlayer(p, e.dmg * (e.leaderBuff ? LEADER_BUFF_DMG : 1), e);
     e.cd = e.T.cd;
   }
 }
@@ -98,19 +387,72 @@ function shoot(e, p, W, extra = {}) {
     x: e.x, y: e.y,
     vx: (p.x - e.x) / d * 7,
     vy: (p.y - e.y) / d * 7,
-    dmg: e.dmg, life: 1.5, f: "e", byEnemy: e.id,
+    dmg: e.dmg * (e.leaderBuff ? LEADER_BUFF_DMG : 1),
+    life: 1.5, f: "e", byEnemy: e.id,
     ...extra
   });
 
   e.cd = e.T.cd;
 }
 
+// Escolha de alvo, em ordem: agressor lembrado > jogador colado >
+// alvo do líder > jogador dentro do aggro > mais perto (barcaça/furrow/
+// jogador). Verde passivo não usa isto (só provocado ou fuga).
+export function chooseTarget(e, W) {
+  const list = W.players || [];
+  if (!list.length) return null;
+
+  if (e.aggroId != null && e.aggroT > 0) {
+    const foe = list.find(t => t.p && t.p.id === e.aggroId);
+    if (foe && (e.aggroPermanent || dist(e, foe) <= 35)) return foe;
+    if (e.aggroPermanent) {
+      // Agressor fora de cena (respawn): espera por ele, sem esquecer —
+      // cai nas regras normais só enquanto ele não está no campo.
+    } else { e.aggroId = null; e.aggroT = 0; }
+  }
+
+  const players = list.filter(isPlayerTarget);
+  const nearPlayer = players.length ? nearest(e, players) : null;
+
+  // Mob com aura caça quem está com a arma errada pra ele (Ygor): passa
+  // na frente de líder/furrow/barcaça; agressor permanente (azul) manda mais.
+  const hunt = auraHuntTarget(e, players);
+  if (hunt) return hunt;
+
+  // Jogador colado: ninguém ignora (nem seguidor de líder).
+  if (nearPlayer && reach(e, nearPlayer) <= Math.max(1.6, e.T.aggro * 0.4)) return nearPlayer;
+
+  // Grupo usa o alvo do líder enquanto estiver perto dele.
+  if (e.leaderId != null) {
+    const leader = enemies.find(o => o.id === e.leaderId && o.hp > 0);
+    if (leader && dist(e, leader) <= LEADER_RADIUS && leader.aiTarget) {
+      const shared = list.find(t => t === leader.aiTarget
+        || (t.p && leader.aiTarget.p && t.p.id === leader.aiTarget.p.id)
+        || (t.ref && leader.aiTarget.ref && t.ref === leader.aiTarget.ref));
+      if (shared) return shared;
+    }
+  }
+
+  if (nearPlayer && reach(e, nearPlayer) <= e.T.aggro) return nearPlayer;
+  // Cultivo ativo: sem agressor/jogador no aggro, o alvo é o furrow
+  // (mob come o cultivo; jogador longe não desvia o bando).
+  const furrows = list.filter(t => t.k === "furrow");
+  if (furrows.length) return nearest(e, furrows);
+  return nearest(e, list);
+}
+
+// Fuga por HP baixo: só atirador (laranja tem kite próprio em ranged()).
+// Melee nunca foge por HP (Ygor 2026-12-24), elite/líder também não.
+const canFlee = e => !e.elite && !e.leader && e.T.fleeHp > 0
+  && !isMeleeType(e.type) && e.type !== "orange";
+
 // ---------- comportamentos ----------
 function swarm(e, W) {
-  const p = nearest(e, W.players);
+  const p = chooseTarget(e, W);
   if (!p) return;
+  e.aiTarget = p;
 
-  moveTo(e, p, e.T.spd);
+  approach(e, p, e.T.spd);
 
   for (const o of enemies) {
     if (o !== e && o.type === "pink" && dist(e, o) < 0.6) {
@@ -123,34 +465,26 @@ function swarm(e, W) {
 }
 
 function tank(e, W) {
-  const p = nearest(e, W.players);
+  const p = chooseTarget(e, W);
   if (!p) return;
+  e.aiTarget = p;
 
-  if (reach(e, p) > e.T.range * 0.8) moveTo(e, p, e.T.spd);
+  if (reach(e, p) > e.T.range * 0.8) approach(e, p, e.T.spd);
   else e.vx = e.vy = 0;
 
   if (reach(e, p) <= e.T.range) shoot(e, p, W, { aoe: e.T.aoe, slow: true });
 }
 
 function hitRun(e, W) {
-  const p = nearest(e, W.players);
+  // Azul (Ygor 2026-12-24): sem perigo fica batendo, sem recuo
+  // hit-and-run; confrontado, o alvo é quem bateu nele (chooseTarget
+  // com aggroPermanent) e ele bate até o fim, sem fugir.
+  const p = chooseTarget(e, W);
   if (!p) return;
-
-  if (e.state === "flee") {
-    moveTo(e, p, e.T.spd, true);
-    if ((e.t -= W.dt) <= 0) e.state = "attack";
-    return;
-  }
-
+  e.aiTarget = p;
   e.state = "attack";
-  moveTo(e, p, e.T.spd);
-
-  if (reach(e, p) <= e.T.range && e.cd <= 0) {
-    W.damagePlayer(p, e.dmg, e);
-    e.cd = e.T.cd;
-    e.state = "flee";
-    e.t = 1.5 + Math.random();
-  }
+  approach(e, p, e.T.spd);
+  melee(e, p, W);
 }
 
 function passive(e, W) {
@@ -160,17 +494,27 @@ function passive(e, W) {
     return;
   }
 
-  const foe = e.provoked ? W.targetOf(e.provoked) : null;
+  const foe = (e.provoked && e.aggroT > 0 ? W.targetOf(e.provoked) : null)
+    || auraHuntTarget(e, W.players || []); // elite verde com aura também caça
 
-  if (foe && e.hp < e.max * 0.3) {
+  if (foe && !isMeleeType(e.type) && hpFrac(e) < e.T.fleeHp && !e.elite && !e.leader) {
     e.state = "gone";
     moveTo(e, foe, e.T.spd * 1.4, true);
     return;
   }
 
   if (foe) {
-    moveTo(e, foe, e.T.spd);
+    e.aiTarget = foe;
+    approach(e, foe, e.T.spd);
     melee(e, foe, W);
+    return;
+  }
+
+  // Não provocado: jogador encostado assusta (afasta, sem atacar) —
+  // identidade passiva mantida, mas não ignora quem está do lado.
+  const nearPlayer = nearest(e, (W.players || []).filter(isPlayerTarget));
+  if (nearPlayer && dist(e, nearPlayer) < e.T.aggro) {
+    moveTo(e, nearPlayer, e.T.spd * 0.9, true);
     return;
   }
 
@@ -196,33 +540,122 @@ function passive(e, W) {
 }
 
 function ranged(e, W) {
-  const p = nearest(e, W.players);
+  const p = chooseTarget(e, W);
   if (!p) return;
+  e.aiTarget = p;
 
-  if (e.hp < e.max * 0.35) {
-    moveTo(e, p, e.T.spd * 1.5);
-    melee(e, p, W);
+  // HP baixo: recua atirando (kite). Antes ele corria pra cima pra bater
+  // de perto — comportamento sem sentido pra um atirador.
+  if (hpFrac(e) < e.T.fleeHp && !e.elite && !e.leader) {
+    moveTo(e, p, e.T.spd * 1.25, true);
+    if (reach(e, p) <= e.T.range) shoot(e, p, W);
     return;
   }
 
   const d = reach(e, p);
   const ideal = e.T.range * 0.8;
 
-  if (d > e.T.range) moveTo(e, p, e.T.spd);
+  if (d > e.T.range) approach(e, p, e.T.spd);
   else if (d < ideal - 1) moveTo(e, p, e.T.spd, true);
-  else e.vx = e.vy = 0;
+  else if (e.flankSide) {
+    // Na faixa ideal, orbita pro lado do flanco em vez de ficar parado.
+    const dx = (p.x - e.x) / (dist(e, p) || 1), dy = (p.y - e.y) / (dist(e, p) || 1);
+    const s = speedOf(e, e.T.spd * 0.55) * e.flankSide;
+    e.vx = -dy * s;
+    e.vy = dx * s;
+  } else e.vx = e.vy = 0;
 
   if (d <= e.T.range) shoot(e, p, W);
+}
+
+// Steering de desvio: sonda direções giradas em torno da desejada e fica
+// com a melhor livre. Água é penalidade leve (prefere seco, atravessa se
+// precisar). Durante detourT (travou), prefere o lado do desvio.
+const STEER_ANGLES = [0, 0.6, -0.6, 1.2, -1.2, 1.57, -1.57, 1.9, -1.9];
+function steer(e, W) {
+  const speed = Math.hypot(e.vx, e.vy);
+  if (speed < 0.05 || !W.blockedAt) return;
+  const baseAng = Math.atan2(e.vy, e.vx);
+  const look = Math.min(1.4, 0.55 + speed * 0.18);
+  const inWater = W.difficultAt ? W.difficultAt(e.x, e.y) : false;
+  // Sonda em duas distâncias: uma só pula por cima de parede fina
+  // (tile sólido/decor pequeno) e o mob trava no canto.
+  const probeBlocked = ang => [0.45, 1].some(f =>
+    W.blockedAt(e.x + Math.cos(ang) * look * f, e.y + Math.sin(ang) * look * f, e.w));
+  // Frente bloqueada: segue a parede pro lado do desvio até achar vão;
+  // se o lado escolhido não resolve em ~3s, troca de lado.
+  const aheadBlocked = probeBlocked(baseAng);
+  if (aheadBlocked) {
+    e.detourT = Math.max(e.detourT, 0.6);
+    e.detourAge = (e.detourAge || 0) + (W.dt || 0);
+    if (e.detourAge > 3) { e.detourAge = 0; e.detourSide = -e.detourSide; }
+  } else if (e.detourT <= 0) e.detourAge = 0;
+  let best = null, bestScore = -Infinity;
+  for (const off of STEER_ANGLES) {
+    const ang = baseAng + off;
+    const px = e.x + Math.cos(ang) * look, py = e.y + Math.sin(ang) * look;
+    let score = Math.cos(off);
+    if (probeBlocked(ang)) score -= 10;
+    else if (!inWater && W.difficultAt && W.difficultAt(px, py)) score -= 0.35;
+    if (e.detourT > 0 && off !== 0)
+      score += (Math.abs(off) >= 1.2 ? 1.2 : 0.8) * Math.sign(off) * e.detourSide;
+    if (score > bestScore) { bestScore = score; best = ang; }
+  }
+  if (best != null && best !== baseAng) {
+    e.vx = Math.cos(best) * speed;
+    e.vy = Math.sin(best) * speed;
+  }
+}
+
+// Separação: mob fora do corpo do jogador (mecha/piloto; barcaça e
+// furrow ficam de fora — mob precisa encostar pra bater neles) e
+// separação leve entre mobs. Empurra via W.move (respeita bloqueio);
+// se a parede impedir, fica o mais longe que der naquele eixo.
+export const playerSeparationDist = (e, t) =>
+  (t.r || 0) + e.w / 2 + PLAYER_SEPARATION_GAP;
+function separate(e, W) {
+  for (const t of (W.players || []).filter(isPlayerTarget)) {
+    const min = playerSeparationDist(e, t);
+    let dx = e.x - t.x, dy = e.y - t.y;
+    let d = Math.hypot(dx, dy);
+    if (d >= min) continue;
+    if (d < 1e-6) { // exatamente sobreposto: sai numa direção estável
+      const a = (e.id * 2.399963) % (Math.PI * 2);
+      dx = Math.cos(a); dy = Math.sin(a); d = 1;
+    }
+    W.move(e, dx / d * (min - Math.hypot(e.x - t.x, e.y - t.y)),
+              dy / d * (min - Math.hypot(e.x - t.x, e.y - t.y)));
+  }
+  for (const o of enemies) {
+    if (o === e || o.hp <= 0) continue;
+    const min = (e.w + o.w) / 2 * 0.8; // leve: pode agrupar, não empilhar
+    const dx = e.x - o.x, dy = e.y - o.y, d = Math.hypot(dx, dy);
+    if (d >= min || d < 1e-6) continue;
+    W.move(e, dx / d * (min - d) / 2, dy / d * (min - d) / 2);
+  }
 }
 
 // ---------- atualização (só no host) ----------
 export function update(dt, W) {
   W.dt = dt;
 
+  // Buff/coordenação do líder: seguidor perto de líder vivo.
+  for (const e of enemies) {
+    e.leaderBuff = false;
+    if (e.leaderId != null && e.hp > 0) {
+      const leader = enemies.find(o => o.id === e.leaderId);
+      // Líder morto mas ainda na lista: não desliga aqui — a dispersão
+      // acontece no tratamento da morte (onLeaderDeath), logo abaixo.
+      if (!leader) e.leaderId = null;
+      else if (leader.hp > 0 && dist(e, leader) <= LEADER_RADIUS) e.leaderBuff = true;
+    }
+  }
+
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
 
     if (e.hp <= 0) {
+      if (e.leader) onLeaderDeath(e);
       W.onDeath(e);
       enemies.splice(i, 1);
       continue;
@@ -231,6 +664,28 @@ export function update(dt, W) {
     if (W.frozen || e.capturedBy) continue;
 
     e.cd -= dt;
+    if (e.aggroT > 0 && (e.aggroT -= dt) <= 0) {
+      if (e.provoked === e.aggroId) e.provoked = null;
+      e.aggroId = null;
+    }
+    e.fleeCd = Math.max(0, e.fleeCd - dt);
+    e.detourT = Math.max(0, e.detourT - dt);
+    if (e.slowTimer > 0) e.slowTimer -= dt;
+
+    // Aura do elite: só a fração sorteada tem. Fixa nunca muda de cor;
+    // a que muda faz o ciclo cor -> sem aura -> cor diferente. Elite
+    // criado depois do spawn (anomalia) sorteia aqui na 1ª passagem.
+    if (e.elite) {
+      if (!e.auraRolled) rollEliteAura(e);
+      else if (e.auraHas && e.auraChanging) {
+        if (e.aura && (e.auraT -= dt) <= 0) {
+          e.aura = null;
+          e.auraOffT = AURA_OFF_T;
+        } else if (!e.aura && e.auraOffT > 0 && (e.auraOffT -= dt) <= 0) {
+          assignAura(e);
+        }
+      } else if (e.auraHas && !e.aura) assignAura(e, e.lastAuraId);
+    } else if (e.aura) e.aura = null;
 
     // Empurrão (ex.: arremesso do Roamer)
     if (e.kx || e.ky) {
@@ -238,15 +693,60 @@ export function update(dt, W) {
       e.kx *= Math.max(0, 1 - dt * 3);
       e.ky *= Math.max(0, 1 - dt * 3);
       if (Math.hypot(e.kx, e.ky) < 0.3) e.kx = e.ky = 0;
+      separate(e, W);
+      e.lastX = e.x; e.lastY = e.y;
       continue;
     }
 
-    e.T.ai(e, W);
-    W.move(e, e.vx * dt, e.vy * dt);
+    if (e.pacified) {
+      // Pacífico: vagueia devagar, afasta de quem encosta, não ataca.
+      const nearPlayer = nearest(e, (W.players || []).filter(isPlayerTarget));
+      if (nearPlayer && dist(e, nearPlayer) < 2.5) moveTo(e, nearPlayer, e.T.spd * 0.8, true);
+      else if ((e.t -= dt) <= 0) {
+        const a = Math.random() * Math.PI * 2;
+        e.vx = Math.cos(a) * 0.5;
+        e.vy = Math.sin(a) * 0.5;
+        e.t = 2 + Math.random() * 2;
+      }
+    } else if (e.dispersedT > 0) {
+      // Líder morreu: dispersa sem atacar, depois volta ao normal.
+      e.dispersedT -= dt;
+      const s = e.T.spd * 1.15;
+      e.vx = Math.cos(e.scatterAng) * s;
+      e.vy = Math.sin(e.scatterAng) * s;
+    } else if (e.fleeT > 0 || (canFlee(e) && hpFrac(e) < e.T.fleeHp && e.fleeCd <= 0
+        && nearest(e, (W.players || []).filter(isPlayerTarget))
+        && dist(e, nearest(e, (W.players || []).filter(isPlayerTarget))) < 10)) {
+      // Fuga temporária (rosa/azul): afasta da ameaça e depois volta.
+      if (e.fleeT <= 0) { e.fleeT = FLEE_T; e.fleeCd = FLEE_CD; }
+      e.fleeT -= dt;
+      const threat = (e.aggroId != null && W.targetOf(e.aggroId))
+        || nearest(e, (W.players || []).filter(isPlayerTarget));
+      if (threat) moveTo(e, threat, e.T.spd * 1.25, true);
+      if (e.fleeT <= 0) e.state = "attack";
+    } else {
+      e.T.ai(e, W);
+    }
 
-    // CORREÇÃO DE DIREÇÃO:
-    // O renderer flipa quando enemy.face > 0. Se o sprite aponta para a direita,
-    // precisamos flipar apenas quando o inimigo se move para a esquerda (vx < 0).
+    if (e.slowTimer > 0) { e.vx *= SLOW_FACTOR; e.vy *= SLOW_FACTOR; }
+    steer(e, W);
+
+    const expected = Math.hypot(e.vx, e.vy) * dt;
+    W.move(e, e.vx * dt, e.vy * dt);
+    separate(e, W);
+    const moved = Math.hypot(e.x - e.lastX, e.y - e.lastY);
+    e.lastX = e.x; e.lastY = e.y;
+    // Travou querendo andar: desvio lateral temporário pro outro lado.
+    if (expected > 0.02 && moved < expected * 0.3 && e.state !== "gone") {
+      e.stuckT += dt;
+      if (e.stuckT > 0.7) {
+        e.stuckT = 0;
+        e.detourT = 1.1;
+        e.detourSide = -e.detourSide;
+      }
+    } else e.stuckT = Math.max(0, e.stuckT - dt * 2);
+
+    // Renderer flipa quando enemy.face > 0 (sprite aponta pra direita).
     if (Math.abs(e.vx) > 0.05) e.face = e.vx > 0 ? -1 : 1;
 
     if (e.state === "gone" && W.players.length
@@ -272,26 +772,56 @@ export function pickTypeForWave(wave = 1) {
   return (pool.find(f => (roll -= f.w) < 0) || pool[0]).type;
 }
 
+// Líder de spawn solo (só pulso de wave, sem posição fixa; verde não
+// lidera) + adoção de grupo / entrada em grupo existente.
+function maybeLeader(e, type) {
+  if (type !== "green" && Math.random() < LEADER_CHANCE) {
+    makeLeader(e);
+    let adopted = 0;
+    for (const o of enemies) {
+      if (adopted >= LEADER_MAX_FOLLOWERS) break;
+      if (o !== e && !o.leader && o.leaderId == null && !o.pacified
+        && o.hp > 0 && dist(e, o) <= 16) {
+        o.leaderId = e.id;
+        adopted++;
+      }
+    }
+    return;
+  }
+  const leader = enemies.find(o => o !== e && o.leader && o.hp > 0
+    && dist(e, o) <= LEADER_RADIUS && followersOf(o).length < LEADER_MAX_FOLLOWERS);
+  if (leader) e.leaderId = leader.id;
+}
+
 /**
  * Spawna um inimigo ou bando decentralizado, lidando com tentativas de mapa e posicionamento.
  */
-export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isBlocked = null, fixPos = null, forcedType = null, sectorAngle = null, minDistance = 0 }) {
+export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isBlocked = null, fixPos = null, forcedType = null, sectorAngle = null, minDistance = 0, forcedElite = null }) {
   const type = forcedType || pickTypeForWave(wave);
   if (!TYPES[type]) return null;
 
-  const elite = Math.random() < Math.min(0.4, 0.03 + wave * 0.02);
+  // forcedElite (área de testes): true/false manda em todos; null =
+  // sorteio normal. Rosa: probabilidade por mob (bando misto).
+  const eliteP = Math.min(0.4, 0.03 + wave * 0.02);
+  const elite = forcedElite ?? (Math.random() < eliteP);
+  const pinkElite = forcedElite ?? eliteP;
   const maxMul = Math.min(MAX_MULTIPLIER, 1 + Math.floor(wave / 2));
+
+  const place = (x, y) => {
+    if (type === "pink") {
+      const n = 2 + Math.min(3, wave >> 1);
+      const spawned = spawnPinkGroup(x, y, n, pinkElite, maxMul);
+      if (fixPos) spawned.forEach(e => fixPos(e, e.w));
+    } else {
+      const e = spawn(type, x, y, elite, maxMul);
+      if (fixPos) fixPos(e, e.w);
+      if (!at) maybeLeader(e, type);
+    }
+  };
 
   // Se já tiver posição fixa definida (ex: clique do mouse em modo dev)
   if (at) {
-    if (type === "pink") {
-      const n = 2 + Math.min(3, wave >> 1);
-      spawnPinkGroup(at.x, at.y, n, elite, maxMul);
-      if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
-    } else {
-      const e = spawn(type, at.x, at.y, elite, maxMul);
-      if (fixPos) fixPos(e, e.w);
-    }
+    place(at.x, at.y);
     return;
   }
 
@@ -315,14 +845,7 @@ export function spawnWaveEnemy({ wave, at = null, anchor = null, map = null, isB
 
     if (isBlocked && isBlocked(x, y, 1, false, targetZ)) continue;
 
-    if (type === "pink") {
-      const n = 2 + Math.min(3, wave >> 1);
-      spawnPinkGroup(x, y, n, elite, maxMul);
-      if (fixPos) enemies.slice(-n).forEach(e => fixPos(e, e.w));
-    } else {
-      const e = spawn(type, x, y, elite, maxMul);
-      if (fixPos) fixPos(e, e.w);
-    }
+    place(x, y);
     return;
   }
 }

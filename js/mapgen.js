@@ -457,6 +457,10 @@ export async function loadBase(url = "base.json") {
   return {};
 }
 
+// Lista de biomas existentes (id -> { nome, ... }), pra área de testes
+// montar o seletor sem duplicar a tabela.
+export const BIOMES = MG.BIOMES;
+
 export function generateMap(base, players, seed, biome) {
   const t = base?.tiles, avail = Array.isArray(t) ? t : t ? Object.keys(t) : undefined;
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
