@@ -13,7 +13,7 @@ export const MECHS = {
     },
     hp: 2200, speed: 3.6, damage: 20, rate: 0.11,
     difficulty: "normal", energy: 180,
-    size: { w: 2, h: 2 }, // footprint 2x2 (Ygor 2026-12-24; era 3x3)
+    size: { w: 3, h: 3 }, // footprint 3x3 (Ygor 2026-12-25; sprite grandão)
 
     tags: ["heavy", "tank", "armor"],
 
@@ -65,7 +65,7 @@ export const MECHS = {
     },
     hp: 2000, speed: 7.2, damage: 18, rate: 0.22,
     difficulty: "low", energy: 140,
-    size: { w: 1, h: 1 },
+    size: { w: 2, h: 2 }, // footprint 2x2 (Ygor 2026-12-25; sprite grandão, em 1x1 ficava fininho)
 
     tags: ["light", "fast", "tech"],
 

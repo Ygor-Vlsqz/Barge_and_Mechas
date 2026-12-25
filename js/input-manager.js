@@ -238,6 +238,10 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
       fire: !!((mouse.down && state.device === "pc") || (state.device === "mobile" && mobFire) || gamepad?.fire),
       toggle: !!edges.toggle, pickup: !!edges.pickup, drop: !!edges.drop, slow: !!keys.control,
+      // Segurar coletar (Q/botão/gamepad): o mundo pega carcaças em
+      // sequência enquanto estiver segurado (Ygor 2026-12-25).
+      pickupHeld: !!(keys.q || hud.pickupHeld
+        || (gamepad?.pickupHold && getView?.().phase !== "vote")),
       jump: !!edges.jump,
       special1: !!(edges.special1 || mobSpecial1 || keys["1"] || gamepad?.special),
       special2: !!(edges.special2 || mobSpecial2 || keys["2"] || gamepad?.special2),

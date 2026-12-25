@@ -7,6 +7,7 @@ import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 export const WATER_SPEED_FACTOR = 0.7; // água = terreno difícil: -30% (anda a 70%)
 export const CROP_PULL_RADIUS = 5; // blocos; puxada inata do cultivo, sem cristal/ímã
 export const CROP_PULL_SPEED = 3; // blocos/s, mesma velocidade da puxada do ímã
+export const PICKUP_HOLD_INTERVAL = 0.25; // s entre carcaças ao segurar coletar (Ygor 2026-12-25)
 // Valor da carcaça pra coleta/troca (Ygor 2026-12-24): SÓ o Mat que ela
 // rende — sem bônus de elite nem da parte. (A parte garantida da elite e o
 // multiplicador dela no cultivo continuam existindo; só não entram no valor.)
@@ -16,7 +17,7 @@ export function carcassValue(carcass) {
 }
 // Pedra menor que o mecha não trava: compara o tamanho da pedra (0,5–4
 // blocos, mapgen) com o footprint do mecha em blocos (size.w: 1, 2 ou 3
-// — Juggler é 2, Teacher é 3;
+// — Roamer é 2, Juggler e Teacher são 3;
 // Islander crescido 4). Pedra igual ou maior continua bloqueando, e árvore
 // bloqueia sempre (cobertura/colisão de árvore não mudam).
 export function rockPassableForMech(deco, mechTiles) {
@@ -888,32 +889,44 @@ function updatePlayer(ctx, player, dt) {
     }
   }
 
-  if (input.pickup && inMecha) {
-    const limit = mechType === "Juggler" ? 20 : 10;
-    const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
-    // Coleta prioriza a carcaça de maior valor ao alcance (empate: a mais
-    // perto). Lotado, troca automática: se a nova valer mais que a carregada
-    // de menor valor, a menor sai (fica onde está) e a nova entra.
-    const candidate = G.carcasses
-      .filter(item => !item.by
-        && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5)
-      .sort((a, b) => carcassValue(b) - carcassValue(a)
-        || Math.hypot(a.x - activeActor.x, a.y - activeActor.y)
-          - Math.hypot(b.x - activeActor.x, b.y - activeActor.y))[0];
-    if (candidate && ids.length < limit) {
-      candidate.by = player.id;
-      ids.push(candidate.id);
-      player.tow = ids;
-    } else if (candidate && ids.length >= limit) {
-      const carried = ids.map(id => G.carcasses.find(item => item.id === id));
-      const lowest = carried.reduce((min, item) =>
-        carcassValue(item) < carcassValue(min) ? item : min, carried[0]);
-      if (lowest && carcassValue(candidate) > carcassValue(lowest)) {
-        lowest.by = null;
+  // Coletar carcaça: toque pega uma; SEGURAR o botão/tecla (pickupHeld)
+  // mantém a coleta ativa e pega as disponíveis no alcance em sequência,
+  // uma por vez a cada PICKUP_HOLD_INTERVAL, até soltar ou acabar as do
+  // alcance (Ygor 2026-12-25). Mesmo alcance/limite/troca do toque.
+  if (inMecha && (input.pickup || input.pickupHeld)) {
+    player.pickupHoldT = (player.pickupHoldT || 0) - dt;
+    if (input.pickup || player.pickupHoldT <= 0) {
+      player.pickupHoldT = PICKUP_HOLD_INTERVAL;
+      const limit = mechType === "Juggler" ? 20 : 10;
+      const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
+      // Coleta prioriza a carcaça de maior valor ao alcance (empate: a mais
+      // perto). Lotado, troca automática: se a nova valer mais que a carregada
+      // de menor valor, a menor sai (fica onde está) e a nova entra.
+      const candidate = G.carcasses
+        .filter(item => !item.by
+          && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5)
+        .sort((a, b) => carcassValue(b) - carcassValue(a)
+          || Math.hypot(a.x - activeActor.x, a.y - activeActor.y)
+            - Math.hypot(b.x - activeActor.x, b.y - activeActor.y))[0];
+      if (candidate && ids.length < limit) {
         candidate.by = player.id;
-        player.tow = ids.filter(id => id !== lowest.id).concat(candidate.id);
+        ids.push(candidate.id);
+        player.tow = ids;
+        fx(candidate.x, candidate.y, `🪝 ${ids.length}/${limit}`, "#6ee7b7");
+      } else if (candidate && ids.length >= limit) {
+        const carried = ids.map(id => G.carcasses.find(item => item.id === id));
+        const lowest = carried.reduce((min, item) =>
+          carcassValue(item) < carcassValue(min) ? item : min, carried[0]);
+        if (lowest && carcassValue(candidate) > carcassValue(lowest)) {
+          lowest.by = null;
+          candidate.by = player.id;
+          player.tow = ids.filter(id => id !== lowest.id).concat(candidate.id);
+          fx(candidate.x, candidate.y, `🪝 ${limit}/${limit}`, "#6ee7b7");
+        }
       }
     }
+  } else {
+    player.pickupHoldT = 0;
   }
   if (!inMecha && input.pickup) {
     plowFertile(ctx, player);
@@ -1234,6 +1247,7 @@ function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
   const baseDmg = def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg"))
     * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
         : player.upgrades?.weaponBonus?.[inst.id] || 0))
+    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0))
     * Wep.affinityFactor(player.mechType, def) * (step.dmgMult ?? 1)
     * (heavy ? HEAVY_MELEE_DMG_MULT : 1);
   const swing = {
@@ -1792,7 +1806,10 @@ function stats(ctx, player) {
   const speedMult = (player.furyHive > 0 ? 1.5 : 1.0) * (configBonus.spd || 1);
   const pct = attrPctForLevel(levelOf(player));
   return {
-    dmg: mech.damage * pct * (1 + 0.15 * L(ctx, "dmg")),
+    // Base do dano das habilidades; bônus de dano do mecha vale aqui
+    // e nas armas de tiro/corpo a corpo (Ygor 2026-12-25).
+    dmg: mech.damage * pct * (1 + 0.15 * L(ctx, "dmg"))
+      * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0)),
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
     // Aura azul (elite): +20/30% HP máximo enquanto dura (bônus de
     // cristal azul = quantidade; ver setPlayerAura).
@@ -2015,7 +2032,8 @@ function updateShots(ctx, dt) {
         return false;
       }
       const enemyMech = (G.enemyMechs || []).find(item => item.hp > 0
-        && Math.hypot(item.x - shot.x, item.y - shot.y) < 1.1);
+        && Math.hypot(item.x - shot.x, item.y - shot.y)
+          < Math.max(1.1, (MECHS[item.mechType]?.size?.w || 1) * 0.45));
       if (enemyMech) {
         enemyMech.hp -= shot.dmg;
         ctx.fx(enemyMech.x, enemyMech.y, Math.round(shot.dmg), "#fca5a5", { damage: true, crit: shot.crit || 0 });
@@ -2883,7 +2901,7 @@ export function spawnEnemyMech(ctx, { skill1 = false } = {}) {
     hp: stats.hp, maxHp: stats.hp, aim: 0, cd: 1, skillCd: 6,
     weapons: enemyMechLoadout(mechType, MECHS).map(id => Wep.createWeaponInstance(id))
   };
-  ctx.fixPos(mech, 1.2, { mechTiles: stats.size?.w || 1 });
+  ctx.fixPos(mech, Math.max(1.2, (stats.size?.w || 1) * 0.9), { mechTiles: stats.size?.w || 1 });
   G.enemyMechs.push(mech);
   say(`🤖 Um mecha inimigo ${mechType} foi atraído pelo cultivo!`, "#f87171");
   return mech;
@@ -2918,9 +2936,11 @@ function updateEnemyMechs(ctx, dt) {
     const dist = Math.hypot(dx, dy) || 1;
     mech.aim = Math.atan2(dy, dx);
     const ideal = 7;
-    if (dist > ideal + 1) ctx.move(mech, dx / dist * stats.speed * dt, dy / dist * stats.speed * dt);
-    else if (dist < ideal - 2) ctx.move(mech, -dx / dist * stats.speed * 0.7 * dt, -dy / dist * stats.speed * 0.7 * dt);
-    ctx.fixPos(mech, 1.2, { mechTiles: stats.size?.w || 1 });
+    const mechW = Math.max(1.2, (stats.size?.w || 1) * 0.9);
+    const moveOpts = { mechTiles: stats.size?.w || 1 };
+    if (dist > ideal + 1) ctx.move(mech, dx / dist * stats.speed * dt, dy / dist * stats.speed * dt, mechW, !!stats.movement?.flies, false, moveOpts);
+    else if (dist < ideal - 2) ctx.move(mech, -dx / dist * stats.speed * 0.7 * dt, -dy / dist * stats.speed * 0.7 * dt, mechW, !!stats.movement?.flies, false, moveOpts);
+    ctx.fixPos(mech, Math.max(1.2, (stats.size?.w || 1) * 0.9), { mechTiles: stats.size?.w || 1 });
 
     mech.cd -= dt;
     if (mech.cd <= 0 && dist < 14) {

@@ -306,6 +306,28 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 .arsenal-card button { min-height: 40px; }
 .crystal-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .crystal-picks select { flex: 1 1 30%; min-height: 40px; min-width: 0; }
+details.crystal-picks { display: block; }
+details.crystal-picks summary { cursor: pointer; min-height: 40px; padding: 8px 0; font-weight: 700; color: #bae6fd; }
+/* Lista individual de cristais: busca, organizar e cada peça. */
+.crystal-browser { display: grid; gap: 6px; margin: 6px 0; }
+.crystal-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.crystal-controls input[type="search"] { flex: 2 1 180px; min-height: 40px; min-width: 0; }
+.crystal-controls select { flex: 1 1 140px; min-height: 40px; min-width: 0; }
+.crystal-browser-head { font-weight: 700; color: #bae6fd; }
+.crystal-list { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
+.crystal-row {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  text-align: left; min-height: 48px; background: #0b1220;
+  border: 1px solid #334155; border-radius: 8px; padding: 7px 10px;
+  color: inherit; flex-wrap: wrap;
+}
+button.crystal-row { cursor: pointer; }
+.crystal-row.sel { border-color: #4ade80; box-shadow: inset 0 0 0 1px #4ade80; }
+.crystal-row:disabled { opacity: .45; cursor: default; }
+.crystal-main { flex: 1; min-width: 0; }
+.crystal-main .copy-sub { display: block; color: #93c5fd; font-size: 13px; }
+.crystal-check { color: #4ade80; font-weight: 900; font-size: 20px; min-width: 22px; text-align: center; }
+.crystal-name-input { min-height: 38px; max-width: 180px; }
 /* Partes de mob: cada uma no seu quadrinho, grade compacta. */
 .parts-title { margin-top: 8px; font-weight: 700; color: #bae6fd; }
 .parts-grid {

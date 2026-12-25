@@ -33,7 +33,7 @@ export function pollGamepad(index = null) {
     special1Hold: s1Hold,
     special2: s2,
     special2Hold: s2Hold,
-    drop: edge(MAP.drop), pickup: edge(MAP.pickup),
+    drop: edge(MAP.drop), pickup: edge(MAP.pickup), pickupHold: btn(MAP.pickup),
     pause: edge(MAP.start), select: edge(MAP.select)
   };
 }

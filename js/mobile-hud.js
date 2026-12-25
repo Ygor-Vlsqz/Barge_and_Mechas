@@ -51,7 +51,7 @@ const CFG = {
     special1: { ang: -55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
     special2: { ang:   0, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_fire",         hold: true },
     special3: { ang:  55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
-    pickup:   { ang: -115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved" },
+    pickup:   { ang: -115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved", hold: true }, // segurar = coletar em sequência
     drop:     { ang:  115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
     jump:     { ang: 180, shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide", icon: "icon_jump" }
   },
@@ -531,6 +531,7 @@ export const mobileHud = {
       camLeft: !!state.edges.camLeft,
       camRight: !!state.edges.camRight,
       pickup: !!state.edges.pickup,
+      pickupHeld: !!state.held.pickup,
       drop: !!state.edges.drop,
       jump: !!state.edges.jump,
       mechPrev: !!state.edges.mechPrev,

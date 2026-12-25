@@ -36,7 +36,7 @@ const CFG = {
     special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2"],           hold: true,  group: "combat" },
     special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3"],           hold: true,  group: "combat" },
     jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
-    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: false, group: "util" },
+    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: true,  group: "util" }, // segurar = coletar em sequência
     drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
     // F quem escuta é o input-manager: fora do melee entra/sai do
     // mecha; dentro do meleeMode, F é o ataque pesado. codes vazio
@@ -466,6 +466,7 @@ export const pcHud = {
       camLeft: !!state.edges.camLeft,
       camRight: !!state.edges.camRight,
       pickup: !!state.edges.pickup,
+      pickupHeld: !!state.held.pickup,
       drop: !!state.edges.drop,
       jump: !!state.edges.jump,
       mechPrev: !!state.edges.mechPrev,

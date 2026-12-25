@@ -1,0 +1,457 @@
+// Cristais únicos com cor (Ygor 2026-12-25): cada cristal é uma peça
+// própria — cor, qualidade e potências sorteadas. Sem DOM aqui.
+//
+// Regras desenhadas por Ygor (design-potencias-cristais.md):
+// - áspero: 3 potências, 11% cada, só cores primárias;
+// - perfeito: 4 potências, 22% cada, primárias + secundárias;
+// - rutilado: 5 potências, 33% cada, todas (variantes só aqui).
+// A tabela de efeitos por letra/contexto é a PROPOSTA v2
+// (proposta-potencias-cristais-v2.md), aguardando revisão dele: as
+// potências são sorteadas e registradas, mas o efeito fino de cada
+// letra ainda NÃO é aplicado na simulação — o bônus aplicado continua
+// o atual por qualidade (CRYSTAL_BONUS em arsenal.js), pra não
+// inventar efeito antes de ele fechar a tabela.
+
+export const CRYSTAL_QUALITIES = ["aspero", "perfeito", "rutilado"];
+export const CRYSTAL_QUALITY_LABEL = {
+  aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado"
+};
+export const CRYSTAL_QUALITY_RULE = {
+  aspero: { potencies: 3, pct: 11 },
+  perfeito: { potencies: 4, pct: 22 },
+  rutilado: { potencies: 5, pct: 33 }
+};
+
+export const CRYSTAL_COLORS = {
+  vermelho: { label: "vermelho", emoji: "🔴", hex: "#ef4444", group: "primaria", focus: "velocidade" },
+  azul: { label: "azul", emoji: "🔵", hex: "#3b82f6", group: "primaria", focus: "quantidade das coisas" },
+  amarelo: { label: "amarelo", emoji: "🟡", hex: "#eab308", group: "primaria", focus: "dano" },
+  verde: { label: "verde", emoji: "🟢", hex: "#22c55e", group: "secundaria", focus: "regeneração e crescimento" },
+  roxo: { label: "roxo", emoji: "🟣", hex: "#a855f7", group: "secundaria", focus: "mágico/elemental" },
+  laranja: { label: "laranja", emoji: "🟠", hex: "#f97316", group: "secundaria", focus: "funções inesperadas" },
+  opala: { label: "Opala", emoji: "⚪", hex: "#e2e8f0", group: "variante", focus: "proteger você e os aliados" },
+  obsidiana: { label: "Obsidiana", emoji: "⚫", hex: "#334155", group: "variante", focus: "potencializa o especial, pra mais dano" },
+  opaco: { label: "Opaco", emoji: "🌫️", hex: "#94a3b8", group: "variante", focus: "capacidade e facilitar jogar" },
+  agata: { label: "Ágata", emoji: "🪨", hex: "#d97706", group: "variante", focus: "qualidade de vida que dobra regras" }
+};
+export const CRYSTAL_COLOR_ORDER = Object.keys(CRYSTAL_COLORS);
+
+export function colorsForQuality(quality) {
+  const groups = quality === "aspero" ? ["primaria"]
+    : quality === "perfeito" ? ["primaria", "secundaria"]
+    : ["primaria", "secundaria", "variante"];
+  return CRYSTAL_COLOR_ORDER.filter(color => groups.includes(CRYSTAL_COLORS[color].group));
+}
+
+export const POTENCY_LETTERS = ["a", "b", "c", "d", "e"];
+export const POTENCY_CONTEXTS = ["mech", "ranged", "melee"];
+export const POTENCY_CONTEXT_LABEL = {
+  mech: "no mecha", ranged: "em arma de tiro", melee: "em corpo a corpo"
+};
+// {p} = porcentagem da qualidade (11/22/33). Textos da proposta v2,
+// com os percentuais antigos (10/20/30) trocados pela regra atual.
+export const POTENCY_TABLE = {
+  amarelo: {
+    a: ["dano das skills a distância +{p}%", "dano de tiro +{p}%", "dano do golpe arremessado/jogado +{p}%"],
+    b: ["dano de skill contra alvo longe +{p}%", "dano aumenta com a distância do alvo (até +{p}%)", "golpe à distância (onda/arremesso) viaja {p}% mais longe"],
+    c: ["raio/área das skills de dano +{p}%", "cone de precisão {p}% mais fechado", "arco do golpe +{p}% (acerta mais inimigos ao redor)"],
+    d: ["dano de skill contra elites +{p}%", "dano contra elites +{p}%", "dano contra elites +{p}%"],
+    e: ["skills de projétil voam {p}% mais longe", "alcance do tiro +{p}%", "alcance do golpe +{p}%"]
+  },
+  vermelho: {
+    a: ["velocidade de movimento +{p}%", "cadência de tiro +{p}%", "velocidade de ataque +{p}%"],
+    b: ["velocidade carregando carcaça +{p}%", "velocidade do projétil +{p}%", "recuperação após o golpe {p}% mais rápida"],
+    c: ["regeneração de energia +{p}%", "recarga {p}% mais rápida", "velocidade andando defendendo +{p}%"],
+    d: ["pulo e dash recarregam {p}% mais rápido", "trocar de arma/config {p}% mais rápido", "golpes seguidos {p}% mais rápidos"],
+    e: ["entrar/sair do mecha {p}% mais rápido", "primeiro tiro após recarregar sai {p}% mais rápido", "avanço do golpe (passo junto) +{p}%"]
+  },
+  azul: {
+    a: ["HP máximo +{p}%", "tamanho do pente +{p}% (mín. +1 bala)", "barra de defesa +{p}%"],
+    b: ["energia máxima +{p}%", "fragmentos por tiro +{p}%", "% de dano que a defesa segura +{p}% (relativo)"],
+    c: ["carrega +{p}% de carcaças (arredonda pra cima)", "recarga devolve {p}% de balas a mais no pente", "arco de defesa +{p}%"],
+    d: ["drones/clones/ajudantes duram {p}% mais", "munição gasta tem {p}% de chance de não contar", "recuperação da barra de defesa +{p}%"],
+    e: ["raio de coleta/ímã de carcaças +{p}%", "área de explosão do tiro +{p}%", "empurrão do golpe +{p}%"]
+  },
+  verde: {
+    a: ["regeneração de HP +{p}%", "acertos regeneram energia {p}% mais rápido", "acertos curam um pouco (lifesteal leve)"],
+    b: ["escudo regenera {p}% mais rápido", "matar devolve parte do pente ({p}% dele)", "matar recupera {p}% da barra de defesa"],
+    c: ["buffs em você duram {p}% mais", "dano contra inimigo com efeito (queimando/congelado) +{p}%", "golpe aplica lentidão que cresce a cada acerto"],
+    d: ["cultivo perto de você cresce/rende {p}% mais", "carcaça de mob morto por tiro rende +{p}% de Mat", "carcaça derrubada por golpe rende mais parte de mob"],
+    e: ["HP máximo cresce durante a wave", "dano cresce enquanto acerta sem errar (até +{p}%)", "dano cresce a cada golpe seguido no mesmo alvo (até +{p}%)"]
+  },
+  laranja: {
+    a: ["ao cair do pulo, onda que empurra mobs perto", "tiro que acerta parede/objeto ricocheteia 1 vez", "golpe que acerta o chão levanta poeira que cega mobs perto"],
+    b: ["carcaça carregada pode ser arremessada como arma", "último tiro do pente explode em área pequena", "defender um tiro devolve ele como projétil seu"],
+    c: ["dash atravessa mobs e deixa rastro que dá dano", "após acertar um tiro, o próximo golpe também dá o dano de um tiro", "golpe em carcaça a lança longe, derrubando mobs no caminho"],
+    d: ["ao sair do mecha, ele continua atirando sozinho por 3s", "recarregar joga o pente velho como granadinha fraca", "após acertar um golpe, o próximo tiro também dá o dano de um golpe"],
+    e: ["mobs pacificados/aliados perto ganham +{p}% de velocidade", "tiro mirado no chão vira mina que explode ao mob passar", "golpe carregado gira você e acerta em volta inteira (360°)"]
+  },
+  roxo: {
+    a: ["skills têm chance de crítico (só via cristal)", "chance de crítico (só via cristal)", "chance de crítico (só via cristal)"],
+    b: ["dano crítico das skills +{p}%", "dano crítico +{p}%", "dano crítico +{p}%"],
+    c: ["skill de projétil perfura 1 inimigo", "tiros perfuram 1 inimigo", "golpe atravessa e acerta quem está atrás"],
+    d: ["skills aplicam queimadura ou congelamento", "tiros têm chance de incendiar/congelar o alvo", "golpe deixa rastro elemental que dá dano por segundo"],
+    e: ["crítico devolve energia", "crítico ricocheteia um raio pro inimigo mais perto", "crítico empurra longe e atordoa"]
+  },
+  obsidiana: {
+    a: ["o especial do mecha ganha +1 unidade (clone, drone, mina, chakram; máx. +2)", "o especial da arma ganha +{p}% de dano", "o especial da arma fica {p}% mais forte"],
+    b: ["dano da skill assinatura do mecha +{p}%", "dano do modo especial da config +{p}%", "dano do golpe especial/carregado +{p}%"],
+    c: ["especial recarrega/custa {p}% menos energia", "especial da arma ativa {p}% mais vezes", "especial ativa {p}% mais vezes"],
+    d: ["especial dura {p}% mais (clones, buffs, escravos, giro)", "efeito especial do tiro dura {p}% mais", "efeito especial do golpe dura {p}% mais"],
+    e: ["especial também acerta em área ao redor do alvo", "especial acerta um alvo extra perto", "especial acerta um inimigo extra ao lado"]
+  },
+  opala: {
+    a: ["escudo pessoal que regenera ({p}% do HP)", "acertar tiros gera escudo temporário pequeno", "defender gera escudo temporário pequeno"],
+    b: ["aliados perto de você recebem {p}% menos dano", "tiro que acerta mob perto de aliado empurra o mob pra longe dele", "defender perto de aliado também protege ele"],
+    c: ["dano recebido -{p}%", "dano recebido enquanto mira/atirando -{p}%", "dano recebido defendendo -{p}% a mais"],
+    d: ["ao cair abaixo de {p}% de HP, escudo de emergência (1× por wave)", "recarregar gera escudo temporário", "barra de defesa quebrada gera escudo temporário"],
+    e: ["barcaça perto de você regenera escudo {p}% mais rápido", "matar mob que estava batendo na barcaça repara um pouco dela", "golpe em mob perto da barcaça empurra ele pra longe dela"]
+  },
+  opaco: {
+    a: ["coletar carcaça só passando por cima dela", "recarga automática ao guardar a arma", "coletar carcaça só passando por cima, mesmo defendendo"],
+    b: ["ímã de carcaças e itens {p}% maior", "mira automática alcança {p}% mais longe", "golpe acerta com mira assistida {p}% maior"],
+    c: ["processar/entregar carcaça na barcaça {p}% mais rápido", "trocar de arma mantém o pente como estava", "sacar/guardar a arma {p}% mais rápido"],
+    d: ["inimigos demoram {p}% mais pra te notar", "atirar demora mais pra revelar sua posição", "matar sem ser notado mantém a furtividade"],
+    e: ["carrega +1 carcaça", "pente +{p}% e recarga não cancela ao trocar de config", "barra de defesa não gasta ao defender tiro fraco"]
+  },
+  agata: {
+    a: ["uma instância da skill 2 sem custo de energia por 1 minuto, fora do máximo", "após matar, trocar pra corpo a corpo faz a arma de tiro atirar sozinha por 5s", "após matar, trocar pra arma de tiro faz a corpo a corpo atacar sozinha perto por 5s"],
+    b: ["carcaças perto são puxadas devagar pra você", "tiro acerta o alvo mais próximo da mira mesmo errando por pouco", "defender não te deixa lento"],
+    c: ["usar o terminal de dentro do mecha", "trocar de arma mantém o pente e a recarga em andamento", "golpe acerta também atrás de você"],
+    d: ["queda de altura não atordoa e pousar empurra mobs", "mirar não reduz sua velocidade", "defender andando pra trás sem virar"],
+    e: ["aliados perto herdam sua velocidade de movimento", "último tiro do pente não gasta munição se matar", "matar com golpe devolve energia da skill"]
+  }
+};
+export const POTENCY_TABLE_STATUS =
+  "proposta v2 — aguardando revisão do Ygor (efeito fino ainda não aplicado)";
+
+export function potencyText(color, letter, context, quality) {
+  const cell = POTENCY_TABLE[color]?.[letter];
+  if (!cell) return "";
+  const index = Math.max(0, POTENCY_CONTEXTS.indexOf(context));
+  const pct = CRYSTAL_QUALITY_RULE[quality]?.pct ?? 0;
+  return cell[index].replaceAll("{p}", String(pct));
+}
+
+const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
+
+// Sorteia cor válida pra qualidade + potências (duplicatas valem).
+export function rollCrystal(quality, rng = Math.random) {
+  const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
+  const rule = CRYSTAL_QUALITY_RULE[q];
+  return {
+    color: pick(colorsForQuality(q), rng),
+    quality: q,
+    potencies: Array.from({ length: rule.potencies }, () => pick(POTENCY_LETTERS, rng))
+  };
+}
+
+export function nextCrystalUid(vault) {
+  vault.crystalSeq = (Number(vault.crystalSeq) || 0) + 1;
+  return `cristal#${vault.crystalSeq}`;
+}
+
+// Normaliza um registro de cristal. String antiga (só qualidade) ou
+// objeto sem cor/potências ganha cor sorteada válida + potências —
+// decisão do Ygor (2026-12-25): cristal existente não fica sem cor.
+// Quem chama persiste o resultado, então o sorteio é uma vez só.
+export function normalizeCrystal(raw, vault = null, rng = Math.random) {
+  const quality = typeof raw === "string" ? raw : raw?.quality;
+  const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
+  const rule = CRYSTAL_QUALITY_RULE[q];
+  const color = raw && typeof raw === "object" && colorsForQuality(q).includes(raw.color)
+    ? raw.color : pick(colorsForQuality(q), rng);
+  let potencies = raw && typeof raw === "object" && Array.isArray(raw.potencies)
+    ? raw.potencies.filter(letter => POTENCY_LETTERS.includes(letter)) : [];
+  while (potencies.length < rule.potencies) potencies.push(pick(POTENCY_LETTERS, rng));
+  potencies = potencies.slice(0, rule.potencies);
+  const out = {
+    uid: raw && typeof raw === "object" && typeof raw.uid === "string" && raw.uid
+      ? raw.uid : (vault ? nextCrystalUid(vault) : null),
+    color, quality: q, potencies,
+    revealed: raw && typeof raw === "object" ? raw.revealed !== false : true
+  };
+  // Nome dado pelo jogador e modificações já feitas na peça (lapidação
+  // futura grava aqui) sobrevivem à normalização — é o que organiza a
+  // lista de escolha e a busca (Ygor 2026-12-25).
+  if (raw && typeof raw === "object") {
+    const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
+    if (name) out.name = name;
+    if (raw.mods && typeof raw.mods === "object") out.mods = { ...raw.mods };
+    for (const field of ["perfuracoes", "purificacoes", "refinos", "berloques",
+      "perforations", "purifications", "refinements", "berloque"])
+      if (Number(raw[field]) > 0) out[field] = Math.floor(Number(raw[field]));
+    if (raw.polished || raw.polido) out.polished = true;
+    if (Number(raw.createdAt) > 0) out.createdAt = Number(raw.createdAt);
+  }
+  return out;
+}
+
+// Modificações já feitas na peça (perfuração/purificação/refino/
+// polimento/berloque). Aceita o registro em `mods` (objeto ou lista)
+// e campos soltos, pra lapidação futura gravar do jeito que gravar.
+const CRYSTAL_MOD_DEFS = [
+  ["perfuracao", "perfuração", ["perfuracoes", "perforations", "perfuracao"]],
+  ["purificacao", "purificação", ["purificacoes", "purifications", "purificacao"]],
+  ["refino", "refino", ["refinos", "refinements", "refino"]],
+  ["berloque", "berloque", ["berloques", "berloque"]],
+  ["polimento", "polimento", ["polished", "polido", "polimento"]]
+];
+export function crystalMods(raw) {
+  const c = raw && typeof raw === "object" ? raw : {};
+  const mods = c.mods && typeof c.mods === "object" ? c.mods : {};
+  const list = Array.isArray(c.mods) ? c.mods : [];
+  const out = [];
+  for (const [key, label, fields] of CRYSTAL_MOD_DEFS) {
+    let count = 0;
+    for (const field of fields) {
+      const value = mods[field] ?? c[field];
+      if (value === true) count = Math.max(count, 1);
+      else if (Number(value) > 0) count = Math.max(count, Math.floor(Number(value)));
+    }
+    count = Math.max(count, list.filter(entry =>
+      entry === key || entry?.type === key || entry?.kind === key).length);
+    if (count > 0) out.push({ key, label, count });
+  }
+  return out;
+}
+export const crystalModCount = crystal =>
+  crystalMods(crystal).reduce((sum, mod) => sum + mod.count, 0);
+export function crystalModsText(crystal) {
+  const mods = crystalMods(crystal);
+  if (!mods.length) return "sem modificações";
+  return mods.map(mod => mod.count > 1 ? `${mod.label} ×${mod.count}` : mod.label).join(", ");
+}
+export const crystalName = crystal => {
+  const name = typeof crystal?.name === "string" ? crystal.name.trim() : "";
+  return name || null;
+};
+
+export function crystalLabel(crystal) {
+  const c = normalizeCrystal(crystal);
+  const base = `${CRYSTAL_COLORS[c.color].emoji} ${CRYSTAL_COLORS[c.color].label} `
+    + CRYSTAL_QUALITY_LABEL[c.quality];
+  return c.name ? `“${c.name}” (${base})` : base;
+}
+export function crystalPotenciesText(crystal) {
+  const c = normalizeCrystal(crystal);
+  return `potências ${c.potencies.join(" ")} (${CRYSTAL_QUALITY_RULE[c.quality].pct}% cada)`;
+}
+export const crystalGroupKey = crystal => {
+  const c = normalizeCrystal(crystal);
+  return `${c.color}|${c.quality}`;
+};
+
+// Agrupa por cor+qualidade pra exibição em quadrinhos coloridos:
+// rutilado primeiro, depois perfeito, áspero; cor na ordem da tabela.
+export function groupCrystals(items) {
+  const groups = new Map();
+  for (const raw of items || []) {
+    const c = normalizeCrystal(raw);
+    const key = `${c.color}|${c.quality}`;
+    if (!groups.has(key)) groups.set(key, { key, color: c.color, quality: c.quality, count: 0 });
+    groups.get(key).count++;
+  }
+  const qualityRank = { rutilado: 0, perfeito: 1, aspero: 2 };
+  return [...groups.values()].sort((a, b) =>
+    qualityRank[a.quality] - qualityRank[b.quality]
+    || CRYSTAL_COLOR_ORDER.indexOf(a.color) - CRYSTAL_COLOR_ORDER.indexOf(b.color));
+}
+
+// ===== Estoque do cofre =====
+// Fonte da verdade: vault.crystalItems (peças únicas). vault.crystals
+// continua como contagem por qualidade, sincronizada, pro formato
+// antigo continuar legível (fallback/downgrade e testes antigos).
+export function syncCrystalCounts(vault) {
+  vault.crystals = { aspero: 0, perfeito: 0, rutilado: 0 };
+  for (const c of vault.crystalItems || []) vault.crystals[c.quality]++;
+  return vault.crystals;
+}
+
+// Migração uma vez só: contagem antiga vira peças com cor sorteada
+// válida pra qualidade; peças já existentes são normalizadas sem
+// ressortear cor/potências válidas. Idempotente depois de persistido.
+export function normalizeVaultCrystals(vault, rng = Math.random) {
+  const hadItems = Array.isArray(vault.crystalItems);
+  const items = hadItems
+    ? vault.crystalItems.map(raw => normalizeCrystal(raw, vault, rng))
+    : [];
+  if (!hadItems) {
+    for (const quality of CRYSTAL_QUALITIES) {
+      const count = Math.max(0, Math.floor(Number(vault.crystals?.[quality]) || 0));
+      for (let i = 0; i < count; i++)
+        items.push({ uid: nextCrystalUid(vault), ...rollCrystal(quality, rng), revealed: true });
+    }
+  }
+  // uid repetido no save ganha uid novo, sem perder a peça.
+  const seen = new Set();
+  for (const c of items) {
+    if (!c.uid || seen.has(c.uid)) c.uid = nextCrystalUid(vault);
+    seen.add(c.uid);
+  }
+  vault.crystalItems = items;
+  syncCrystalCounts(vault);
+  return vault;
+}
+
+export const crystalCount = vault => (vault.crystalItems || []).length;
+export const pendingRevealCrystals = vault =>
+  (vault.crystalItems || []).filter(c => c.revealed === false);
+
+// Drop novo: ganha cor/qualidade/potências na hora e entra não
+// revelado; a revelação acontece um por um ao voltar ao lobby.
+export function grantCrystal(vault, quality, rng = Math.random) {
+  normalizeVaultCrystals(vault, rng);
+  const crystal = { uid: nextCrystalUid(vault), ...rollCrystal(quality, rng), revealed: false };
+  vault.crystalItems.push(crystal);
+  syncCrystalCounts(vault);
+  return crystal;
+}
+
+// Escolha por grupo (cor+qualidade): lista de chaves "cor|qualidade".
+export function crystalGroupSelectionOk(selected, vault, capacity = 3) {
+  if (!Array.isArray(selected) || selected.length > capacity) return false;
+  const available = new Map(groupCrystals(vault.crystalItems).map(g => [g.key, g.count]));
+  const need = new Map();
+  for (const key of selected) {
+    if (!available.has(key)) return false;
+    need.set(key, (need.get(key) || 0) + 1);
+    if (need.get(key) > available.get(key)) return false;
+  }
+  return true;
+}
+
+// Tira as peças escolhidas do estoque e devolve os objetos (a peça
+// vai pra cópia de arma/mecha/fila com cor e potências dela).
+export function takeCrystalGroups(vault, selected, capacity = 3) {
+  if (!crystalGroupSelectionOk(selected, vault, capacity)) return null;
+  const taken = [];
+  for (const key of selected) {
+    const index = vault.crystalItems.findIndex(c => crystalGroupKey(c) === key);
+    taken.push(vault.crystalItems.splice(index, 1)[0]);
+  }
+  syncCrystalCounts(vault);
+  return taken;
+}
+
+export function returnCrystals(vault, crystals) {
+  normalizeVaultCrystals(vault);
+  for (const raw of crystals || [])
+    vault.crystalItems.push(normalizeCrystal(raw, vault));
+  syncCrystalCounts(vault);
+}
+
+// ===== Escolha individual (Ygor 2026-12-25) =====
+// Na fabricação/aplicar não é "qualidade aleatória": é cada cristal
+// que ele tem, com o que já foi feito nele. Só aparece o disponível —
+// cristal aplicado em arma/mecha ou reservado na fila de fabricação
+// já saiu do estoque, e mesmo se um save duplicar o uid ele é
+// excluído aqui. Ordem padrão: mais modificado primeiro.
+export function usedCrystalUids(vault) {
+  const used = new Set();
+  const collect = list => {
+    for (const raw of list || [])
+      if (raw && typeof raw === "object" && raw.uid) used.add(raw.uid);
+  };
+  for (const copies of Object.values(vault.weaponCopies || {}))
+    for (const copy of copies || []) collect(copy.crystals);
+  for (const list of Object.values(vault.mechCrystals || {})) collect(list);
+  for (const job of vault.craftQueue || []) collect(job.crystals);
+  return used;
+}
+export function availableCrystals(vault) {
+  normalizeVaultCrystals(vault);
+  const used = usedCrystalUids(vault);
+  return vault.crystalItems.filter(c => !used.has(c.uid));
+}
+
+const QUALITY_RANK = { aspero: 0, perfeito: 1, rutilado: 2 };
+const crystalRecency = crystal => {
+  if (Number(crystal.createdAt) > 0) return Number(crystal.createdAt);
+  const seq = Number(String(crystal.uid || "").split("#")[1]);
+  return Number.isFinite(seq) ? seq : 0;
+};
+export const CRYSTAL_SORTS = ["modificacoes", "cor", "qualidade", "nome"];
+export function sortCrystals(items, mode = "modificacoes") {
+  const byMods = (a, b) => crystalModCount(b) - crystalModCount(a)
+    || QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
+    || crystalRecency(b) - crystalRecency(a);
+  const sorted = [...(items || [])].map(raw => normalizeCrystal(raw));
+  if (mode === "cor")
+    sorted.sort((a, b) =>
+      CRYSTAL_COLOR_ORDER.indexOf(a.color) - CRYSTAL_COLOR_ORDER.indexOf(b.color)
+      || byMods(a, b));
+  else if (mode === "qualidade")
+    sorted.sort((a, b) => QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
+      || crystalModCount(b) - crystalModCount(a)
+      || crystalRecency(b) - crystalRecency(a));
+  else if (mode === "nome") {
+    const sortName = c => crystalName(c)
+      || `${CRYSTAL_COLORS[c.color].label} ${CRYSTAL_QUALITY_LABEL[c.quality]}`;
+    sorted.sort((a, b) => sortName(a).localeCompare(sortName(b), "pt-BR")
+      || byMods(a, b));
+  }
+  else sorted.sort(byMods);
+  return sorted;
+}
+
+const foldText = text => String(text || "").toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+export function crystalMatchesSearch(crystal, query) {
+  const needle = foldText(query).trim();
+  if (!needle) return true;
+  const c = normalizeCrystal(crystal);
+  const haystack = foldText([
+    c.name || "", CRYSTAL_COLORS[c.color].label, c.color,
+    CRYSTAL_QUALITY_LABEL[c.quality], c.quality,
+    c.potencies.join(" "), crystalModsText(c),
+    ...c.potencies.flatMap(letter => POTENCY_CONTEXTS.map(context =>
+      potencyText(c.color, letter, context, c.quality)))
+  ].join(" "));
+  return needle.split(/\s+/).every(word => haystack.includes(word));
+}
+
+// Lista pronta pra tela de escolha: só disponíveis, filtrada pela
+// busca e organizada do jeito que o jogador escolheu.
+export function listAvailableCrystals(vault, { sort = "modificacoes", query = "" } = {}) {
+  return sortCrystals(
+    availableCrystals(vault).filter(c => crystalMatchesSearch(c, query)), sort);
+}
+
+export function crystalSelectionOk(selectedUids, vault, capacity = 3) {
+  if (!Array.isArray(selectedUids) || selectedUids.length > capacity) return false;
+  if (new Set(selectedUids).size !== selectedUids.length) return false;
+  const available = new Set(availableCrystals(vault).map(c => c.uid));
+  return selectedUids.every(uid => available.has(uid));
+}
+
+// Tira exatamente as peças escolhidas (por uid) do estoque.
+export function takeCrystalsByUid(vault, selectedUids, capacity = 3) {
+  if (!crystalSelectionOk(selectedUids, vault, capacity)) return null;
+  const taken = selectedUids.map(uid => {
+    const index = vault.crystalItems.findIndex(c => c.uid === uid);
+    return vault.crystalItems.splice(index, 1)[0];
+  });
+  syncCrystalCounts(vault);
+  return taken;
+}
+
+// Nome dado pelo jogador, persistido na peça onde ela estiver
+// (estoque, cópia de arma, mecha ou fila). Nome vazio volta ao
+// padrão cor+qualidade.
+export function renameCrystal(vault, uid, name) {
+  const clean = String(name || "").trim().slice(0, 40);
+  const places = [vault.crystalItems || []];
+  for (const copies of Object.values(vault.weaponCopies || {}))
+    for (const copy of copies || []) places.push(copy.crystals || []);
+  for (const list of Object.values(vault.mechCrystals || {})) places.push(list || []);
+  for (const job of vault.craftQueue || []) places.push(job.crystals || []);
+  for (const list of places)
+    for (const crystal of list)
+      if (crystal && typeof crystal === "object" && crystal.uid === uid) {
+        if (clean) crystal.name = clean;
+        else delete crystal.name;
+        return crystal;
+      }
+  return null;
+}
