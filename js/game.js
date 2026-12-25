@@ -3444,6 +3444,8 @@ function tileHash(gx, gy, salt = 0) {
 // Folhagem do xadrez (Ygor 2026-12-25): folha SVG 16x4 de vetores
 // branco/cinza sombreado; cada célula vira canvas tingido (multiply)
 // pela paleta do tile, com cache — desenhar é só drawImage.
+// Tintas anteriores, mais contrastantes (Ygor 2026-12-25: manter a
+// tinta de antes, só a quantidade nova reduzida).
 const FOLIAGE_TINTS = [
   [/^grass/, "#4a8a3a"], [/^dirt/, "#77803c"], [/^sand/, "#9a9a58"],
   [/^stone/, "#64755a"], [/^snow/, "#c3d4cc"],
@@ -3464,16 +3466,16 @@ function foliageSprite(cell, base) {
   if (!sheet) return null;
   const { cols, cell: cs } = FOLIAGE_SHEET;
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 96;
+  canvas.width = canvas.height = 64;
   const c = canvas.getContext("2d");
   // viewBox do SVG começa na origem da grade: célula direto em px da folha.
-  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 96, 96);
+  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 64, 64);
   c.globalCompositeOperation = "multiply";
   c.fillStyle = tint;
-  c.fillRect(0, 0, 96, 96);
+  c.fillRect(0, 0, 64, 64);
   c.globalCompositeOperation = "destination-in";
-  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 96, 96);
-  if (FOLIAGE_CACHE.size >= 160) FOLIAGE_CACHE.delete(FOLIAGE_CACHE.keys().next().value);
+  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 64, 64);
+  if (FOLIAGE_CACHE.size >= 64) FOLIAGE_CACHE.delete(FOLIAGE_CACHE.keys().next().value);
   FOLIAGE_CACHE.set(key, canvas);
   return canvas;
 }
@@ -4210,7 +4212,8 @@ function render() {
       const size = ISO.W * zoom * (deco.size || (deco.kind === "rocks" ? 1.1 : 1.5)) * (deco.kind === "rocks" ? 1.05 : 1.35);
       const height = size * image.height / image.width;
       const baseY = point.y + ISO.H * zoom / 2;
-      // Tremida ao apanhar + rachaduras/barra discreta conforme o HP cai.
+      // Tremida ao apanhar + rachaduras conforme o HP cai (sem barrinha
+      // de HP — Ygor 2026-12-25: não mostrar HP de árvore nem de pedra).
       const shaking = (deco.shakeUntil || 0) > Date.now();
       const shakeX = shaking ? Math.sin(Date.now() / 28) * 3 * zoom : 0;
       ctx.drawImage(image, point.x - size / 2 + shakeX, baseY - height * 0.96, size, height);
@@ -4230,11 +4233,6 @@ function render() {
             ctx.stroke();
           }
         }
-        const barW = Math.max(26, size * 0.55);
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
-        ctx.fillRect(point.x - barW / 2, baseY - height * 0.96 - 10 * zoom, barW, 5 * zoom);
-        ctx.fillStyle = deco.kind === "rocks" ? "#d6d3d1" : "#4ade80";
-        ctx.fillRect(point.x - barW / 2, baseY - height * 0.96 - 10 * zoom, barW * frac, 5 * zoom);
       }
     }]);
   }

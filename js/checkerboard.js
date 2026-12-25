@@ -38,7 +38,8 @@ export const FOLIAGE_SHEET = { cols: 16, rows: 4, cell: 128, ox: 182, oy: 221 };
 // só tufos de grama); raras = arredondadas (linha 2 col 1, 2, 8, 9).
 export const FOLIAGE_COMMON = [14, 15, 17, 26];
 export const FOLIAGE_RARE = [33, 34, 40, 41];
-export const FOLIAGE_RARE_RATE = 0.15;
+export const FOLIAGE_RARE_RATE = 0.06; // arredondadas bem raras (Ygor: matinho pesado demais)
+export const FOLIAGE_RATE = 0.18;      // fração dos tiles com 1 tufo (antes ~55%, até 2)
 
 export function checkerTile(gx, gy, layer = 0, seed = 0) {
   const lvl = Math.max(0, Math.floor(Number(layer) || 0));
@@ -55,10 +56,10 @@ export function checkerTile(gx, gy, layer = 0, seed = 0) {
   const bucket = Math.floor(checkerHash(gx, gy, 59, seed) * 5) - 2;
   const brightness = Math.max(0.82, Math.min(1.08,
     (dark ? CHECKER_DARK : 1) + bucket * CHECKER_SHADE_STEP));
-  // Folhagem: 0, 1 ou 2 tufos por tile, célula da folha 16x4 do
-  // Ygor (só células com desenho: linhas 0-2 cheias, linha 3 tem 4).
+  // Folhagem: no máximo 1 tufo por tile, só em ~18% dos tiles
+  // (Ygor 2026-12-25: quantidade grande demais, ficou pesado).
   const roll = checkerHash(gx, gy, 61, seed);
-  const count = roll < 0.45 ? 0 : roll < 0.87 ? 1 : 2;
+  const count = roll < FOLIAGE_RATE ? 1 : 0;
   const foliage = [];
   for (let i = 0; i < count; i++) {
     const rare = checkerHash(gx, gy, 101 + i, seed) < FOLIAGE_RARE_RATE;
@@ -72,7 +73,7 @@ export function checkerTile(gx, gy, layer = 0, seed = 0) {
       scale: (rare ? 0.42 : 0.28) + checkerHash(gx, gy, 73 + i, seed) * (rare ? 0.12 : 0.2), // altura em fração da largura do tile; arredondada maior
       flip: checkerHash(gx, gy, 79 + i, seed) < 0.5,
       rot: (checkerHash(gx, gy, 83 + i, seed) - 0.5) * 0.24, // giro sutil (rad)
-      alpha: 0.75 + checkerHash(gx, gy, 97 + i, seed) * 0.25,
+      alpha: 0.75 + checkerHash(gx, gy, 97 + i, seed) * 0.25, // tinta anterior, mais contrastante (Ygor 2026-12-25)
     });
   }
   return { dark, brightness, foliage, patchFlaw };
