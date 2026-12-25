@@ -8,7 +8,13 @@
 //   meleeType, faction, dmg, fireRate, reach, arcDeg, parryArcDeg,
 //   guardPct, guardReflectPct, knockback, distPct: [perto, meio, longe],
 //   guardAngles: { still, walking, guardWalking },
-//   sequence: [{ dirDeg, shape: "arc"|"line", arcDeg, width, reach, dmgMult }],
+//   sequences: { base: [step], heavy: [], rising: [], falling: [],
+//     running: [] } (vazia/ausente = usa a base; formato antigo só
+//     com `sequence: [step]` importa como base),
+//   step = { n, shape: "arc"|"line"|"triangle"|"circleNear"|"circleFar",
+//     sweepStyle: "progressive"|"totalEnd", rotDeg (dirDeg antigo vale
+//     como alias), arcDeg, width, reach, centerDist, radius, dmgMult,
+//     sweep: "cw"|"ccw", time },
 //   throwable: { enabled, returns, onNoReturn, range, dmgMult },
 //   special: { trigger, effect, text } } ] }
 // Vazio por decisão do Ygor (2026-12-24): as melee antigas foram

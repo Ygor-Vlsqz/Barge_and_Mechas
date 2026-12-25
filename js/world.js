@@ -102,7 +102,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
-    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [], thrownMelee: [],
+    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [], thrownMelee: [], meleeSwings: [],
     nid: 1, _t: []
   };
 
@@ -296,6 +296,7 @@ export function updateWorld(ctx, dt) {
   updateClones(ctx, dt);
   Fish.update(dt, FishWorld);
   updateShots(ctx, dt);
+  updateMeleeSwings(ctx, dt);
   updateThrownMelee(ctx, dt);
   updateImpacts(ctx, dt);
   updateMines(ctx, dt);
@@ -725,6 +726,21 @@ function updatePlayer(ctx, player, dt) {
     activeActor.ang = Math.atan2(input.my, input.mx);
     if (inMecha) player.ang = activeActor.ang;
   }
+  // Fração da velocidade máxima nominal (pro contexto "correndo" da
+  // sequência melee): velocidade real deste tick (com penalidades de
+  // água/defesa/reboque e magnitude do input; dash conta 12) dividida
+  // pela velocidade máxima do mecha (stats + bônus de config/aura).
+  // Voo (Roamer/Stinger) entra igual: quem manda é a velocidade.
+  {
+    const maxSpeed = Math.max(0.01, st.spd * (1 + (mechBonus.spd || 0))
+      * (activeConfig.bonus?.spd || 1)
+      * (player.aura?.id === "vermelho" ? 1 + (player.aura.pct ?? 0.2) : 1));
+    const actualSpeed = !inMecha ? 0
+      : player.dash > 0 ? 12
+      : moving && !cannotWalk ? Math.hypot(input.mx || 0, input.my || 0) * speed
+      : 0;
+    player.meleeSpeedFrac = actualSpeed / maxSpeed;
+  }
 
   if (mechType === "Roamer" && player.captured) {
     const captured = G.enemies.find(enemy => enemy.id === player.captured);
@@ -761,15 +777,17 @@ function updatePlayer(ctx, player, dt) {
     player.pendingShots = player.pendingShots.filter(pending => pending.t > 0);
     for (const pending of ready) fireEquippedWeapon(ctx, player, pending.inst, pending.aim, true);
   }
-    if (input.fire && inMecha && input.meleeMode) {
+    if ((input.fire || input.heavyAttack) && inMecha && input.meleeMode) {
       // Modo corpo a corpo: atirar usa só as armas melee da config ativa;
-      // sem melee equipada, golpe básico do mecha.
+      // sem melee equipada, golpe básico do mecha. Ataque pesado
+      // (heavyAttack) só vale aqui, com arma melee: sem arma melee ele
+      // não dispara nem o golpe básico (comportamento atual intacto).
       const meleeWeapons = equipped.filter(inst => ctx.Wep.WEAPONS[inst.id]?.kind === "melee");
       if (meleeWeapons.length) {
         for (const inst of meleeWeapons) {
           if (inst.active) fireEquippedWeapon(ctx, player, inst, player.aim);
         }
-      } else if ((player.meleeCd = Math.max(0, (player.meleeCd || 0) - dt)) <= 0) {
+      } else if (input.fire && (player.meleeCd = Math.max(0, (player.meleeCd || 0) - dt)) <= 0) {
         player.meleeCd = 0.45;
         for (const enemy of G.enemies) {
           const dx = enemy.x - player.x, dy = enemy.y - player.y;
@@ -1074,33 +1092,91 @@ export const passiveChargesOf = (ctx, player) =>
   activeWeapons(player).filter(inst => inst.opressorPassive).length;
 
 
-// ===== Golpe melee: sequência, dano por área, arremesso =====
-// Arma do editor pode ter sequência de golpes: cada ataque usa o
-// próximo golpe da sequência (direção relativa à mira, forma arco ou
-// linha, alcance e multiplicador próprios) e volta pro primeiro.
-// Sem sequência, golpe único no arco da arma. Dano por área
-// (perto/meio/longe) e afinidade continuam valendo por golpe.
-export function meleeStepOf(def, index = 0) {
-  const sequence = Array.isArray(def?.sequence) && def.sequence.length
-    ? def.sequence : null;
-  if (!sequence) return { dirDeg: 0, shape: "arc",
+// ===== Golpe melee: sequências por contexto, timing, arremesso =====
+// Arma do editor tem sequências por contexto (base/heavy/rising/
+// falling/running; vazia usa a base): cada ataque usa o próximo golpe
+// da sequência do contexto atual, com índice próprio por contexto
+// (inst.seqIndex é um objeto por chave, pra não misturar).
+// O golpe NÃO é instantâneo: ao atacar nasce um swing pendente
+// (G.meleeSwings) com duração = tempo do golpe (x2 se pesado), posição
+// e direção TRAVADAS no início (o mecha pode andar/mirar depois que a
+// área fica onde o golpe começou — leitura documentada). Alvos são
+// avaliados a cada tick contra a área travada, na posição atual deles:
+// - progressive (padrão): alvo é atingido quando o progresso
+//   t/duração alcança distDoMecha/reach (0..1; círculos usam
+//   dist/(centerDist+radius)) — perto apanha antes de longe;
+// - totalEnd: todos os alvos da área são atingidos no fim da duração.
+// Cada alvo apanha uma vez por passada (arco >360 mantém as passadas
+// extras, aplicadas juntas no momento do acerto). Dano por área/
+// afinidade/knockback/recuperação de guarda valem como antes, no
+// momento do acerto. Se ao fim ninguém foi atingido e a arma é
+// arremessável, arremessa no fim (da posição/direção travadas).
+// Multiplayer: dano é autoritativo no host como sempre; o pack leva
+// só o mínimo do swing (dono/arma/posição/direção/progresso/pesado)
+// pra cliente poder desenhar — cliente não calcula dano de swing.
+// Valores ASSUMIDOS (aguardando o Ygor), num lugar só:
+export const HEAVY_MELEE_DMG_MULT = 1.5; // pesado: +50% de dano
+export const HEAVY_MELEE_TIME_MULT = 2; // pesado: tempo dobrado (metade da velocidade)
+export const MELEE_RUN_SPEED_FRAC = 0.8; // correndo = acima de 80% da velocidade máxima
+export const MELEE_SEQUENCE_KEYS = ["base", "heavy", "rising", "falling", "running"];
+// Contexto do ataque: pesado > subindo > caindo > correndo > base.
+// No ar = z acima do chão (convés da barcaça não conta como ar).
+// Correndo usa player.meleeSpeedFrac (updatePlayer); voo conta pela
+// velocidade, igual ao chão.
+export function meleeContextOf(player, heavy = false) {
+  if (heavy) return "heavy";
+  const airborne = (player?.z || 0) > 0.05 && !player?.onBarge;
+  if (airborne && (player.vz || 0) > 0) return "rising";
+  if (airborne) return "falling";
+  if ((player?.meleeSpeedFrac || 0) > MELEE_RUN_SPEED_FRAC) return "running";
+  return "base";
+}
+// Sequência efetiva do contexto: a do contexto, ou a base se vazia.
+export function meleeSequenceOf(def, key = "base") {
+  const sequences = def?.sequences || {};
+  const own = Array.isArray(sequences[key]) && sequences[key].length
+    ? sequences[key] : null;
+  if (own) return own;
+  if (Array.isArray(sequences.base) && sequences.base.length) return sequences.base;
+  if (Array.isArray(def?.sequence) && def.sequence.length) return def.sequence;
+  return null;
+}
+export function meleeStepOf(def, index = 0, key = "base") {
+  const sequence = meleeSequenceOf(def, key);
+  if (!sequence) return { n: 1, rotDeg: 0, dirDeg: 0, shape: "arc",
+    sweepStyle: "progressive",
     arcDeg: def?.arcDeg ?? ((def?.arc || 1.6) * 180 / Math.PI),
-    width: 1, reach: def?.reach || 2.2, dmgMult: 1 };
+    width: 1, reach: def?.reach || 2.2, centerDist: (def?.reach || 2.2) / 2,
+    radius: Math.max(0.6, (def?.reach || 2.2) / 2), dmgMult: 1, sweep: "cw",
+    time: def?.fireRate ?? 0.5 };
   return sequence[((index % sequence.length) + sequence.length) % sequence.length];
 }
-// Alvo dentro da área do golpe? Retorna a distância ou -1.
-// Varredura (sweep cw/ccw): o golpe varre o arco no sentido escolhido
-// a partir da borda inicial. Arco acima de 360° (Ygor): acerta tudo ao
-// redor e o excedente é uma SEGUNDA passada no setor excedente da
-// varredura (leitura documentada) — meleeStepPasses conta as passadas.
+const stepRotRad = (step, aimAngle) =>
+  aimAngle + (step.rotDeg ?? step.dirDeg ?? 0) * Math.PI / 180;
+// Alvo dentro da área do golpe? Retorna quantas passadas ele toma.
+// Formas: arc (setor; >360 acerta tudo ao redor e o excedente é uma
+// SEGUNDA passada no setor excedente da varredura), line (retângulo
+// width x reach), triangle (ápice no mecha, base width na frente a
+// reach), circleNear/circleFar (círculo de raio radius com centro a
+// centerDist na direção mira+rotDeg). Tudo girado por rotDeg.
 export function meleeStepPasses(step, aimAngle, dx, dy, targetRadius = 0) {
-  const dir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
+  const dir = stepRotRad(step, aimAngle);
   const dist = Math.hypot(dx, dy);
+  const along = dx * Math.cos(dir) + dy * Math.sin(dir);
+  const side = -dx * Math.sin(dir) + dy * Math.cos(dir);
   if (step.shape === "line") {
-    const along = dx * Math.cos(dir) + dy * Math.sin(dir);
-    const side = Math.abs(-dx * Math.sin(dir) + dy * Math.cos(dir));
     return along >= -targetRadius && along <= step.reach + targetRadius
-      && side <= (step.width || 1) / 2 + targetRadius ? 1 : 0;
+      && Math.abs(side) <= (step.width || 1) / 2 + targetRadius ? 1 : 0;
+  }
+  if (step.shape === "triangle") {
+    if (along < -targetRadius || along > step.reach + targetRadius) return 0;
+    const frac = Math.max(0, Math.min(1, step.reach ? along / step.reach : 0));
+    return Math.abs(side) <= (step.width || 1) / 2 * frac + targetRadius ? 1 : 0;
+  }
+  if (step.shape === "circleNear" || step.shape === "circleFar") {
+    const cx = Math.cos(dir) * (step.centerDist || 0);
+    const cy = Math.sin(dir) * (step.centerDist || 0);
+    return Math.hypot(dx - cx, dy - cy) <= (step.radius || 0) + targetRadius ? 1 : 0;
   }
   if (dist > step.reach + targetRadius) return 0;
   const arcDeg = step.arcDeg || 90;
@@ -1116,54 +1192,115 @@ export function meleeStepHit(step, aimAngle, dx, dy, targetRadius = 0) {
   return meleeStepPasses(step, aimAngle, dx, dy, targetRadius) > 0
     ? Math.hypot(dx, dy) : -1;
 }
-function swingMelee(ctx, player, inst, def, bonus, aimAngle) {
+// Progresso (0..1) em que o alvo apanha num golpe progressive:
+// distância ao mecha normalizada pelo alcance da forma.
+export function meleeHitTimingFrac(step, dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  const span = (step.shape === "circleNear" || step.shape === "circleFar")
+    ? (step.centerDist || 0) + (step.radius || 0)
+    : (step.reach || 0);
+  if (!span) return 0;
+  return Math.max(0, Math.min(1, dist / span));
+}
+// Começa o golpe: cria o swing pendente e devolve a duração (s), ou
+// false se a arma está fora/quebrada. Quem chama põe o cooldown.
+function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
   const { G, Wep, fx } = ctx;
   if (inst.thrown || inst.broken) return false;
-  const step = meleeStepOf(def, inst.seqIndex || 0);
-  inst.seqIndex = (inst.seqIndex || 0) + 1;
+  // Uma arma, um swing por vez: segurar o botão não sobrepõe golpe
+  // novo no anterior (o cooldown já segura, isto é a trava do arremesso).
+  if ((G.meleeSwings || []).some(swing => swing.inst === inst)) return false;
+  const key = meleeContextOf(player, heavy);
+  // Índice por contexto (migra o número antigo pra base).
+  if (typeof inst.seqIndex === "number") inst.seqIndex = { base: inst.seqIndex };
+  inst.seqIndex ||= {};
+  const step = meleeStepOf(def, inst.seqIndex[key] || 0, key);
+  inst.seqIndex[key] = (inst.seqIndex[key] || 0) + 1;
+  const duration = (step.time ?? def.fireRate ?? 0.5)
+    * (heavy ? HEAVY_MELEE_TIME_MULT : 1);
   const baseDmg = def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg"))
-    * Wep.affinityFactor(player.mechType, def) * (step.dmgMult ?? 1);
-  const dmgAt = dist => Math.round(baseDmg * Wep.meleeDistanceFactor(def, dist));
-  let hitAny = false;
-  for (const enemy of G.enemies) {
-    const dx = enemy.x - player.x, dy = enemy.y - player.y;
-    const passes = meleeStepPasses(step, aimAngle, dx, dy, enemy.w / 2);
-    if (!passes) continue;
-    hitAny = true;
-    const dmg = dmgAt(Math.hypot(dx, dy));
-    for (let pass = 0; pass < passes; pass++)
-      damageEnemy(ctx, enemy, dmg, "#fbbf24", player.id, 0, "melee");
+    * Wep.affinityFactor(player.mechType, def) * (step.dmgMult ?? 1)
+    * (heavy ? HEAVY_MELEE_DMG_MULT : 1);
+  const swing = {
+    id: G.nid++, owner: player.id, player, inst, def, step, key, heavy,
+    x: player.x, y: player.y, aim: aimAngle, // travados no início
+    t: 0, duration, baseDmg, hitAny: false, hitIds: new Set()
+  };
+  (G.meleeSwings ||= []).push(swing);
+  const fxDir = stepRotRad(step, aimAngle);
+  const fxDist = (step.shape === "circleNear" || step.shape === "circleFar")
+    ? (step.centerDist || 0) : (step.reach || 0) * 0.6;
+  fx(player.x + Math.cos(fxDir) * fxDist, player.y + Math.sin(fxDir) * fxDist,
+    heavy ? "🔨" : "⚔️", "#fbbf24");
+  return duration;
+}
+// Aplica o acerto de um alvo (inimigo ou mecha inimigo) no momento certo.
+function applySwingHit(ctx, swing, target, passes, isMech) {
+  const { Wep } = ctx;
+  const { player, def, step } = swing;
+  const dx = target.x - swing.x, dy = target.y - swing.y;
+  const dmg = Math.round(swing.baseDmg
+    * Wep.meleeDistanceFactor(def, Math.hypot(dx, dy)));
+  swing.hitAny = true;
+  if (isMech) {
+    target.hp -= dmg * passes;
     recoverGuard(player, dmg * passes);
-    const dir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
-    enemy.kx = (enemy.kx || 0) + Math.cos(dir) * (def.knockback || 0);
-    enemy.ky = (enemy.ky || 0) + Math.sin(dir) * (def.knockback || 0);
+    if (target.hp <= 0) { grantOpressorPassive(ctx, player); killEnemyMech(ctx, target); }
+    return;
   }
-  for (const mech of G.enemyMechs || []) {
-    const passes = meleeStepPasses(step, aimAngle, mech.x - player.x, mech.y - player.y, 0.8);
-    if (!passes) continue;
-    hitAny = true;
-    const dmg = dmgAt(Math.hypot(mech.x - player.x, mech.y - player.y)) * passes;
-    mech.hp -= dmg;
-    recoverGuard(player, dmg);
-    if (mech.hp <= 0) { grantOpressorPassive(ctx, player); killEnemyMech(ctx, mech); }
+  for (let pass = 0; pass < passes; pass++)
+    damageEnemy(ctx, target, dmg, "#fbbf24", player.id, 0, "melee");
+  recoverGuard(player, dmg * passes);
+  const dir = stepRotRad(step, swing.aim);
+  target.kx = (target.kx || 0) + Math.cos(dir) * (def.knockback || 0);
+  target.ky = (target.ky || 0) + Math.sin(dir) * (def.knockback || 0);
+}
+// Tick dos swings pendentes (perto do arremesso, no updateWorld).
+export function updateMeleeSwings(ctx, dt) {
+  const { G } = ctx;
+  if (!G.meleeSwings?.length) return;
+  for (const swing of [...G.meleeSwings]) {
+    swing.t += dt;
+    const progress = swing.duration > 0
+      ? Math.min(1, swing.t / swing.duration) : 1;
+    const done = swing.t >= swing.duration;
+    // totalEnd: nada antes do fim; progressive: acerta ao longo do tempo.
+    if (swing.step.sweepStyle !== "totalEnd" || done) {
+      const check = (target, radius, isMech) => {
+        const tag = (isMech ? "m" : "e") + target.id;
+        if (swing.hitIds.has(tag) || target.hp <= 0) return;
+        const dx = target.x - swing.x, dy = target.y - swing.y;
+        const passes = meleeStepPasses(swing.step, swing.aim, dx, dy, radius);
+        if (!passes) return;
+        if (swing.step.sweepStyle !== "totalEnd"
+          && progress < meleeHitTimingFrac(swing.step, dx, dy)) return;
+        swing.hitIds.add(tag);
+        applySwingHit(ctx, swing, target, passes, isMech);
+      };
+      for (const enemy of G.enemies) check(enemy, enemy.w / 2, false);
+      for (const mech of G.enemyMechs || []) check(mech, 0.8, true);
+    }
+    if (done) {
+      swing.dead = true;
+      // Arremesso (editor): golpe que não acertou ninguém arremessa a
+      // arma no fim do swing, da posição/direção travadas.
+      if (!swing.hitAny && swing.def.throwable?.enabled && !swing.inst.thrown)
+        throwMelee(ctx, swing.player, swing.inst, swing.def, swing.aim,
+          swing.baseDmg, swing);
+    }
   }
-  const fxDir = aimAngle + (step.dirDeg || 0) * Math.PI / 180;
-  fx(player.x + Math.cos(fxDir) * step.reach * 0.6,
-    player.y + Math.sin(fxDir) * step.reach * 0.6, "⚔️", "#fbbf24");
-  // Arremesso (editor): golpe que não acerta ninguém arremessa a arma
-  // na direção da mira (gesto assumido — não há botão de arremesso).
-  if (!hitAny && def.throwable?.enabled) throwMelee(ctx, player, inst, def, aimAngle, baseDmg);
-  return true;
+  G.meleeSwings = G.meleeSwings.filter(swing => !swing.dead);
 }
 // Arma arremessada: voa, acerta o primeiro inimigo (dano melee) e
 // volta pra mão (returns) ou não volta: "cai" fica no chão pra pegar
 // passando por cima, "quebra" fica inutilizável na expedição,
 // "some" sai da config na expedição. Enquanto fora, não dá pra usar.
-export function throwMelee(ctx, player, inst, def, aimAngle, baseDmg) {
+export function throwMelee(ctx, player, inst, def, aimAngle, baseDmg, origin = null) {
   const { G } = ctx;
   inst.thrown = true;
   const item = { id: G.nid++, owner: player.id, weaponId: def.id, inst,
-    x: player.x, y: player.y, vx: Math.cos(aimAngle) * 14,
+    x: origin?.x ?? player.x, y: origin?.y ?? player.y,
+    vx: Math.cos(aimAngle) * 14,
     vy: Math.sin(aimAngle) * 14, state: "out",
     travelled: 0, range: def.throwable.range || 8,
     dmg: Math.round((baseDmg ?? def.dmg) * (def.throwable.dmgMult ?? 1)) };
@@ -1270,11 +1407,16 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     fireRateMult *= 1.5;
   }
   if (def.kind === "melee") {
-    // Tempo deste golpe da sequência manda na cadência (base por
-    // tamanho no editor: S 0,5 / M 1 / L 1,5 / X 2s, editável).
-    inst.cooldown = (meleeStepOf(def, inst.seqIndex || 0).time ?? def.fireRate)
-      / fireRateMult;
-    return swingMelee(ctx, player, inst, def, bonus, aimAngle);
+    // Ataque pesado só em meleeMode com arma melee (fora disso, o
+    // botão pesado não faz nada e o comportamento atual fica intacto).
+    const heavy = !!(player.input?.heavyAttack && player.input?.meleeMode);
+    // Cooldown = tempo do golpe usado (x2 se pesado). O multiplicador
+    // de cadência da config não encurta golpe melee: senão o próximo
+    // swing começaria antes deste terminar.
+    const duration = swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy);
+    if (duration === false) return false;
+    inst.cooldown = duration;
+    return true;
   }
   inst.cooldown = def.fireRate / fireRateMult;
   inst.ammo--;
@@ -3897,6 +4039,12 @@ export function pack(ctx) {
     pills: (G.pills || []).map(pill => ({ x: r2(pill.x), y: r2(pill.y), type: pill.type })),
     chakrams: (G.chakrams || []).map(disc => ({ id: disc.id, owner: disc.owner, x: r2(disc.x), y: r2(disc.y), state: disc.state })),
     thrownMelee: (G.thrownMelee || []).map(item => ({ id: item.id, owner: item.owner, weaponId: item.weaponId, x: r2(item.x), y: r2(item.y), state: item.state })),
+    // Swing melee pendente: só o mínimo pra desenhar no cliente
+    // (dano é autoritativo no host; cliente não recalcula acerto).
+    meleeSwings: (G.meleeSwings || []).map(swing => ({ id: swing.id, owner: swing.owner,
+      weaponId: swing.def.id, x: r2(swing.x), y: r2(swing.y), aim: r2(swing.aim),
+      key: swing.key, heavy: !!swing.heavy,
+      progress: r2(swing.duration > 0 ? Math.min(1, swing.t / swing.duration) : 1) })),
     slaves: (G.slaves || []).map(slave => ({ x: r2(slave.x), y: r2(slave.y), type: slave.type })),
     alliedMech: G.alliedMech ? { mechType: G.alliedMech.mechType, x: r2(G.alliedMech.x),
       y: r2(G.alliedMech.y), hp: Math.round(G.alliedMech.hp), maxHp: Math.round(G.alliedMech.maxHp) } : null,

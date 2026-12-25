@@ -356,7 +356,18 @@ function readVaultPaint() {
   for (const region of PAINT_KEYS) {
     if (!unlocked[region]) colors[region] = "original";
   }
-  return { unlocked, colors };
+  // Pacotes comprados são permanentes (igual aos do piloto). Recuperação:
+  // uma cor de pacote extra já aplicada só pôde ser escolhida com o
+  // pacote comprado, então ela prova a posse mesmo se um save antigo
+  // perdeu a lista de pacotes — sem inventar compra nova.
+  const packs = new Set((Array.isArray(vault.paint?.packs) ? vault.paint.packs : [])
+    .filter(packId => packId !== "base" && Object.hasOwn(PAINT_PACKS, packId)));
+  for (const color of Object.values(vault.paint?.colors || {})) {
+    for (const [packId, pack] of Object.entries(PAINT_PACKS)) {
+      if (packId !== "base" && Object.hasOwn(pack.colors, color)) packs.add(packId);
+    }
+  }
+  return { unlocked, colors, packs: [...packs] };
 }
 
 function getPaintedMechSprite(image, path, colors, report) {
@@ -659,7 +670,10 @@ function bindPaintLobby() {
   function commit(paint, cost, message, syncColor) {
     const previousPaint = vault.paint;
     const previousMat = vault.mat;
-    vault.paint = paint;
+    // Preserva packs e qualquer outro campo já salvo: escolher cor ou
+    // desbloquear região nunca apaga pacote comprado.
+    vault.paint = { ...previousPaint, ...paint,
+      packs: [...(paint.packs ?? previousPaint?.packs ?? [])] };
     vault.mat -= cost;
 
     try {
@@ -686,7 +700,7 @@ function bindPaintLobby() {
   panel.addEventListener("click", event => {
     const packId = event.target.closest("button[data-pack-buy]")?.dataset.packBuy;
     if (packId && PAINT_PACKS[packId]) {
-      const owned = new Set(vault.paint?.packs || []);
+      const owned = new Set(readVaultPaint().packs);
       if (owned.has(packId)) return;
       if (vault.mat < PAINT_PACKS[packId].cost) {
         refresh("Materiais insuficientes no Cofre.");
@@ -704,7 +718,7 @@ function bindPaintLobby() {
     if (PAINT_KEYS.includes(pickRegion)) {
       const paint = readVaultPaint();
       if (!paint.unlocked[pickRegion]) return;
-      const ownedPacks = new Set(["base", ...(vault.paint?.packs || [])]);
+      const ownedPacks = new Set(["base", ...readVaultPaint().packs]);
       openColorPicker({
         title: `Cor — ${PAINT_REGIONS[pickRegion].label}`,
         original: true,
@@ -759,6 +773,19 @@ const COLOR_LABEL = { pink: "rosa", red: "vermelho", blue: "azul", green: "verde
 let vaultConfigIndex = 0;
 let termConfigIndex = 0;
 
+// Texto dos encaixes da config. Config com compositions (Skipper A:
+// 2×M ou 1×G) não tem slots/weaponSize no topo — ler direto quebrava
+// a abertura do Inventário/Arsenal com o Skipper selecionado.
+function configSlotsText(config) {
+  const sizes = comp => (comp.weaponSize || [])
+    .map(size => SIZE_LABEL[size] || size).join("/");
+  if (config.slots != null && !Array.isArray(config.compositions))
+    return `${config.slots} slots ${sizes(config)}`.trim();
+  return Wep.configCompositions(config)
+    .map(comp => `${comp.slots} slot${comp.slots === 1 ? "" : "s"} ${sizes(comp)}`.trim())
+    .join(" ou ");
+}
+
 function mechLoadouts(mechType) {
   const configs = MECHS[mechType].configs;
   if (!Array.isArray(vault.loadouts[mechType])) vault.loadouts[mechType] = [];
@@ -788,8 +815,10 @@ function weaponIcon(def) {
   return span;
 }
 
-// Atributos um por linha (arsenal/fabricação); a versão em texto corrido
-// continua pras linhas compactas (config equipada, terminal).
+// Atributos um por linha: ÚNICA fonte pras três telas — arsenal
+// (weaponStatsEl), fabricação (weaponStatsEl) e terminal
+// (weaponStatsText, que junta estas linhas). Retorno do arremesso
+// (volta/não volta) sai daqui nos três lugares.
 function weaponStatsLines(def) {
   const angle = Wep.weaponAngleDeg(def);
   if (def.kind === "melee") return [
@@ -801,7 +830,15 @@ function weaponStatsLines(def) {
     `🛡️ Defende ${def.guardPct ?? 50}% • Ângulo de aparo ${Wep.parryArcDeg(def)}°`,
     ...(def.distPct ? [`Dano por área: perto ${def.distPct[0]}% • meio ${def.distPct[1]}% • longe ${def.distPct[2]}%`] : []),
     ...(def.guardAngles ? [`Guarda: parado ${def.guardAngles.still}° • andando ${def.guardAngles.walking}° • em guarda andando ${def.guardAngles.guardWalking}°`] : []),
-    ...(def.sequence?.length > 1 ? [`Sequência de ${def.sequence.length} golpes`] : []),
+    ...(() => {
+      const labels = { base: "base", heavy: "pesado", rising: "subindo",
+        falling: "caindo", running: "correndo" };
+      const parts = Object.entries(labels)
+        .filter(([key]) => def.sequences?.[key]?.length)
+        .map(([key, label]) => `${label} ${def.sequences[key].length}`);
+      return parts.length > 1 || (def.sequence?.length > 1)
+        ? [`Sequências de golpes: ${parts.join(" • ") || `base ${def.sequence.length}`}`] : [];
+    })(),
     ...(def.throwable?.enabled ? [`🗡️ Arremessável (${def.throwable.returns ? "volta pra mão" : "não volta: " + def.throwable.onNoReturn})`] : []),
     ...(def.guardReflectPct ? [`↩️ Reflete ${def.guardReflectPct}% do defendido`] : []),
     ...(Wep.mechsWithAffinity(def).length
@@ -916,7 +953,7 @@ const upgradesSnapshot = () => JSON.parse(JSON.stringify({
 function renderVaultUpgrades() {
   const box = $("vault-upgrades");
   box.replaceChildren();
-  const mechType = S.selectedMech;
+  const mechType = MECHS[S.selectedMech] ? S.selectedMech : "Watcher";
   const bonus = vault.mechBonus[mechType] || {};
   const info = document.createElement("div");
   info.textContent = `Melhorias do ${mechType}: HP +${Math.round((bonus.hp || 0) * 100)}% • ` +
@@ -1151,7 +1188,7 @@ function refreshLobbyMechs() {
 }
 
 function renderVault() {
-  const mechType = S.selectedMech;
+  const mechType = MECHS[S.selectedMech] ? S.selectedMech : "Watcher";
   const mech = MECHS[mechType];
   const loadouts = mechLoadouts(mechType);
   const prog = progressionOf(mechType);
@@ -1174,7 +1211,7 @@ function renderVault() {
     card.className = "card" + (index === vaultConfigIndex ? " sel" : "");
     const title = document.createElement("b");
     const lockedCfg = prog.level < configUnlockLevel(config.letter);
-    title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`
+    title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${configSlotsText(config)})`
       + (lockedCfg ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(title);
     loadouts[index].forEach((weaponId, slot) => {
@@ -1207,6 +1244,7 @@ function renderVault() {
   const search = $("vault-filter-search").value.trim().toLowerCase();
   const list = $("vault-list");
   list.replaceChildren();
+  if (!mech.configs[vaultConfigIndex]) vaultConfigIndex = 0;
   const config = mech.configs[vaultConfigIndex];
   const crystalLabel = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
   Object.values(Wep.WEAPONS)
@@ -1575,7 +1613,10 @@ function buildUI() {
   $("b-vault").onclick = () => {
     readLobbySelection();
     vaultConfigIndex = 0;
-    renderVault();
+    // Abrir sempre: se alguma parte falhar ao desenhar, o erro vai pro
+    // console e a área abre mesmo assim (nada de botão morto).
+    try { renderVault(); }
+    catch (error) { console.warn("Falha ao desenhar o Inventário/Arsenal.", error); }
     $("vault").classList.remove("hide");
   };
   $("b-vault-close").onclick = () => {
@@ -2646,8 +2687,8 @@ const TILE_VARIANTS_MAX = 128;
 
 // Variante do próprio sprite do tile: tom por camada (hue) e, no xadrez,
 // uma versão ~8% mais escura do mesmo desenho (sem véu por cima).
-function getTileVariant(path, layer, image, dark = false) {
-  const key = `${path}|${layer}|${dark ? 1 : 0}|${zoom.toFixed(3)}`;
+function getTileVariant(path, layer, image, dark = false, waterTint = null) {
+  const key = `${path}|${layer}|${dark ? 1 : 0}|${waterTint || ""}|${zoom.toFixed(3)}`;
   if (TILE_VARIANTS.has(key)) {
     const cached = TILE_VARIANTS.get(key);
     TILE_VARIANTS.delete(key);
@@ -2663,6 +2704,7 @@ function getTileVariant(path, layer, image, dark = false) {
   const filters = [];
   if (hue) filters.push(`hue-rotate(${hue}deg) saturate(1.15)`);
   if (dark) filters.push("brightness(0.92)");
+  if (waterTint) filters.push(waterTint); // cor da água do bioma (mapgen: agua)
   tileContext.filter = filters.length ? filters.join(" ") : "none";
   tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
   tileContext.filter = "none";
@@ -2700,8 +2742,12 @@ function drawTile(tile, gx, gy, z) {
   // Offset do Level Editor: water_center desce 12px (× zoom), igual lá
   // ((spriteOffsetY + waterOffsetY) * zoom, waterOffsetY padrão 12).
   const waterDy = tile.base === "water_center" ? 12 * zoom : 0;
+  // Cor da água por bioma: mesmo sprite, tingido (lago e rio compartilham).
+  const agua = wk > 0 && isTop ? MAP.waterStyle : null;
+  const waterTint = agua
+    ? `hue-rotate(${agua.hue}deg) saturate(${agua.sat}) brightness(${agua.bright})` : null;
   if (image) {
-    const variant = getTileVariant(path, layer, image, dark);
+    const variant = getTileVariant(path, layer, image, dark, waterTint);
     const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
       point.y + height / 2 + ISO.OFF * zoom + waterDy - spriteHeight, width, spriteHeight);
@@ -2714,23 +2760,32 @@ function drawTile(tile, gx, gy, z) {
     // Correnteza sem feixe de luz: bolhas/brilho fluindo na direção do
     // rio. Cada bolha nasce atrás, atravessa o tile no sentido da
     // correnteza e some — posição determinística por tile + tempo.
-    const dir = MAP.waterDir?.[gy * MAP.w + gx];
-    const vec = { N: [1, -0.5], S: [-1, 0.5], E: [1, 0.5], W: [-1, -0.5] }[rotatedDirLetter(dir, camRot())] || [1, 0.5];
+    const flow = MAP.waterFlow ? MAP.waterFlow[gy * MAP.w + gx] : -1;
+    let vec;
+    if (flow >= 0) {
+      const [fdx, fdy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][flow];
+      const sv = worldDirToScreen(fdx, fdy, camRot());
+      vec = [sv.x, sv.y];
+    } else {
+      const dir = MAP.waterDir?.[gy * MAP.w + gx];
+      const old = { N: [1, -0.5], S: [-1, 0.5], E: [1, 0.5], W: [-1, -0.5] }[rotatedDirLetter(dir, camRot())] || [1, 0.5];
+      vec = [-old[0], -old[1]]; // antes fluía ao contrário do rio
+    }
     const perp = [-vec[1], vec[0]];
     for (let i = 0; i < 3; i++) {
-      const speed = 0.55 + tileHash(gx, gy, 31 + i) * 0.5;
+      const speed = (0.55 + tileHash(gx, gy, 31 + i) * 0.5) * (agua?.speed ?? 1);
       const along = ((tNow * speed + tileHash(gx, gy, 37 + i)) % 1) * 2 - 1;
       const side = (tileHash(gx, gy, 41 + i) - 0.5) * 0.7;
       const fade = 1 - Math.abs(along);
       const bx = point.x + (vec[0] * along + perp[0] * side) * ISO.W * zoom * 0.30;
       const by = point.y + waterDy + (vec[1] * along + perp[1] * side) * ISO.H * zoom * 0.60;
       const r = Math.max(1.8, ISO.W * zoom * (0.028 + tileHash(gx, gy, 43 + i) * 0.03));
-      ctx.strokeStyle = `rgba(225,246,255,${(0.85 * fade).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${agua?.sparkle || "225,246,255"},${(0.85 * (agua?.alpha ?? 1) * fade).toFixed(3)})`;
       ctx.lineWidth = Math.max(1.2, r * 0.45);
       ctx.beginPath();
       ctx.ellipse(bx, by, r, r * 0.55, 0, 0, 6.29);
       ctx.stroke();
-      ctx.fillStyle = `rgba(225,246,255,${(0.35 * fade).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${agua?.sparkle || "225,246,255"},${(0.35 * (agua?.alpha ?? 1) * fade).toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(bx - r * 0.3, by - r * 0.2, r * 0.35, r * 0.2, 0, 0, 6.29);
       ctx.fill();
@@ -2738,19 +2793,19 @@ function drawTile(tile, gx, gy, z) {
   } else if (wk === 1 && isTop) {
     // Lago: bolhas bem mais visíveis (antes quase sumiam) — mais tiles,
     // mais bolhas, anel + brilho, piscando suave.
-    if (tileHash(gx, gy, 13) < 0.55) {
+    if (tileHash(gx, gy, 13) < (agua?.density ?? 0.55)) {
       const drops = tileHash(gx, gy, 17) < 0.45 ? 3 : 2;
       for (let i = 0; i < drops; i++) {
         const ox = (tileHash(gx, gy, 19 + i) - 0.5) * ISO.W * zoom * 0.55;
         const oy = (tileHash(gx, gy, 23 + i) - 0.5) * height * 0.55;
-        const tw = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(tNow * 1.6 + tileHash(gx, gy, 29 + i) * 6.28));
+        const tw = (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(tNow * (agua?.twinkle ?? 1.6) + tileHash(gx, gy, 29 + i) * 6.28))) * (agua?.alpha ?? 1);
         const r = Math.max(2.2, ISO.W * zoom * (0.04 + tileHash(gx, gy, 47 + i) * 0.035));
-        ctx.strokeStyle = `rgba(230,248,255,${(0.95 * tw).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(${agua?.sparkle || "230,248,255"},${(0.95 * tw).toFixed(3)})`;
         ctx.lineWidth = Math.max(1.2, r * 0.4);
         ctx.beginPath();
         ctx.ellipse(point.x + ox, point.y + waterDy + oy, r, r * 0.55, 0, 0, 6.29);
         ctx.stroke();
-        ctx.fillStyle = `rgba(230,248,255,${(0.5 * tw).toFixed(3)})`;
+        ctx.fillStyle = `rgba(${agua?.sparkle || "230,248,255"},${(0.5 * tw).toFixed(3)})`;
         ctx.beginPath();
         ctx.ellipse(point.x + ox - r * 0.3, point.y + waterDy + oy - r * 0.2,
           r * 0.38, r * 0.22, 0, 0, 6.29);
@@ -2761,7 +2816,7 @@ function drawTile(tile, gx, gy, z) {
       const nx = gx + dx, ny = gy + dy;
       return nx < 0 || ny < 0 || nx >= MAP.w || ny >= MAP.h || !MAP.waterKind[ny * MAP.w + nx];
     });
-    if (shore) diamond(point.x, point.y + waterDy, ISO.W * zoom * 0.92, height * 0.92, "rgba(220,245,255,0.10)", null);
+    if (shore) diamond(point.x, point.y + waterDy, ISO.W * zoom * 0.92, height * 0.92, `rgba(${agua?.sparkle || "220,245,255"},0.10)`, null);
   }
 }
 
@@ -3925,7 +3980,7 @@ function renderTerminalWeapons() {
     const card = document.createElement("div");
     card.className = "card" + (index === termConfigIndex ? " sel" : "");
     const title = document.createElement("b");
-    title.textContent = `${config.letter} — ${config.name} (${me.loadouts[index].length}/${config.slots} slots ${config.weaponSize.map(size => SIZE_LABEL[size]).join("/")})`;
+    title.textContent = `${config.letter} — ${config.name} (${me.loadouts[index].length}/${configSlotsText(config)})`;
     card.append(title);
     me.loadouts[index].forEach((weaponId, slot) => {
       const row = document.createElement("div");

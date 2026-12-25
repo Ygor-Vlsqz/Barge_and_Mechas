@@ -29,13 +29,19 @@ const CFG = {
   bottomOffset: 16,
   buttons: {
     fire:     { shape: "button_circle",                                                      icon: "icon_crosshair",      key: "LMB",    codes: [],                   hold: true,  group: "combat" },
+    // Ataque pesado melee: botão direito do mouse ou segurar F no
+    // modo corpo a corpo (mais lento, +dano). Clicar aqui também vale.
+    heavy:    { shape: "button_circle",                                                      label: "🔨",                key: "RMB/F",  codes: [],                   hold: true,  group: "combat" },
     special1: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_burst",          key: "1",      codes: ["Digit1"],           hold: true,  group: "combat" },
     special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2"],           hold: true,  group: "combat" },
     special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3"],           hold: true,  group: "combat" },
     jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
     pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: false, group: "util" },
     drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
-    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: ["KeyF"],             hold: false, group: "util" },
+    // F quem escuta é o input-manager: fora do melee entra/sai do
+    // mecha; dentro do meleeMode, F é o ataque pesado. codes vazio
+    // aqui pra não disparar toggle junto com o pesado.
+    toggle:   { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_steering_wheel", key: "F",      codes: [],                   hold: false, group: "util" },
     melee:    { shape: "button_bean",         highlight: "button_bean_highlight",            label: "⚔️",                key: "V",      codes: ["KeyV"],             hold: false, group: "combat" },
     // Câmera giratória local (R/T). codes vazio de propósito: quem escuta
     // R/T é o input-manager (gira na hora); aqui é só clique + selo da tecla.
@@ -261,7 +267,10 @@ function build() {
     if (name === "melee" && els.melee) {
       els.melee.style.width = "186px";
       els.melee.style.height = "122px";
+      els.melee.title = "Modo corpo a corpo (V). No melee: LMB ataque normal, RMB ou F ataque pesado (+dano, mais lento)";
     }
+    if (name === "heavy" && els.heavy)
+      els.heavy.title = "Ataque pesado do corpo a corpo: botão direito do mouse ou segurar F (mais lento, +dano)";
     lastGroup = cfg.group;
   }
 
@@ -463,6 +472,7 @@ export const pcHud = {
       mechConfig: !!state.edges.mechConfig,
       mechNext: !!state.edges.mechNext,
       meleeMode: !!state.meleeMode,
+      heavyAttack: !!state.held.heavy,
       mechConfigIndex: state.mechConfigIdx,
       mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };

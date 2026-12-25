@@ -21,7 +21,12 @@ const KEY_TO_HUD = {
 
 export function createInputManager({ state, getView, myP, actorV, onTerminal, onVoteStay, onVoteLeave, onPause }) {
   const keys = {};
-  const mouse = { x: 0, y: 0, down: false, t: 0 };
+  const mouse = { x: 0, y: 0, down: false, right: false, t: 0 };
+  // Ataque pesado melee (PC): botão direito do mouse ou segurar F.
+  // F fora do modo corpo a corpo continua sendo entrar/sair do mecha
+  // (comportamento atual intacto); dentro do meleeMode, F vira pesado.
+  let heavyKey = false;
+  let lastMeleeMode = false;
   const edges = {
     toggle: 0, pickup: 0, drop: 0,
     special1: 0, special2: 0, special3: 0,
@@ -42,6 +47,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
 
   pcHud.setKeyLabels({
     fire: "LMB",
+    heavy: "RMB/F",
     special1: "1",
     special2: "2",
     special3: "3",
@@ -63,7 +69,13 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     if (!keys[key]) {
       if (key === "r") rotateCam(-1);
       if (key === "t") rotateCam(1);
-      if (key === "f") edges.toggle = 1;
+      if (key === "f") {
+        if (lastMeleeMode) {
+          heavyKey = true;
+          if (state.device === "pc") pcHud.setActive("heavy", true);
+        }
+        else edges.toggle = 1;
+      }
       if (key === "q") edges.pickup = 1;
       if (key === "e") edges.drop = 1;
       if (key === "1") edges.special1 = 1;
@@ -76,7 +88,8 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       if (key === "escape") onPause?.();
       if (key === "y") onVoteStay?.();
       if (key === "n") onVoteLeave?.();
-      if (state.device === "pc" && KEY_TO_HUD[key]) pcHud.setActive(KEY_TO_HUD[key], true);
+      if (state.device === "pc" && KEY_TO_HUD[key] && !(key === "f" && lastMeleeMode))
+        pcHud.setActive(KEY_TO_HUD[key], true);
     }
     keys[key] = true;
     if (key === " ") event.preventDefault();
@@ -86,6 +99,10 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     if (typeof event.key !== "string") return;
     const key = event.key.toLowerCase();
     keys[key] = false;
+    if (key === "f") {
+      heavyKey = false;
+      if (state.device === "pc" && !mouse.right) pcHud.setActive("heavy", false);
+    }
     if (state.device === "pc" && KEY_TO_HUD[key]) pcHud.setActive(KEY_TO_HUD[key], false);
   });
 
@@ -101,6 +118,10 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
         mouse.down = true;
         if (state.device === "pc") pcHud.setActive("fire", true);
       }
+      if (event.button === 2) {
+        mouse.right = true; // ataque pesado (só vale em meleeMode)
+        if (state.device === "pc") pcHud.setActive("heavy", true);
+      }
       mouse.t = performance.now();
     });
     cv.addEventListener("contextmenu", event => event.preventDefault());
@@ -111,9 +132,15 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
     }, { passive: false });
   }
 
-  window.addEventListener("mouseup", () => {
-    mouse.down = false;
-    if (state.device === "pc") pcHud.setActive("fire", false);
+  window.addEventListener("mouseup", event => {
+    if (event.button === 0) {
+      mouse.down = false;
+      if (state.device === "pc") pcHud.setActive("fire", false);
+    }
+    if (event.button === 2) {
+      mouse.right = false;
+      if (state.device === "pc") pcHud.setActive("heavy", false);
+    }
   });
 
   function K() {
@@ -144,6 +171,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       if (hud[key]) edges[key] = 1;
     }
 
+    lastMeleeMode = !!hud.meleeMode;
     mobFire = !!hud.fire;
     mobSpecial1 = !!hud.special1;
     mobSpecial2 = !!hud.special2;
@@ -215,6 +243,10 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       special2: !!(edges.special2 || mobSpecial2 || keys["2"] || gamepad?.special2),
       special3: !!(edges.special3 || mobSpecial3 || keys["3"] || gamepad?.special3),
       meleeMode: !!hud.meleeMode,
+      // Pesado: metade de baixo do stick (mobile) ou RMB/F (PC).
+      // O mundo só usa em meleeMode com arma melee.
+      heavyAttack: !!(hud.heavyAttack
+        || (state.device === "pc" && (mouse.right || heavyKey))),
       defend: !!(hud.defend || keys.shift), // PC: segurar Shift defendendo
       mechPrev: !!edges.mechPrev,
       mechConfig: !!edges.mechConfig,

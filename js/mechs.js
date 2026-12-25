@@ -378,7 +378,9 @@ export function upgradeCompatible(upgrade, mechType, weaponIds) {
 // ===== Progressão / energia (v0.192) =====
 export const SKILL_COSTS = { 1: 10, 2: 25, 3: 50 };
 export const SKILL_REPEAT_MULT = [1, 1, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.5, 3, 3.5];
-export const xpForNextLevel = level => level >= 10 ? Infinity : 1000 + 500 * level;
+// Curva barata (Ygor 2026-12-25): nível 1 com 100, +50 por nível
+// (era 1000 + 500*level — material demais até o primeiro nível).
+export const xpForNextLevel = level => level >= 10 ? Infinity : 100 + 50 * level;
 export const attrPctForLevel = level => level >= 9 ? 1 : level >= 6 ? 0.75 : level >= 3 ? 0.5 : 0.25;
 export const skillUnlockLevel = n => ({ 1: 1, 2: 4, 3: 7 })[n] ?? 99;
 export const configUnlockLevel = letter => ({ A: 2, B: 5, Y: 8, X: 10 })[letter] ?? 2;

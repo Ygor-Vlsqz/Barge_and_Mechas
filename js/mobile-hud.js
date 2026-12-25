@@ -107,11 +107,23 @@ const CSS = `
   transform:translate(-50%,-50%);image-rendering:pixelated;pointer-events:none}
 #mhud .mh-weapon .fb{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);font-size:44px;pointer-events:none}
 #mhud .mh-weapon .ammo{position:absolute;left:0;right:0;bottom:2px;text-align:center;color:#fff;
-  font:800 20px system-ui,sans-serif;text-shadow:0 2px 4px #000;pointer-events:none}`;
+  font:800 20px system-ui,sans-serif;text-shadow:0 2px 4px #000;pointer-events:none}
+/* Stick de ataque dividido no modo corpo a corpo: metade de cima =
+   ataque normal, metade de baixo = pesado (onde o toque COMEÇA manda;
+   arrastar depois mira normal). Só aparece em meleeMode. */
+#mhud .fire-split{position:absolute;inset:0;z-index:3;pointer-events:none;display:none}
+#mhud .melee-split .fire-split{display:block}
+#mhud .fire-split .divider{position:absolute;left:8%;right:8%;top:50%;height:4px;margin-top:-2px;
+  background:rgba(255,255,255,0.75);border-radius:2px;box-shadow:0 1px 6px #000}
+#mhud .fire-split .half-label{position:absolute;left:50%;transform:translate(-50%,-50%);
+  padding:2px 14px;border-radius:999px;background:rgba(10,14,24,0.72);color:#fff;
+  font:800 30px system-ui,sans-serif;text-shadow:0 2px 6px #000;white-space:nowrap}
+#mhud .fire-split .half-top{top:20%}
+#mhud .fire-split .half-bottom{top:80%;color:#fbbf24}`;
 
 const state = {
   move: { x: 0, y: 0 },
-  aim: { x: 0, y: 0, on: false },
+  aim: { x: 0, y: 0, on: false, heavy: false },
   edges: {}, held: {}, meleeMode: false,
   mechConfigs: [...MECH_CONFIG_ICONS],
   mechConfigIdx: 0
@@ -139,7 +151,7 @@ function setImageSprite(el, name, size) {
   }
 }
 
-function stick(el, cfg, onMove, onEnd) {
+function stick(el, cfg, onMove, onEnd, onStart = null) {
   const knob = make("knob", el);
   setImageSprite(knob, cfg.nub, SHAPE_SIZES.stick_nub);
   let id = null;
@@ -168,6 +180,7 @@ function stick(el, cfg, onMove, onEnd) {
     el.setPointerCapture(id);
     if (cfg.padHighlight) setImageSprite(el, cfg.padHighlight, SHAPE_SIZES.stick_pad);
     if (cfg.nubHighlight) setImageSprite(knob, cfg.nubHighlight, SHAPE_SIZES.stick_nub);
+    if (onStart) onStart(e, el);
     update(e);
   };
   el.onpointermove = e => { if (e.pointerId === id) update(e); };
@@ -242,9 +255,23 @@ function build() {
   setImageSprite(els.fire, CFG.fire.pad, SHAPE_SIZES.stick_pad);
   const fireIcon = make("icon", els.fire);
   setImageSprite(fireIcon, CFG.fire.icon, { w: 72, h: 72 });
+  // Divisão visual normal/pesado (só visível em meleeMode).
+  const split = make("fire-split", els.fire);
+  const divider = make("divider", split);
+  const topLabel = make("half-label half-top", split);
+  topLabel.textContent = "⚔️";
+  const bottomLabel = make("half-label half-bottom", split);
+  bottomLabel.textContent = "🔨 +dano";
+  els.fire.title = "Ataque: metade de cima normal, metade de baixo pesado (no corpo a corpo)";
   stick(els.fire, CFG.fire,
     (x, y) => { state.aim.x = x; state.aim.y = y; state.aim.on = true; },
-    () => { state.aim.on = false; });
+    () => { state.aim.on = false; state.aim.heavy = false; },
+    (e, el) => {
+      // Toque começando na metade de baixo = pesado (só no melee);
+      // a mira continua sendo o arrasto, sem mudar nada.
+      const b = el.getBoundingClientRect();
+      state.aim.heavy = !!state.meleeMode && e.clientY > b.top + b.height / 2;
+    });
 
   for (const [name, cfg] of Object.entries(CFG.buttons)) button(name, cfg);
   button("toggle", CFG.toggle);
@@ -259,6 +286,8 @@ function build() {
   button("melee", CFG.melee, () => {
     state.meleeMode = !state.meleeMode;
     els.melee?.classList.toggle("melee-on", state.meleeMode);
+    els.fire?.classList.toggle("melee-split", state.meleeMode);
+    if (!state.meleeMode) state.aim.heavy = false;
   });
   els.melee.style.transform =
     "translate(-50%,-50%) scale(calc(var(--mhud-scale) * 1.45))";
@@ -403,7 +432,7 @@ export const mobileHud = {
   disable() {
     if (root) root.style.display = "none";
     state.move.x = state.move.y = 0;
-    state.aim.on = false;
+    state.aim.on = false; state.aim.heavy = false;
     state.edges = {}; state.held = {};
   },
   setInteractReady(ready) {
@@ -412,6 +441,8 @@ export const mobileHud = {
   setMeleeMode(on) {
     state.meleeMode = !!on;
     els.melee?.classList.toggle("melee-on", state.meleeMode);
+    els.fire?.classList.toggle("melee-split", state.meleeMode);
+    if (!state.meleeMode) state.aim.heavy = false;
   },
   // Opressor: ícone da skill 1 na cor do buff selecionado
   // (heat vermelho, cold azul/ciano, regen verde; null volta ao branco).
@@ -506,6 +537,8 @@ export const mobileHud = {
       mechConfig: !!state.edges.mechConfig,
       mechNext: !!state.edges.mechNext,
       meleeMode: !!state.meleeMode,
+      // Pesado: toque que começou na metade de baixo do stick de ataque.
+      heavyAttack: !!(state.meleeMode && state.aim.on && state.aim.heavy),
       // Metade de baixo do analógico de movimento = defender andando.
       defend: !!state.meleeMode && state.move.y > 0.2,
       mechConfigIndex: state.mechConfigIdx,

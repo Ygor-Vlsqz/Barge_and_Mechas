@@ -60,19 +60,19 @@
   // levels: níveis possíveis do terreno | clamp: true = só rampas, false = permite paredões
   // slope: chance de uma face de platô ganhar rampa
   const BIOMES = {
-    planicie_lagos:     { nome: 'Planície de Lagos',    levels: [0,0,0,0,1],       scale: .035, clamp: true,  edge: 'slope', slope: .9,  lakes: 7,  lakeR: [3,7], rivers: 2, trib: .3, bridge: .10, caves: 0, pal: 'grass' },
-    colinas_rios:       { nome: 'Colinas e Rios',       levels: [0,0,1,1,2,3],     scale: .05,  clamp: true,  edge: 'slope', slope: .8,  lakes: 2,  lakeR: [3,5], rivers: 5, trib: .6, bridge: .12, caves: 0, pal: 'grass' },
-    pedregal:           { nome: 'Pedregal e Paredões',  levels: [0,1,1,2,3,3,4],   scale: .07,  clamp: false, edge: 'cliff', slope: .25, lakes: 1,  lakeR: [2,4], rivers: 1, trib: .2, bridge: .05, caves: 2, pal: 'rock'  },
-    canions_rios:       { nome: 'Cânions e Rios',       levels: [0,0,0,2,3,3],     scale: .045, clamp: false, edge: 'dirt',  slope: .15, lakes: 1,  lakeR: [3,5], rivers: 5, trib: .5, bridge: .15, caves: 1, pal: 'sand'  },
-    montanhas_cavernas: { nome: 'Montanhas e Cavernas', levels: [0,0,1,2,3,4,4],   scale: .04,  clamp: true,  edge: 'mix',   slope: .6,  lakes: 1,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .05, caves: 6, pal: 'rock'  },
-    pantano:            { nome: 'Pântano',              levels: [0],               scale: .06,  clamp: true,  edge: 'slope', slope: 0,   lakes: 14, lakeR: [2,4], rivers: 8, trib: .8, bridge: .20, caves: 0, pal: 'dirt'  },
-    planalto:           { nome: 'Planaltos',            levels: [0,0,2,2,2,3],     scale: .03,  clamp: false, edge: 'cliff', slope: .5,  lakes: 4,  lakeR: [3,6], rivers: 3, trib: .4, bridge: .10, caves: 2, pal: 'grass' },
-    arquipelago:        { nome: 'Arquipélago',          levels: [0,0,0,1,1,2],     scale: .05,  clamp: true,  edge: 'slope', slope: .7,  lakes: 18, lakeR: [4,8], rivers: 3, trib: .4, bridge: .25, caves: 0, pal: 'sand'  },
-    mesas:              { nome: 'Mesas do Deserto',     levels: [0,0,0,0,3,3],     scale: .04,  clamp: false, edge: 'dirt',  slope: .35, lakes: 0,  lakeR: [2,3], rivers: 1, trib: .1, bridge: .05, caves: 3, pal: 'sand'  },
-    dunas:              { nome: 'Dunas',                levels: [0,0,1,1,2],       scale: .08,  clamp: true,  edge: 'slope', slope: 1,   lakes: 1,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 0, pal: 'sand'  },
-    terracos:           { nome: 'Terraços',             levels: [0,1,2,3,4],       scale: .025, clamp: true,  edge: 'mix',   slope: .9,  lakes: 2,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'grass' },
-    labirinto:          { nome: 'Labirinto de Rocha',   levels: [0,0,3,3],         scale: .11,  clamp: false, edge: 'cliff', slope: .4,  lakes: 0,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 4, pal: 'rock'  },
-    tundra:             { nome: 'Tundra Gelada',        levels: [0,0,0,1,2,2],     scale: .045, clamp: true,  edge: 'mix',   slope: .6,  lakes: 6,  lakeR: [3,6], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'snow'  },
+    planicie_lagos:     { nome: 'Planície de Lagos',    levels: [0,0,0,0,1],       scale: .035, clamp: true,  edge: 'slope', slope: .9,  lakes: 7,  lakeR: [3,7], rivers: 2, trib: .3, bridge: .10, caves: 0, pal: 'grass', agua: { hue: -12, sat: 1.05, bright: 1.02, sparkle: '225,246,255', alpha: .9,  speed: 1,   twinkle: 1.6, density: .55 } },
+    colinas_rios:       { nome: 'Colinas e Rios',       levels: [0,0,1,1,2,3],     scale: .05,  clamp: true,  edge: 'slope', slope: .8,  lakes: 2,  lakeR: [3,5], rivers: 5, trib: .6, bridge: .12, caves: 0, pal: 'grass', agua: { hue: -18, sat: 1.1,  bright: 1.0,  sparkle: '220,248,240', alpha: .9,  speed: 1.15,twinkle: 1.8, density: .5 } },
+    pedregal:           { nome: 'Pedregal e Paredões',  levels: [0,1,1,2,3,3,4],   scale: .07,  clamp: false, edge: 'cliff', slope: .25, lakes: 1,  lakeR: [2,4], rivers: 1, trib: .2, bridge: .05, caves: 2, pal: 'rock', agua: { hue: -6,  sat: .75,  bright: .95,  sparkle: '215,232,245', alpha: .8,  speed: .9,  twinkle: 1.3, density: .4 }  },
+    canions_rios:       { nome: 'Cânions e Rios',       levels: [0,0,0,2,3,3],     scale: .045, clamp: false, edge: 'dirt',  slope: .15, lakes: 1,  lakeR: [3,5], rivers: 5, trib: .5, bridge: .15, caves: 1, pal: 'sand', agua: { hue: -42, sat: 1.0,  bright: 1.02, sparkle: '215,250,235', alpha: .9,  speed: 1.1, twinkle: 1.7, density: .45 }  },
+    montanhas_cavernas: { nome: 'Montanhas e Cavernas', levels: [0,0,1,2,3,4,4],   scale: .04,  clamp: true,  edge: 'mix',   slope: .6,  lakes: 1,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .05, caves: 6, pal: 'rock', agua: { hue: -22, sat: .9,   bright: 1.08, sparkle: '230,248,255', alpha: .9,  speed: 1.2, twinkle: 1.5, density: .45 }  },
+    pantano:            { nome: 'Pântano',              levels: [0],               scale: .06,  clamp: true,  edge: 'slope', slope: 0,   lakes: 14, lakeR: [2,4], rivers: 8, trib: .8, bridge: .20, caves: 0, pal: 'dirt', agua: { hue: -72, sat: .65,  bright: .78,  sparkle: '195,232,175', alpha: .5,  speed: .35, twinkle: .7,  density: .35 }  },
+    planalto:           { nome: 'Planaltos',            levels: [0,0,2,2,2,3],     scale: .03,  clamp: false, edge: 'cliff', slope: .5,  lakes: 4,  lakeR: [3,6], rivers: 3, trib: .4, bridge: .10, caves: 2, pal: 'grass', agua: { hue: -15, sat: 1.0,  bright: 1.04, sparkle: '225,246,255', alpha: .9,  speed: 1,   twinkle: 1.6, density: .5 } },
+    arquipelago:        { nome: 'Arquipélago',          levels: [0,0,0,1,1,2],     scale: .05,  clamp: true,  edge: 'slope', slope: .7,  lakes: 18, lakeR: [4,8], rivers: 3, trib: .4, bridge: .25, caves: 0, pal: 'sand', agua: { hue: -28, sat: 1.25, bright: 1.12, sparkle: '255,255,255', alpha: 1,   speed: 1.5, twinkle: 3.2, density: .8 }  },
+    mesas:              { nome: 'Mesas do Deserto',     levels: [0,0,0,0,3,3],     scale: .04,  clamp: false, edge: 'dirt',  slope: .35, lakes: 0,  lakeR: [2,3], rivers: 1, trib: .1, bridge: .05, caves: 3, pal: 'sand', agua: { hue: -55, sat: .95,  bright: 1.0,  sparkle: '220,250,225', alpha: .85, speed: .8,  twinkle: 1.4, density: .45 }  },
+    dunas:              { nome: 'Dunas',                levels: [0,0,1,1,2],       scale: .08,  clamp: true,  edge: 'slope', slope: 1,   lakes: 1,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 0, pal: 'sand', agua: { hue: -58, sat: .9,   bright: 1.03, sparkle: '225,252,228', alpha: .85, speed: .7,  twinkle: 1.3, density: .5 }  },
+    terracos:           { nome: 'Terraços',             levels: [0,1,2,3,4],       scale: .025, clamp: true,  edge: 'mix',   slope: .9,  lakes: 2,  lakeR: [2,4], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'grass', agua: { hue: -48, sat: 1.1,  bright: 1.0,  sparkle: '215,252,232', alpha: .9,  speed: 1.05,twinkle: 1.9, density: .55 } },
+    labirinto:          { nome: 'Labirinto de Rocha',   levels: [0,0,3,3],         scale: .11,  clamp: false, edge: 'cliff', slope: .4,  lakes: 0,  lakeR: [2,3], rivers: 0, trib: 0,  bridge: 0,   caves: 4, pal: 'rock', agua: { hue: -32, sat: .8,   bright: .85,  sparkle: '205,238,240', alpha: .7,  speed: .85, twinkle: 1.1, density: .4 }  },
+    tundra:             { nome: 'Tundra Gelada',        levels: [0,0,0,1,2,2],     scale: .045, clamp: true,  edge: 'mix',   slope: .6,  lakes: 6,  lakeR: [3,6], rivers: 2, trib: .3, bridge: .10, caves: 1, pal: 'snow', agua: { hue: -10, sat: .35,  bright: 1.25, sparkle: '235,248,255', alpha: .8,  speed: .5,  twinkle: .9,  density: .3 }  },
   };
 
   // Lista de candidatos: usa o 1º que existir em availableTiles; o último é o fallback
@@ -140,6 +140,7 @@
 
     const hgt = new Int8Array(N), lake = new Uint8Array(N), riv = new Uint8Array(N);
     const rslope = new Uint8Array(N), bridge = new Uint8Array(N), reserved = new Uint8Array(N);
+    const rivFlow = new Int8Array(N).fill(-1); // direção da correnteza por célula (0..3 = OFF), da nascente pra foz
     const rampW = new Uint8Array(N), cave = new Int8Array(N).fill(-1);
     const mouth = new Map();
     const noise = makeNoise(rng);
@@ -281,7 +282,7 @@
       return true;
     }
     function walk(s, fromDir, heading, minLen) {
-      const path = [s]; riv[s] |= bit(fromDir);
+      const path = [s]; riv[s] |= bit(fromDir); rivFlow[s] = fromDir;
       let cur = s, from = fromDir;
       const len = R(minLen, minLen * 4);
       for (let step = 0; step < len; step++) {
@@ -302,13 +303,13 @@
             if (from !== opp(d) || path.length < 2 || rslope[prev] || hgt[n] > MAX_H) continue;
             rslope[cur] = from + 1;
           } else if (dh !== 0) continue;
-          riv[cur] |= bit(d); riv[n] |= bit(opp(d));
+          riv[cur] |= bit(d); riv[n] |= bit(opp(d)); rivFlow[n] = opp(d);
           from = opp(d); heading = d; cur = n; path.push(n); moved = true;
           break;
         }
         if (!moved) break;
       }
-      if (path.length < minLen) { path.forEach(p => { riv[p] = 0; rslope[p] = 0; }); return null; }
+      if (path.length < minLen) { path.forEach(p => { riv[p] = 0; rslope[p] = 0; rivFlow[p] = -1; }); return null; }
       return path;
     }
     function branch(path) {
@@ -352,6 +353,8 @@
       }
       if (path) { if (rng() < B.trib) branch(path); k++; }
     }
+    // Foz no lago: a célula da boca também corre pra dentro do lago.
+    for (const [c, d] of mouth) rivFlow[c] = opp(d);
     // Pontes: metade da chance e distância mínima de 12 tiles entre elas,
     // pra não agrupar várias pontes no mesmo trecho de rio.
     const bridgePts = [];
@@ -438,7 +441,7 @@
 
     return {
       version: 1, gridSize: Math.max(W, H), gridW: W, gridH: H, maxLayers: MAX_LAYERS,
-      biome, biomeName: B.nome, seed, players, layers, rampW,
+      biome, biomeName: B.nome, seed, players, layers, rampW, rivFlow, agua: B.agua || null,
     };
   }
 
@@ -468,6 +471,7 @@ export function generateMap(base, players, seed, biome) {
   const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), difficult = new Uint8Array(W * H), upper = [];
   const waterKind = new Uint8Array(W * H); // 0 seco, 1 lago, 2 rio
   const waterDir = new Array(W * H).fill(null);
+  const waterFlow = new Int8Array(W * H).fill(-1); // correnteza: 0:+x 1:+y 2:-x 3:-y (nascente -> foz)
   const rampW = m.rampW || new Uint8Array(W * H);
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -483,6 +487,7 @@ export function generateMap(base, players, seed, biome) {
       difficult[y * W + x] = 1;
       waterKind[y * W + x] = /river/i.test(top.base) ? 2 : 1;
       waterDir[y * W + x] = top.dir || null;
+      if (m.rivFlow) waterFlow[y * W + x] = m.rivFlow[y * W + x];
     }
   }
 
@@ -536,7 +541,7 @@ export function generateMap(base, players, seed, biome) {
       for (let z = 0; z < NL; z++)
         Ls[z][y][x] = z < h ? (Ls[z][cy][cx] || topTile) : z === h ? topTile : null;
       ground[y * W + x] = h;
-      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0;
+      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0; waterFlow[y * W + x] = -1;
     }
     const bx = cx + 0.5, by = cy + 0.5;
     return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
@@ -615,7 +620,7 @@ export function generateMap(base, players, seed, biome) {
   };
 
   return {
-    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, waterFlow, waterStyle: m.agua || null, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

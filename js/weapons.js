@@ -238,6 +238,46 @@ const num = (value, fallback, min, max) => {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
 export const MELEE_STEP_BASE_TIME = { S: 0.5, M: 1, L: 1.5, X: 2 };
+// Sequências por contexto (editor, 2026-12-24): base é a principal;
+// heavy/rising/falling/running vazias ou ausentes usam a base.
+// Formato antigo (só `sequence`) importa como base.
+export const MELEE_SEQUENCE_KEYS = ["base", "heavy", "rising", "falling", "running"];
+export const MELEE_STEP_SHAPES = ["arc", "line", "triangle", "circleNear", "circleFar"];
+// sweepStyle padrão: "progressive" (o golpe acerta ao longo do tempo,
+// do perto pro longe). O formato antigo era instantâneo; sem o campo,
+// vale progressive — "totalEnd" só quando o editor mandar explicitamente.
+export const MELEE_SWEEP_STYLE_DEFAULT = "progressive";
+function normalizeMeleeStep(step, index, { size, arcDeg, reach }) {
+  const stepReach = num(step?.reach, reach, 0.5, 10);
+  const shape = MELEE_STEP_SHAPES.includes(step?.shape) ? step.shape : "arc";
+  // rotDeg é o nome novo; dirDeg antigo continua aceito como alias.
+  const rotDeg = num(step?.rotDeg ?? step?.dirDeg, 0, -720, 720);
+  return {
+    // n = número # estável do golpe no editor: preservado como veio;
+    // sem n (formato antigo), entra a posição na sequência (1, 2, 3...).
+    n: Number.isFinite(Number(step?.n)) && step?.n != null ? Number(step.n) : index + 1,
+    rotDeg,
+    dirDeg: rotDeg, // alias de compatibilidade (código/testes antigos)
+    shape,
+    sweepStyle: step?.sweepStyle === "totalEnd" ? "totalEnd" : MELEE_SWEEP_STYLE_DEFAULT,
+    arcDeg: num(step?.arcDeg, arcDeg, 5, 720),
+    width: num(step?.width, 1, 0.2, 6),
+    reach: stepReach,
+    // Círculos: centro a centerDist do mecha (direção mira+rotDeg),
+    // raio radius. near/far só mudam o padrão do editor; aqui, sem
+    // centerDist, near = metade do alcance e far = alcance inteiro
+    // (assumido, só pra JSON incompleto não quebrar).
+    centerDist: num(step?.centerDist,
+      shape === "circleFar" ? stepReach : stepReach / 2, 0, 12),
+    radius: num(step?.radius, Math.max(0.6, stepReach / 2), 0.2, 10),
+    dmgMult: num(step?.dmgMult, 1, 0, 5),
+    // Sentido da varredura do golpe: "cw" horário, "ccw" anti-horário.
+    sweep: step?.sweep === "ccw" ? "ccw" : "cw",
+    // Tempo do golpe (s). Base por tamanho: S 0,5 / M 1 / L 1,5 /
+    // X 2 (X assumido) — editor parte da base, golpe edita depois.
+    time: num(step?.time, MELEE_STEP_BASE_TIME[size], 0.1, 10)
+  };
+}
 export function normalizeMeleeWeapon(raw, takenIds = new Set()) {
   if (!raw || typeof raw !== "object") return null;
   const name = String(raw.name || "").trim();
@@ -252,28 +292,25 @@ export function normalizeMeleeWeapon(raw, takenIds = new Set()) {
   const faction = MELEE_FACTIONS[raw.faction] ? raw.faction : "exploradores";
   const arcDeg = num(raw.arcDeg, MELEE_TYPES[meleeType].arcDeg, 5, 720); // pode passar de 360 (giro + voltas)
   const reach = num(raw.reach, 2.2, 0.5, 8);
-  const sequence = (Array.isArray(raw.sequence) && raw.sequence.length
-    ? raw.sequence : [{}]).slice(0, 12).map(step => ({
-      dirDeg: num(step?.dirDeg, 0, -180, 180),
-      shape: step?.shape === "line" ? "line" : "arc",
-      arcDeg: num(step?.arcDeg, arcDeg, 5, 720),
-      width: num(step?.width, 1, 0.2, 6),
-      reach: num(step?.reach, reach, 0.5, 10),
-      dmgMult: num(step?.dmgMult, 1, 0, 5),
-      // Sentido da varredura do golpe: "cw" horário, "ccw" anti-horário.
-      sweep: step?.sweep === "ccw" ? "ccw" : "cw",
-      // Tempo do golpe (s). Base por tamanho: S 0,5 / M 1 / L 1,5 /
-      // X 2 (X assumido) — editor parte da base, golpe edita depois.
-      time: num(step?.time, MELEE_STEP_BASE_TIME[size], 0.1, 10)
-    }));
+  const rawSequences = raw.sequences && typeof raw.sequences === "object"
+    ? raw.sequences : {};
+  const normalizeSeq = list => (Array.isArray(list) ? list : [])
+    .slice(0, 12).map((step, i) => normalizeMeleeStep(step, i, { size, arcDeg, reach }));
+  const sequences = {};
+  for (const key of MELEE_SEQUENCE_KEYS) sequences[key] = normalizeSeq(rawSequences[key]);
+  // Base: sequences.base > sequence antigo > golpe único padrão.
+  if (!sequences.base.length)
+    sequences.base = normalizeSeq(Array.isArray(raw.sequence) && raw.sequence.length
+      ? raw.sequence : [{}]);
+  const sequence = sequences.base;
   const throwableRaw = raw.throwable || {};
   return {
     id, name, size, kind: "melee", type: "melee", meleeType, faction,
     guardPct: num(raw.guardPct, { S: 50, M: 70, L: 85, X: 100 }[size], 0, 100),
     guardReflectPct: num(raw.guardReflectPct, 0, 0, 100),
     dmg: num(raw.dmg, 50, 1, 5000),
-    // Cadência total = soma dos tempos da sequência (documentado).
-    fireRate: Math.round(sequence.reduce((sum, step) => sum + step.time, 0) * 100) / 100,
+    // Cadência total = soma dos tempos da sequência BASE (documentado).
+    fireRate: Math.round(sequences.base.reduce((sum, step) => sum + step.time, 0) * 100) / 100,
     reach, arcDeg, arc: arcDeg * Math.PI / 180,
     parryArcDeg: raw.parryArcDeg != null
       ? num(raw.parryArcDeg, Math.max(0, (180 - arcDeg) / 2), 0, 360) : null,
@@ -285,7 +322,8 @@ export function normalizeMeleeWeapon(raw, takenIds = new Set()) {
       walking: num(raw.guardAngles.walking, Math.max(0, (180 - arcDeg) / 2), 0, 360),
       guardWalking: num(raw.guardAngles.guardWalking, Math.max(0, (180 - arcDeg) / 2), 0, 360)
     } : null,
-    sequence,
+    sequences,
+    sequence, // = sequences.base, por compatibilidade
     throwable: {
       enabled: !!throwableRaw.enabled,
       returns: throwableRaw.returns !== false,
