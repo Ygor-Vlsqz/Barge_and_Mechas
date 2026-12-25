@@ -135,14 +135,114 @@ export function potencyText(color, letter, context, quality) {
 
 const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
 
+// ===== Lapidação: slots, furos e força (design-potencias-cristais.md) =====
+// Cada posição do cristal é um slot: { letter } (potência natural
+// presente) ou { hole: "o" | "-", socketed } — "o" é perfuração
+// (aceita pérola), "-" é purificação (aceita gema); socketed é a
+// pérola/gema engastada ou null. `potencies` continua derivada dos
+// slots (só as letras naturais presentes), pra UI atual seguir
+// funcionando. `powerMult` é a força das potências naturais:
+// purificação/refino somam +5% cada até o teto de +15% no total, e
+// polimento multiplica por 1,30 (e trava modificações pra sempre).
+// Pérola/gema engastada vale pela própria cor/qualidade/powerMult
+// herdados na perfuração — NÃO multiplica de novo pela força do
+// cristal hospedeiro (senão voltar pro mesmo cristal dobraria o bônus).
+export const LAPIDATION_BONUS_CAP_PCT = 15;
+export const LAPIDATION_BONUS_STEP_PCT = 5;
+export const POLISH_MULT = 1.3;
+
+const clampPowerMult = value => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(3, n) : 1;
+};
+
+// Pérola/gema solta (vault.pearls/vault.gems) ou engastada num slot:
+// uma potência sozinha, com cor/qualidade/força herdadas da origem.
+export function normalizeSocketedItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.kind !== "perola" && raw.kind !== "gema") return null;
+  if (!CRYSTAL_COLORS[raw.color]) return null;
+  if (!CRYSTAL_QUALITIES.includes(raw.quality)) return null;
+  if (!POTENCY_LETTERS.includes(raw.letter)) return null;
+  const item = {
+    kind: raw.kind, color: raw.color, quality: raw.quality,
+    letter: raw.letter, powerMult: clampPowerMult(raw.powerMult)
+  };
+  if (typeof raw.uid === "string" && raw.uid) item.uid = raw.uid;
+  return item;
+}
+
+function normalizeSlot(raw) {
+  if (raw && typeof raw === "object" && POTENCY_LETTERS.includes(raw.letter)
+    && raw.hole === undefined)
+    return { letter: raw.letter };
+  if (raw && typeof raw === "object" && (raw.hole === "o" || raw.hole === "-"))
+    return { hole: raw.hole, socketed: normalizeSocketedItem(raw.socketed) };
+  // Slot corrompido vira furo "-" vazio: nunca ressuscita potência.
+  return { hole: "-", socketed: null };
+}
+
+// Contadores canônicos de modificação, lendo `mods` (objeto ou
+// lista) e os campos soltos antigos. refinoAmplificacoes separa o
+// refino que ampliou (+5%) do refino que removeu (conta como
+// purificação); save antigo só com `refino` conta como ampliação.
+export function crystalModCounters(raw) {
+  const c = raw && typeof raw === "object" ? raw : {};
+  const mods = c.mods && typeof c.mods === "object" && !Array.isArray(c.mods) ? c.mods : {};
+  const list = Array.isArray(c.mods) ? c.mods : [];
+  const count = (...fields) => {
+    let n = 0;
+    for (const field of fields) {
+      const value = mods[field] ?? c[field];
+      if (value === true) n = Math.max(n, 1);
+      else if (Number(value) > 0) n = Math.max(n, Math.floor(Number(value)));
+    }
+    return n;
+  };
+  const listCount = key => list.filter(entry =>
+    entry === key || entry?.type === key || entry?.kind === key).length;
+  const refino = Math.max(count("refino", "refinos", "refinements"), listCount("refino"));
+  const refinoAmplificacoes = mods.refinoAmplificacoes === undefined
+    && c.refinoAmplificacoes === undefined
+    ? refino
+    : Math.min(refino, count("refinoAmplificacoes"));
+  return {
+    perfuracao: Math.max(count("perfuracao", "perfuracoes", "perforations"), listCount("perfuracao")),
+    purificacao: Math.max(count("purificacao", "purificacoes", "purifications"), listCount("purificacao")),
+    refino,
+    refinoAmplificacoes,
+    berloque: Math.max(count("berloque", "berloques"), listCount("berloque")),
+    polimento: count("polimento", "polished", "polido") > 0 || listCount("polimento") > 0
+  };
+}
+
+// Bônus de purificação+refino em pontos percentuais, teto +15 total.
+export const crystalBonusPct = raw => {
+  const counters = crystalModCounters(raw);
+  return Math.min(LAPIDATION_BONUS_CAP_PCT,
+    LAPIDATION_BONUS_STEP_PCT * (counters.purificacao + counters.refinoAmplificacoes));
+};
+
+// powerMult é derivado dos contadores+polimento (o campo gravado é
+// só cache): normalizar recalcula, então save editado não inventa força.
+export function deriveCrystalPowerMult(raw) {
+  const counters = crystalModCounters(raw);
+  const base = 1 + crystalBonusPct(raw) / 100;
+  return counters.polimento ? base * POLISH_MULT : base;
+}
+
 // Sorteia cor válida pra qualidade + potências (duplicatas valem).
 export function rollCrystal(quality, rng = Math.random) {
   const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
   const rule = CRYSTAL_QUALITY_RULE[q];
+  const potencies = Array.from({ length: rule.potencies }, () => pick(POTENCY_LETTERS, rng));
   return {
     color: pick(colorsForQuality(q), rng),
     quality: q,
-    potencies: Array.from({ length: rule.potencies }, () => pick(POTENCY_LETTERS, rng))
+    potencies,
+    slots: potencies.map(letter => ({ letter })),
+    powerMult: 1,
+    mods: {}
   };
 }
 
@@ -155,36 +255,66 @@ export function nextCrystalUid(vault) {
 // objeto sem cor/potências ganha cor sorteada válida + potências —
 // decisão do Ygor (2026-12-25): cristal existente não fica sem cor.
 // Quem chama persiste o resultado, então o sorteio é uma vez só.
+//
+// Lapidação: se o registro já tem `slots`, eles mandam — furo "o"/"-"
+// e pérola/gema engastada sobrevivem, potência removida NÃO
+// ressuscita pra completar a contagem da qualidade, e `potencies`
+// deriva das letras naturais presentes. Save antigo sem slots ganha
+// slots a partir das potências (completando a contagem como antes).
 export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   const quality = typeof raw === "string" ? raw : raw?.quality;
   const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
   const rule = CRYSTAL_QUALITY_RULE[q];
   const color = raw && typeof raw === "object" && colorsForQuality(q).includes(raw.color)
     ? raw.color : pick(colorsForQuality(q), rng);
-  let potencies = raw && typeof raw === "object" && Array.isArray(raw.potencies)
-    ? raw.potencies.filter(letter => POTENCY_LETTERS.includes(letter)) : [];
-  while (potencies.length < rule.potencies) potencies.push(pick(POTENCY_LETTERS, rng));
-  potencies = potencies.slice(0, rule.potencies);
+  let slots;
+  if (raw && typeof raw === "object" && Array.isArray(raw.slots) && raw.slots.length) {
+    slots = raw.slots.slice(0, rule.potencies).map(normalizeSlot);
+    // Registro truncado: completa com furo vazio, nunca com letra nova.
+    while (slots.length < rule.potencies) slots.push({ hole: "-", socketed: null });
+  } else {
+    let potencies = raw && typeof raw === "object" && Array.isArray(raw.potencies)
+      ? raw.potencies.filter(letter => POTENCY_LETTERS.includes(letter)) : [];
+    while (potencies.length < rule.potencies) potencies.push(pick(POTENCY_LETTERS, rng));
+    slots = potencies.slice(0, rule.potencies).map(letter => ({ letter }));
+  }
+  const counters = crystalModCounters(raw);
+  const mods = {};
+  for (const key of ["perfuracao", "purificacao", "refino", "berloque"])
+    if (counters[key] > 0) mods[key] = counters[key];
+  if (counters.refino > 0) mods.refinoAmplificacoes = counters.refinoAmplificacoes;
+  if (counters.polimento) mods.polimento = true;
   const out = {
     uid: raw && typeof raw === "object" && typeof raw.uid === "string" && raw.uid
       ? raw.uid : (vault ? nextCrystalUid(vault) : null),
-    color, quality: q, potencies,
+    color, quality: q,
+    potencies: slots.filter(slot => slot.letter).map(slot => slot.letter),
+    slots,
+    powerMult: deriveCrystalPowerMult(raw),
+    mods,
     revealed: raw && typeof raw === "object" ? raw.revealed !== false : true
   };
-  // Nome dado pelo jogador e modificações já feitas na peça (lapidação
-  // futura grava aqui) sobrevivem à normalização — é o que organiza a
-  // lista de escolha e a busca (Ygor 2026-12-25).
+  if (counters.polimento) out.polished = true;
+  // Nome dado pelo jogador e modificações já feitas na peça sobrevivem
+  // à normalização — é o que organiza a lista de escolha e a busca
+  // (Ygor 2026-12-25).
   if (raw && typeof raw === "object") {
     const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
     if (name) out.name = name;
-    if (raw.mods && typeof raw.mods === "object") out.mods = { ...raw.mods };
     for (const field of ["perfuracoes", "purificacoes", "refinos", "berloques",
       "perforations", "purifications", "refinements", "berloque"])
       if (Number(raw[field]) > 0) out[field] = Math.floor(Number(raw[field]));
-    if (raw.polished || raw.polido) out.polished = true;
     if (Number(raw.createdAt) > 0) out.createdAt = Number(raw.createdAt);
   }
   return out;
+}
+
+// Padrão dos slots como o Ygor escreve: "a o - e", com a letra
+// engastada entre parênteses — "a o(b) -(c) e".
+export function crystalSlotsText(crystal) {
+  const c = normalizeCrystal(crystal);
+  return c.slots.map(slot => slot.letter
+    || (slot.socketed ? `${slot.hole}(${slot.socketed.letter})` : slot.hole)).join(" ");
 }
 
 // Modificações já feitas na peça (perfuração/purificação/refino/
@@ -235,7 +365,9 @@ export function crystalLabel(crystal) {
 }
 export function crystalPotenciesText(crystal) {
   const c = normalizeCrystal(crystal);
-  return `potências ${c.potencies.join(" ")} (${CRYSTAL_QUALITY_RULE[c.quality].pct}% cada)`;
+  const force = c.powerMult !== 1
+    ? `, força ×${c.powerMult.toFixed(2).replace(".", ",")}` : "";
+  return `potências ${crystalSlotsText(c)} (${CRYSTAL_QUALITY_RULE[c.quality].pct}% cada${force})`;
 }
 export const crystalGroupKey = crystal => {
   const c = normalizeCrystal(crystal);
@@ -401,10 +533,13 @@ export function crystalMatchesSearch(crystal, query) {
   const needle = foldText(query).trim();
   if (!needle) return true;
   const c = normalizeCrystal(crystal);
+  const socketed = c.slots.map(slot => slot.socketed).filter(Boolean);
   const haystack = foldText([
     c.name || "", CRYSTAL_COLORS[c.color].label, c.color,
     CRYSTAL_QUALITY_LABEL[c.quality], c.quality,
-    c.potencies.join(" "), crystalModsText(c),
+    c.potencies.join(" "), crystalSlotsText(c), crystalModsText(c),
+    ...socketed.flatMap(item => [item.kind === "perola" ? "perola" : "gema",
+      CRYSTAL_COLORS[item.color].label, item.letter]),
     ...c.potencies.flatMap(letter => POTENCY_CONTEXTS.map(context =>
       potencyText(c.color, letter, context, c.quality)))
   ].join(" "));

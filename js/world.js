@@ -169,6 +169,10 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
       hp: maxHp,
       maxHp,
       upgrades,
+      crystalFx: upgrades.crystalFx || null,
+      // Cone do berloque (amarelo c a 50%); o cone da cópia soma no
+      // tiro, em fireEquippedWeapon via weaponFxOf.
+      coneBonusPct: upgrades.crystalFx?.berloque?.ranged?.cone || 0,
       wreck: 0,
       respawn: 0,
       pilot: { x: spawn.x, y: spawn.y, z: 0, vz: 0, onBarge: false, hp: pilotMaxHp, maxHp: pilotMaxHp, ang: 0 },
@@ -207,6 +211,23 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
               inst.copyUid = e.copy;
               const bonus = entry.upgrades?.weaponCopyBonus?.[e.copy];
               if (Number.isFinite(bonus)) inst.copyBonus = bonus;
+              const fx = entry.upgrades?.weaponCopyFx?.[e.copy];
+              if (fx) inst.crystalFx = fx;
+            }
+            // Pente maior (azul a / opaco e + berloque; exaltada usa
+            // os cristais do mecha): mínimo +1 bala, como diz a tabela.
+            {
+              const def = Wep.WEAPONS[e.id];
+              const magPct = (inst.crystalFx?.ranged?.mag || 0)
+                + (entry.upgrades?.crystalFx?.berloque?.ranged?.mag || 0)
+                + (def?.size === "X"
+                  ? entry.upgrades?.crystalFx?.byMech?.[mechType]?.ranged?.mag || 0
+                  : 0);
+              if (def && magPct > 0) {
+                inst.maxAmmo = Math.max(def.magSize + 1,
+                  Math.round(def.magSize * (1 + magPct)));
+                inst.ammo = inst.maxAmmo;
+              }
             }
             return inst;
           });
@@ -220,6 +241,39 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   });
 
   return game;
+}
+
+// ===== Efeitos de cristal (lapidação) =====
+// O snapshot do lobby (game.js upgradesSnapshot) manda frações já
+// traduzidas de computeCrystalEffects: weaponCopyFx por cópia,
+// crystalFx.berloque (50% por contexto) e crystalFx.byMech (skill +
+// ranged/melee dos cristais do mecha, pra exaltada X). Sem snapshot
+// (cliente antigo/teste), tudo zero e o jogo fica como era.
+// Crítico roxo em camadas (design 2026-12-23): chance acima de 100%
+// vira chance do próximo nível. Base assumida, aguardando o Ygor:
+// cada nível dobra o dano (+100%) e roxo b soma pontos a esse extra.
+export function rollCrystalCrit(chance = 0, critDmg = 0, rng = Math.random) {
+  const total = Math.max(0, Number(chance) || 0);
+  if (!total) return { level: 0, mult: 1 };
+  let level = Math.floor(total);
+  if (rng() < total - level) level++;
+  const perLevel = 2 + Math.max(0, Number(critDmg) || 0);
+  return { level, mult: Math.pow(perLevel, level) };
+}
+const berloqueFxOf = (player, context) =>
+  player?.crystalFx?.berloque?.[context] || {};
+const mechFxOf = player =>
+  player?.crystalFx?.byMech?.[player.mechType] || {};
+// Efeito da arma em uso: cristais da cópia + berloque do piloto +
+// (exaltada X, que não tem cristal próprio) cristais do mecha.
+function weaponFxOf(player, inst, def, context) {
+  const out = {};
+  const sources = [inst?.crystalFx?.[context], berloqueFxOf(player, context),
+    def?.size === "X" ? mechFxOf(player)[context] : null];
+  for (const source of sources)
+    for (const [key, value] of Object.entries(source || {}))
+      out[key] = (out[key] || 0) + (Number(value) || 0);
+  return out;
 }
 
 export function activeWeapons(player) {
@@ -1016,24 +1070,28 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
       ? getPlayerConfig(ctx, player)
       : configs[configIndex] || {};
     const bonus = config.bonus || {};
-    const reloadMultiplier = (bonus.reloadSpd || 1.0) *
+    const baseReloadMultiplier = (bonus.reloadSpd || 1.0) *
       (isActive ? 1 : (config.reloadWhileInactive ?? 1));
 
     for (const inst of loadout) {
       const def = Wep.WEAPONS[inst.id];
       if (!def) continue;
+      // Recarga mais rápida (vermelho c da cópia + berloque).
+      const reloadMultiplier = baseReloadMultiplier
+        * (1 + (weaponFxOf(player, inst, def, "ranged").reload || 0));
+      const magSize = inst.maxAmmo || def.magSize;
       inst.cooldown = Math.max(0, inst.cooldown - dt);
       if (def.reloadType === "magazine") {
         if (inst.reloading) {
           inst.reloadProgress += dt * reloadMultiplier;
           if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
-            inst.ammo = def.magSize;
+            inst.ammo = magSize;
             inst.reloading = false;
             inst.reloadProgress = 0; inst.reloadTotal = 0;
           }
         }
       } else if (def.reloadType === "bullet") {
-        if (inst.ammo < def.magSize) {
+        if (inst.ammo < magSize) {
           inst.reloadProgress += dt * reloadMultiplier;
           if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
             inst.ammo++;
@@ -1045,7 +1103,7 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
           inst.idleTimer = 0;
         } else {
           inst.idleTimer += dt;
-          if (inst.idleTimer >= 0.3 && inst.ammo < def.magSize) {
+          if (inst.idleTimer >= 0.3 && inst.ammo < magSize) {
             inst.reloadProgress += dt * reloadMultiplier;
             if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
               inst.ammo++;
@@ -1281,8 +1339,10 @@ function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
   inst.seqIndex ||= {};
   const step = meleeStepOf(def, inst.seqIndex[key] || 0, key);
   inst.seqIndex[key] = (inst.seqIndex[key] || 0) + 1;
+  const crystalFx = weaponFxOf(player, inst, def, "melee");
+  // Velocidade de ataque (vermelho a): golpe e cooldown encurtam juntos.
   const duration = (step.time ?? def.fireRate ?? 0.5)
-    * (heavy ? HEAVY_MELEE_TIME_MULT : 1);
+    * (heavy ? HEAVY_MELEE_TIME_MULT : 1) / (1 + (crystalFx.atkSpeed || 0));
   const baseDmg = def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg"))
     * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
         : player.upgrades?.weaponBonus?.[inst.id] || 0))
@@ -1292,7 +1352,9 @@ function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
   const swing = {
     id: G.nid++, owner: player.id, player, inst, def, step, key, heavy,
     x: player.x, y: player.y, aim: aimAngle, // travados no início
-    t: 0, duration, baseDmg, hitAny: false, hitIds: new Set()
+    t: 0, duration, baseDmg, hitAny: false, hitIds: new Set(),
+    critChance: crystalFx.critChance || 0, critDmg: crystalFx.critDmg || 0,
+    eliteDmg: crystalFx.eliteDmg || 0
   };
   (G.meleeSwings ||= []).push(swing);
   const fxDir = stepRotRad(step, aimAngle);
@@ -1307,18 +1369,27 @@ function applySwingHit(ctx, swing, target, passes, isMech) {
   const { Wep } = ctx;
   const { player, def, step } = swing;
   const dx = target.x - swing.x, dy = target.y - swing.y;
-  const dmg = Math.round(swing.baseDmg
+  const baseHit = Math.round(swing.baseDmg
     * Wep.meleeDistanceFactor(def, Math.hypot(dx, dy)));
   swing.hitAny = true;
   if (isMech) {
+    const crit = rollCrystalCrit(swing.critChance, swing.critDmg);
+    const dmg = Math.round(baseHit * crit.mult);
     target.hp -= dmg * passes;
     recoverGuard(player, dmg * passes);
     if (target.hp <= 0) { grantOpressorPassive(ctx, player); killEnemyMech(ctx, target); }
     return;
   }
-  for (let pass = 0; pass < passes; pass++)
-    damageEnemy(ctx, target, dmg, "#fbbf24", player.id, 0, "melee");
-  recoverGuard(player, dmg * passes);
+  let total = 0;
+  for (let pass = 0; pass < passes; pass++) {
+    // Crítico roxo rola por alvo/passada; amarelo d só contra elite.
+    const crit = rollCrystalCrit(swing.critChance, swing.critDmg);
+    const dmg = Math.round(baseHit * crit.mult
+      * (target.elite ? 1 + (swing.eliteDmg || 0) : 1));
+    total += dmg;
+    damageEnemy(ctx, target, dmg, "#fbbf24", player.id, crit.level, "melee");
+  }
+  recoverGuard(player, total);
   const dir = stepRotRad(step, swing.aim);
   target.kx = (target.kx || 0) + Math.cos(dir) * (def.knockback || 0);
   target.ky = (target.ky || 0) + Math.sin(dir) * (def.knockback || 0);
@@ -1386,12 +1457,17 @@ export function updateMeleeSwings(ctx, dt) {
 export function throwMelee(ctx, player, inst, def, aimAngle, baseDmg, origin = null) {
   const { G } = ctx;
   inst.thrown = true;
+  const crystalFx = weaponFxOf(player, inst, def, "melee");
   const item = { id: G.nid++, owner: player.id, weaponId: def.id, inst,
     x: origin?.x ?? player.x, y: origin?.y ?? player.y,
     vx: Math.cos(aimAngle) * 14,
     vy: Math.sin(aimAngle) * 14, state: "out",
     travelled: 0, range: def.throwable.range || 8,
-    dmg: Math.round((baseDmg ?? def.dmg) * (def.throwable.dmgMult ?? 1)) };
+    // Amarelo a corpo a corpo: dano do golpe arremessado.
+    dmg: Math.round((baseDmg ?? def.dmg) * (def.throwable.dmgMult ?? 1)
+      * (1 + (crystalFx.thrownDmg || 0))),
+    critChance: crystalFx.critChance || 0, critDmg: crystalFx.critDmg || 0,
+    eliteDmg: crystalFx.eliteDmg || 0 };
   (G.thrownMelee ||= []).push(item);
   return item;
 }
@@ -1449,11 +1525,15 @@ export function updateThrownMelee(ctx, dt) {
       settleThrown(ctx, item, owner);
     } else
     if (enemy) {
-      damageEnemy(ctx, enemy, item.dmg, "#fbbf24", item.owner, 0, "melee");
-      if (owner) recoverGuard(owner, item.dmg);
+      const crit = rollCrystalCrit(item.critChance, item.critDmg);
+      const dmg = Math.round(item.dmg * crit.mult
+        * (enemy.elite ? 1 + (item.eliteDmg || 0) : 1));
+      damageEnemy(ctx, enemy, dmg, "#fbbf24", item.owner, crit.level, "melee");
+      if (owner) recoverGuard(owner, dmg);
       settleThrown(ctx, item, owner);
     } else if (mech) {
-      mech.hp -= item.dmg;
+      mech.hp -= Math.round(item.dmg
+        * rollCrystalCrit(item.critChance, item.critDmg).mult);
       if (owner) recoverGuard(owner, item.dmg);
       if (mech.hp <= 0) { grantOpressorPassive(ctx, owner); killEnemyMech(ctx, mech); }
       settleThrown(ctx, item, owner);
@@ -1517,13 +1597,20 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     inst.cooldown = duration;
     return true;
   }
+  // Efeitos da cópia + berloque (+ mecha, se exaltada): cadência
+  // (vermelho a), dano (amarelo a), cone (amarelo c — já inclui o
+  // coneBonusPct do berloque), alcance (amarelo e), velocidade do
+  // projétil (vermelho b) e crítico/elite que viajam no tiro.
+  const crystalFx = weaponFxOf(player, inst, def, "ranged");
+  fireRateMult *= 1 + (crystalFx.fireRate || 0);
   inst.cooldown = def.fireRate / fireRateMult;
   inst.ammo--;
 
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"))
     * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
         : player.upgrades?.weaponBonus?.[inst.id] || 0))
-    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0));
+    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0))
+    * (1 + (crystalFx.dmg || 0));
   let dmg = Math.round(def.dmg * dmgMult * attrPctForLevel(levelOf(player)));
   if (player.mechType === "Skipper" && player.skipperBuffShots > 0) {
     dmg = Math.round(dmg * 1.5);
@@ -1559,12 +1646,15 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   if (def.type === "spread") {
     for (let i = 0; i < projectileCount(def.count); i++) {
       // Fragmentos aleatórios dentro do cone (não leque determinístico).
-      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
+      const angle = coneAngle(Wep, def, muzzle.angle, crystalFx.cone || 0);
       G.shots.push({
         x: muzzle.x, y: muzzle.y, z0,
-        vx: Math.cos(angle) * def.spd,
-        vy: Math.sin(angle) * def.spd,
-        dmg, life: def.range * (bonus.range || 1), f: "p", by: player.id,
+        vx: Math.cos(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        vy: Math.sin(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        dmg, life: def.range * (bonus.range || 1) * (1 + (crystalFx.range || 0)),
+        f: "p", by: player.id,
+        critChance: crystalFx.critChance || 0, critDmg: crystalFx.critDmg || 0,
+        eliteDmg: crystalFx.eliteDmg || 0,
         pierce: (def.pierce || 0) + shotTags.pierceBonus, tags: shotTags,
         sprite: bulletSprite, ignoreCover: player.mechType === "Skipper", ignoreTerrain: player.mechType === "Skipper"
       });
@@ -1572,23 +1662,29 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   } else if (def.type === "grenade") {
     const aoeBonus = bonus.aoeRadius || 1.0;
     for (let i = 0; i < projectileCount(1); i++) {
-      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
+      const angle = coneAngle(Wep, def, muzzle.angle, crystalFx.cone || 0);
       G.shots.push({
         x: muzzle.x, y: muzzle.y, z0,
-        vx: Math.cos(angle) * def.spd,
-        vy: Math.sin(angle) * def.spd,
-        dmg, life: def.range * (bonus.range || 1), aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
+        vx: Math.cos(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        vy: Math.sin(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        dmg, life: def.range * (bonus.range || 1) * (1 + (crystalFx.range || 0)),
+        aoe: def.aoe * aoeBonus, f: "bomb", by: player.id,
+        critChance: crystalFx.critChance || 0, critDmg: crystalFx.critDmg || 0,
+        eliteDmg: crystalFx.eliteDmg || 0,
         sprite: bulletSprite
       });
     }
   } else {
     for (let i = 0; i < projectileCount(1); i++) {
-      const angle = coneAngle(Wep, def, muzzle.angle, player.coneBonusPct);
+      const angle = coneAngle(Wep, def, muzzle.angle, crystalFx.cone || 0);
       G.shots.push({
         x: muzzle.x, y: muzzle.y, z0,
-        vx: Math.cos(angle) * def.spd,
-        vy: Math.sin(angle) * def.spd,
-        dmg, life: def.range * (bonus.range || 1), pierce: def.pierce || 0, f: "p", by: player.id,
+        vx: Math.cos(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        vy: Math.sin(angle) * def.spd * (1 + (crystalFx.projectileSpeed || 0)),
+        dmg, life: def.range * (bonus.range || 1) * (1 + (crystalFx.range || 0)),
+        pierce: def.pierce || 0, f: "p", by: player.id,
+        critChance: crystalFx.critChance || 0, critDmg: crystalFx.critDmg || 0,
+        eliteDmg: crystalFx.eliteDmg || 0,
         sprite: bulletSprite
       });
     }
@@ -1879,11 +1975,18 @@ function stats(ctx, player) {
     // Base do dano das habilidades; bônus de dano do mecha vale aqui
     // e nas armas de tiro/corpo a corpo (Ygor 2026-12-25).
     dmg: mech.damage * pct * (1 + 0.15 * L(ctx, "dmg"))
-      * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0)),
+      * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0))
+      * (1 + (mechFxOf(player).skillDmg || 0)), // já inclui berloque
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
-    // Aura azul (elite): +20/30% HP máximo enquanto dura (bônus de
-    // cristal azul = quantidade; ver setPlayerAura).
-    hp: Math.round(mech.hp * pct * (player.aura?.id === "azul" ? 1 + (player.aura.pct ?? 0.2) : 1)) + 40 * L(ctx, "hull"),
+    // HP máximo: mechBonus.hp (cristal no mecha 2/4/8% + azul a +
+    // berloque, somados no snapshot) entra AQUI, porque updatePlayer
+    // recalcula player.maxHp = stats().hp todo frame — sem isso o
+    // bônus de HP era apagado no primeiro frame. Aura azul (elite)
+    // +20/30% enquanto dura, por cima.
+    hp: Math.round(mech.hp * pct
+      * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.hp || 0))
+      * (player.aura?.id === "azul" ? 1 + (player.aura.pct ?? 0.2) : 1))
+      + 40 * L(ctx, "hull"),
     // Velocidade escala mais suave (50% + 50% do atributo) pra não travar o jogo.
     spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult,
     shots: 1 + L(ctx, "multi")
@@ -2113,8 +2216,11 @@ function updateShots(ctx, dt) {
         && Math.hypot(item.x - shot.x, item.y - shot.y)
           < Math.max(1.1, (MECHS[item.mechType]?.size?.w || 1) * 0.45));
       if (enemyMech) {
-        enemyMech.hp -= shot.dmg;
-        ctx.fx(enemyMech.x, enemyMech.y, Math.round(shot.dmg), "#fca5a5", { damage: true, crit: shot.crit || 0 });
+        const crit = rollCrystalCrit(shot.critChance, shot.critDmg);
+        const shotDmg = Math.round(shot.dmg * crit.mult);
+        enemyMech.hp -= shotDmg;
+        ctx.fx(enemyMech.x, enemyMech.y, shotDmg, "#fca5a5",
+          { damage: true, crit: Math.max(shot.crit || 0, crit.level) });
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
         if (enemyMech.hp <= 0) {
           grantOpressorPassive(ctx, G.players.find(pl => pl.id === shot.by));
@@ -2133,8 +2239,12 @@ function updateShots(ctx, dt) {
           if (clustered) hitDmg = Math.round(hitDmg * 1.4);
         }
         if (shot.tags?.watcherCrowd) hitDmg = Math.round(hitDmg * 1.3);
+        const crit = rollCrystalCrit(shot.critChance, shot.critDmg);
+        hitDmg = Math.round(hitDmg * crit.mult
+          * (enemy.elite ? 1 + (shot.eliteDmg || 0) : 1));
         const wasAlive = enemy.hp > 0;
-        damageEnemy(ctx, enemy, hitDmg, "#fde047", shot.by, shot.crit || 0, "ranged");
+        damageEnemy(ctx, enemy, hitDmg, "#fde047", shot.by,
+          Math.max(shot.crit || 0, crit.level), "ranged");
         if (shot.tags?.jugglerB) {
           enemy.jugglerHits = (enemy.jugglerHits || 0) + 1;
           if (enemy.jugglerHits >= 2) {
@@ -2274,7 +2384,7 @@ export function rollAuraCrit(player, rng = Math.random) {
 
 // critLevel 0..3 atravessa até o texto flutuante ("!" por nível, mesma
 // cor — Pacote A). A aura roxa gera critLevel 1 de verdade.
-function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null, critLevel = 0, kind = "other") {
+function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null, critLevel = 0, kind = "other", crystalSkillFx = true) {
   const { Fish, fx, S, G } = ctx;
   if (!enemy || enemy.hp <= 0) return;
   if (enemy.pacified && by) {
@@ -2304,6 +2414,17 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null, critLevel
   if ((kind === "melee" || kind === "ranged") && rollAuraCrit(attacker)) {
     finalDamage *= 1 + (attacker.aura.pct ?? 0.2);
     critLevel = Math.max(critLevel, 1);
+  }
+  // Crítico roxo de skill + amarelo d contra elite, dos cristais do
+  // mecha/berloque. Tiro e melee já rolaram na fonte (cópia da arma);
+  // a explosão da aura laranja chama com crystalSkillFx=false pra
+  // não rolar de novo em cima do dano já calculado.
+  if (kind === "other" && crystalSkillFx && attacker) {
+    const skillFx = mechFxOf(attacker);
+    const crit = rollCrystalCrit(skillFx.critChance, skillFx.critDmg);
+    finalDamage *= crit.mult;
+    critLevel = Math.max(critLevel, crit.level);
+    if (enemy.elite) finalDamage *= 1 + (skillFx.eliteDmg || 0);
   }
   // Aura do elite: dano errado entra a 45%; dano certo entra cheio
   // (bônus só via ícone de raio ao matar — onDeath/updateLoot).
@@ -2353,7 +2474,7 @@ function damageEnemy(ctx, enemy, amount, color = "#fde047", by = null, critLevel
     for (const other of [...G.enemies]) {
       if (other !== enemy && other.hp > 0
         && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= 2.2)
-        damageEnemy(ctx, other, finalDamage * (attacker.aura.pct ?? 0.2), "#fb923c", by, 0, "other");
+        damageEnemy(ctx, other, finalDamage * (attacker.aura.pct ?? 0.2), "#fb923c", by, 0, "other", false);
     }
   }
   if (enemy.hp <= 0 && attacker) grantOpressorPassive(ctx, attacker);

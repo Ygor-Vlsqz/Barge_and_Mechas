@@ -38,6 +38,15 @@ import {
   crystalModsText, listAvailableCrystals, crystalSelectionOk,
   takeCrystalsByUid, renameCrystal, potencyText, returnCrystals
 } from "./crystals.js";
+// Lapidação (frente paralela cria js/lapidation.js com esta API):
+// custos, ações por slot, fusão, berloque e o cálculo de efeitos
+// {chave: pct} por contexto. A tela e a ligação dos efeitos são daqui.
+import {
+  LAPIDATION_COSTS, canLapidate, perforate, purify, refine, polish,
+  socket, unsocket, fuseCrystals, berloqueUnlock, berloqueSocket,
+  berloqueUnsocket, crystalPowerMult, effectivePotencies,
+  computeCrystalEffects, berloqueEffects, normalizeLapidationVault
+} from "./lapidation.js";
 import {
   installAudioUnlock, isMuted, toggleMute, playSkill, playShot,
   playShieldUp, playShieldDown, playLose, playTwoTone, playDryClick, preloadSounds
@@ -118,6 +127,7 @@ vault.crystals = vault.crystals || {};
 // abaixo, depois que saveVault existe). vault.crystals segue como
 // contagem por qualidade sincronizada, pro formato antigo.
 normalizeVaultCrystals(vault);
+normalizeLapidationVault(vault); // pérolas, gemas e berloque do piloto
 vault.mechCrystals = vault.mechCrystals && typeof vault.mechCrystals === "object"
   ? vault.mechCrystals : {};
 for (const mechType of Object.keys(vault.mechCrystals))
@@ -1156,18 +1166,148 @@ function planetaryText() {
     + group("🍎", "Frutos", vault.fruits);
 }
 
+// ===== Efeitos de cristal ligados na simulação =====
+// computeCrystalEffects(cristais, contexto) devolve {chave: pct}
+// (11/22/33 por potência, já com powerMult/pérolas engastadas).
+// Aqui traduzimos só as chaves com gancho real e seguro no world.js
+// pra frações semânticas; o resto da tabela continua só mostrado na
+// tela de lapidação (proposta), sem inventar balanceamento.
+// Aceita chave "cor-letra" e apelidos semânticos, pra não depender
+// do nome exato que a lapidação escolher.
+const fxKeyNorm = key => String(key)
+  .replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[\s_.:]+/g, "-");
+function fxPct(effects, aliases) {
+  if (!effects || typeof effects !== "object") return 0;
+  const byKey = {};
+  for (const [key, value] of Object.entries(effects))
+    if (Number.isFinite(Number(value))) byKey[fxKeyNorm(key)] = Number(value);
+  for (const alias of aliases)
+    if (alias in byKey) return byKey[alias];
+  return 0;
+}
+function semanticCrystalFx(crystals, context, effectsOverride = null) {
+  let effects = effectsOverride || {};
+  if (!effectsOverride) {
+    try { effects = computeCrystalEffects(crystals || [], context) || {}; }
+    catch (error) { console.warn("computeCrystalEffects falhou.", error); }
+  }
+  const get = (...aliases) => fxPct(effects, aliases) / 100;
+  // Chaves de POTENCY_EFFECT_KEYS (lapidation.js); apelidos só de reserva.
+  if (context === "ranged") return {
+    dmg: get("dmg", "amarelo-a"),
+    cone: get("cone", "amarelo-c"),
+    fireRate: get("fire-rate", "vermelho-a"),
+    reload: get("reload", "vermelho-c"),
+    mag: get("mag", "azul-a"),
+    range: get("range", "amarelo-e"),
+    projectileSpeed: get("projectile-speed", "vermelho-b"),
+    eliteDmg: get("elite-dmg", "amarelo-d"),
+    critChance: get("crit-chance", "roxo-a"),
+    critDmg: get("crit-dmg", "roxo-b")
+  };
+  if (context === "melee") return {
+    atkSpeed: get("attack-speed", "vermelho-a"),
+    thrownDmg: get("thrown-dmg", "amarelo-a"),
+    eliteDmg: get("elite-dmg", "amarelo-d"),
+    critChance: get("crit-chance", "roxo-a"),
+    critDmg: get("crit-dmg", "roxo-b")
+  };
+  return { // mech
+    skillDmg: get("skill-dmg", "amarelo-a"),
+    hp: get("hp", "azul-a"),
+    spd: get("move-speed", "vermelho-a"),
+    eliteDmg: get("elite-dmg", "amarelo-d"),
+    critChance: get("crit-chance", "roxo-a"),
+    critDmg: get("crit-dmg", "roxo-b")
+  };
+}
+// Pérola do berloque vira "cristal de 1 potência" pro cálculo e entra
+// a 50% em cada contexto (design 2026-12-23: berloque aplica nos 3
+// contextos com metade do buff). Pérola já engastada num cristal não
+// passa aqui: quem soma é o computeCrystalEffects do próprio cristal.
+const pearlLetter = pearl =>
+  pearl?.letter || pearl?.potency || pearl?.potencia
+  || (Array.isArray(pearl?.potencies) ? pearl.potencies[0] : null)
+  || pearl?.slots?.find(slot => slot?.letter)?.letter || null;
+function berloquePearls() {
+  const raw = vault.berloque?.pearls || [];
+  return raw.map(entry => {
+    if (!entry) return null;
+    if (typeof entry === "string")
+      return (vault.pearls || []).find(pearl => pearl?.uid === entry) || null;
+    return entry;
+  }).filter(Boolean);
+}
+function berloqueFx(context) {
+  // berloqueEffects já aplica os 50% por contexto (design 2026-12-23).
+  try { return semanticCrystalFx(null, context, berloqueEffects(vault, context)); }
+  catch (error) {
+    console.warn("berloqueEffects falhou.", error);
+    return semanticCrystalFx(null, context, {});
+  }
+}
+const addFx = (a, b) => {
+  const out = { ...a };
+  for (const [key, value] of Object.entries(b || {}))
+    out[key] = (out[key] || 0) + (Number(value) || 0);
+  return out;
+};
+
 const upgradesSnapshot = () => {
   normalizeVaultWeapons(vault, id => !!Wep.WEAPONS[id], id => Wep.WEAPONS[id]);
   // Bônus por cópia (uid): é o da cópia equipada que vale na expedição.
   // weaponBonus (total por modelo) vai junto como fallback pra formato
   // antigo de loadout/cliente.
   const weaponCopyBonus = {};
+  const weaponCopyFx = {};
   for (const copies of Object.values(vault.weaponCopies))
-    for (const copy of copies) weaponCopyBonus[copy.uid] = copyBonus(copy);
-  return JSON.parse(JSON.stringify({
-    weaponBonus: vault.weaponBonus, weaponCopyBonus, mechBonus: vault.mechBonus,
+    for (const copy of copies) {
+      weaponCopyBonus[copy.uid] = copyBonus(copy);
+      // Efeito fino das potências da cópia (amarelo a/c, vermelho
+      // a/c, azul a, roxo a/b), por contexto da arma.
+      weaponCopyFx[copy.uid] = {
+        ranged: semanticCrystalFx(copy.crystals, "ranged"),
+        melee: semanticCrystalFx(copy.crystals, "melee")
+      };
+    }
+  const snapshot = JSON.parse(JSON.stringify({
+    weaponBonus: vault.weaponBonus, weaponCopyBonus, weaponCopyFx,
+    mechBonus: vault.mechBonus,
     fruitEffect: vault.fruitEffect, offerings: vault.offerings
   }));
+  // Cristais do mecha + berloque: HP (azul a) e velocidade (vermelho
+  // a) entram no mechBonus DA CÓPIA do snapshot (o cofre não muda —
+  // senão somaria de novo a cada expedição); dano de skill e crítico
+  // de skill vão separados, porque mechBonus.dmg também vale pras
+  // armas e amarelo a no mecha é só skill. ranged/melee dos cristais
+  // do mecha vão junto pra arma exaltada (X não tem cristal próprio,
+  // usa os do mecha — design 2026-12-22).
+  const berloque = {
+    mech: berloqueFx("mech"), ranged: berloqueFx("ranged"),
+    melee: berloqueFx("melee")
+  };
+  snapshot.crystalFx = { berloque, byMech: {} };
+  for (const mechType of Object.keys(MECHS)) {
+    const crystals = vault.mechCrystals?.[mechType] || [];
+    const mechFx = addFx(semanticCrystalFx(crystals, "mech"), berloque.mech);
+    snapshot.crystalFx.byMech[mechType] = {
+      skillDmg: mechFx.skillDmg || 0,
+      eliteDmg: mechFx.eliteDmg || 0,
+      critChance: mechFx.critChance || 0,
+      critDmg: mechFx.critDmg || 0,
+      ranged: semanticCrystalFx(crystals, "ranged"),
+      melee: semanticCrystalFx(crystals, "melee")
+    };
+    if (mechFx.hp || mechFx.spd) {
+      const bonus = snapshot.mechBonus[mechType]
+        || (snapshot.mechBonus[mechType] = {});
+      bonus.hp = (bonus.hp || 0) + (mechFx.hp || 0);
+      bonus.spd = (bonus.spd || 0) + (mechFx.spd || 0);
+    }
+  }
+  return snapshot;
 };
 
 function renderVaultUpgrades() {
@@ -1951,8 +2091,487 @@ function cycleHangarMech(step) {
   if (S.online && !S.isHost) sendMechChoice();
 }
 
+// ===================== LAPIDAÇÃO =====================
+// Tela própria, cristal por cristal, sem mecha no meio (Ygor
+// 2026-12-25): cristal grande no centro, slots de potência em volta,
+// ações por slot e custos em Mat. Só cristal DISPONÍVEL aparece
+// (listAvailableCrystals) — aplicado em arma/mecha ou reservado na
+// fabricação fica fora, com aviso na tela. As regras/custos são de
+// js/lapidation.js; aqui é só desenho + chamar a API e persistir.
+const lapState = {
+  uid: null, slot: 0, query: "", sort: "modificacoes",
+  fuseMode: false, fuseSel: new Set(), msg: "", armed: null,
+  berloquePick: false
+};
+const LAP_SORTS = [["modificacoes", "Mais modificados"], ["cor", "Por cor"],
+  ["qualidade", "Por qualidade"], ["nome", "Por nome"]];
+const LAP_REASONS = {
+  "sem-mat": "Mat insuficiente.", "mat-insuficiente": "Mat insuficiente.",
+  "polido": "Cristal polido: não pode mais ser modificado.",
+  "sem-cristal": "Cristal não encontrado (talvez já aplicado/reservado).",
+  "slot-invalido": "Slot inválido.", "incompativel": "Peça incompatível com este slot.",
+  "limite": "Limite dessa modificação já atingido.",
+  "fusao-invalida": "Fusão inválida: 3 da mesma cor, ou 3 perfeitos especiais."
+};
+// Custo em Mat de uma ação (LAPIDATION_COSTS): perfuração/
+// purificação/refino/polimento/fusão custam por qualidade do
+// cristal; berloqueUnlock é lista por estágio (0→1, 1→3, 3→7).
+// Engastar/desengastar e berloque pôr/tirar são grátis.
+function lapCost(action, quality = null, stage = 0) {
+  const value = LAPIDATION_COSTS?.[action];
+  if (Array.isArray(value)) return value[stage] ?? null;
+  if (value && typeof value === "object")
+    return quality && Number.isFinite(Number(value[quality]))
+      ? Number(value[quality]) : null;
+  return Number.isFinite(Number(value)) ? Number(value) : null;
+}
+const lapCostText = (action, quality, stage) => {
+  const cost = lapCost(action, quality, stage);
+  return cost == null ? "custo em Mat" : `${cost} Mat`;
+};
+const lapAffordable = (action, quality, stage) => {
+  const cost = lapCost(action, quality, stage);
+  return cost == null || vault.mat >= cost;
+};
+// Slots exibidos: os gravados pela lapidação, ou as potências cruas
+// de cristal ainda sem modificação.
+function lapSlots(crystal) {
+  if (Array.isArray(crystal?.slots) && crystal.slots.length)
+    return crystal.slots;
+  return (crystal?.potencies || []).map(letter => ({ letter }));
+}
+const lapSlotSocketed = slot =>
+  slot?.socketed && typeof slot.socketed === "object" ? slot.socketed : null;
+function lapItemLabel(item, kind) {
+  if (!item) return kind === "gema" ? "gema" : "pérola";
+  const color = CRYSTAL_COLORS[item.color];
+  const letter = pearlLetter(item);
+  const name = typeof item.name === "string" && item.name.trim()
+    ? `“${item.name.trim()}” ` : "";
+  return `${kind === "gema" ? "◆" : "⚪"} ${name}${color ? color.label : item.color || ""}`
+    + `${item.quality ? " " + (CRYSTAL_QUALITY_LABEL[item.quality] || item.quality) : ""}`
+    + `${letter ? " · potência " + letter : ""}`;
+}
+function lapPowerMult(crystal) {
+  try {
+    const value = Number(crystalPowerMult(crystal));
+    if (Number.isFinite(value) && value > 0) return value;
+  } catch { /* cai no campo gravado */ }
+  return Number(crystal?.powerMult) > 0 ? Number(crystal.powerMult) : 1;
+}
+function lapCanModify(crystal) {
+  try {
+    const result = canLapidate(crystal);
+    if (result === false) return { ok: false, reason: "Este cristal não pode ser modificado agora." };
+    if (result && typeof result === "object" && result.ok === false)
+      return { ok: false, reason: result.reason || LAP_REASONS[result.code] || "Não pode modificar." };
+  } catch { /* sem trava legível: a ação em si valida */ }
+  return { ok: true };
+}
+// Executa uma ação da API: sucesso persiste o save na hora (mesma
+// função das outras telas) e redesenha; recusa vira recado na tela.
+function lapDo(action, successMsg) {
+  let result;
+  try { result = action(); }
+  catch (error) {
+    console.warn("Ação de lapidação falhou.", error);
+    lapState.msg = "Não deu pra fazer isso agora.";
+    renderLapidation();
+    return false;
+  }
+  if (result === false || result?.ok === false) {
+    lapState.msg = result?.reason || LAP_REASONS[result?.code]
+      || "Não deu pra fazer isso.";
+    lapState.armed = null;
+    renderLapidation();
+    return false;
+  }
+  lapState.msg = successMsg;
+  lapState.armed = null;
+  saveVault();
+  renderLapidation();
+  refreshLobbyMechs();
+  return true;
+}
+// Ação destrutiva/permanente: primeiro toque arma ("confirmar?"),
+// segundo executa. Sem diálogo nativo, alcançável no celular.
+function lapArmedButton(key, label, disabled = false) {
+  const armed = lapState.armed === key;
+  return `<button type="button" class="lap-action${armed ? " armed" : ""}" `
+    + `data-lap="${key}" ${disabled ? "disabled" : ""}>`
+    + `${armed ? "⚠️ Confirmar? " : ""}${label}</button>`;
+}
+
+function renderLapidation() {
+  const body = $("lap-body");
+  if (!body) return;
+  normalizeLapidationVault(vault);
+  const searchWasFocused = document.activeElement?.id === "lap-search";
+  const items = listAvailableCrystals(vault,
+    { sort: lapState.sort, query: lapState.query });
+  const allAvailable = listAvailableCrystals(vault);
+  if (!allAvailable.some(c => c.uid === lapState.uid))
+    lapState.uid = allAvailable[0]?.uid || null;
+  for (const uid of [...lapState.fuseSel])
+    if (!allAvailable.some(c => c.uid === uid)) lapState.fuseSel.delete(uid);
+  const crystal = allAvailable.find(c => c.uid === lapState.uid) || null;
+  const pearls = Array.isArray(vault.pearls) ? vault.pearls : [];
+  const gems = Array.isArray(vault.gems) ? vault.gems : [];
+  const berloqueCapacity = Number(vault.berloque?.slots) || 0;
+  const berloqueIn = berloquePearls();
+  const berloqueUids = new Set(berloqueIn.map(pearl => pearl.uid));
+  const freePearls = pearls.filter(pearl => !berloqueUids.has(pearl?.uid));
+
+  let stageHtml = `<div class="lap-empty">Nenhum cristal disponível pra lapidar.<br>`
+    + `Cristal aplicado em arma/mecha ou reservado na fabricação não aparece aqui.</div>`;
+  if (crystal) {
+    const color = CRYSTAL_COLORS[crystal.color];
+    const slots = lapSlots(crystal);
+    lapState.slot = Math.min(Math.max(0, lapState.slot), slots.length - 1);
+    const slot = slots[lapState.slot] || {};
+    const socketed = lapSlotSocketed(slot);
+    const can = lapCanModify(crystal);
+    const mult = lapPowerMult(crystal);
+    const polished = !!(crystal.polished || crystal.polido
+      || crystal.mods?.polished || crystal.mods?.polimento);
+    const slotButtons = slots.map((entry, index) => {
+      const sock = lapSlotSocketed(entry);
+      const face = entry.letter || (sock ? pearlLetter(sock) || "◆" : entry.hole || "?");
+      const angle = slots.length === 1 ? 0
+        : -72 + 144 * index / (slots.length - 1);
+      return `<button type="button" class="lap-slot${index === lapState.slot ? " sel" : ""}`
+        + `${entry.hole && !sock ? " hole" : ""}${sock ? " socketed" : ""}" `
+        + `data-lap-slot="${index}" aria-label="Slot ${index + 1}: ${face}" `
+        + `style="transform:translate(-50%,-50%) rotate(${angle}deg) `
+        + `translateY(calc(var(--lap-r) * -1)) rotate(${-angle}deg)">`
+        + `<b>${face}</b>${sock ? "<small>engastado</small>"
+          : entry.hole ? `<small>${entry.hole === "o" ? "pérola" : "gema"}</small>` : ""}</button>`;
+    }).join("");
+    // Detalhe do slot: efeito nos 3 contextos (potencyText).
+    let detailHtml = "";
+    const potencyLines = (itemColor, itemQuality, letter) =>
+      ["mech", "ranged", "melee"].map(context =>
+        `<div class="lap-potency"><span>${{ mech: "🤖 Mecha", ranged: "🔫 Tiro", melee: "⚔️ Corpo a corpo" }[context]}</span>`
+        + `<b>${escapeHtml(potencyText(itemColor, letter, context, itemQuality))}</b></div>`).join("");
+    if (slot.letter) {
+      detailHtml = `<h3>Potência ${slot.letter} — ${color.label} `
+        + `${CRYSTAL_QUALITY_LABEL[crystal.quality]}`
+        + `${mult !== 1 ? ` · força ×${mult.toFixed(2).replace(/\.?0+$/, "")}` : ""}</h3>`
+        + potencyLines(crystal.color, crystal.quality, slot.letter)
+        + `<div class="lap-actions">`
+        + lapArmedButton("perforate-pearl",
+          `⛏️ Perfurar → pérola (${lapCostText("perfuracao", crystal.quality)})`,
+          !can.ok || !lapAffordable("perfuracao", crystal.quality))
+        + lapArmedButton("perforate-gem",
+          `⛏️ Perfurar → gema (${lapCostText("perfuracao", crystal.quality)})`,
+          !can.ok || !lapAffordable("perfuracao", crystal.quality))
+        + lapArmedButton("purify",
+          `✨ Purificar — slot vira “-”, as outras melhoram (${lapCostText("purificacao", crystal.quality)})`,
+          !can.ok || !lapAffordable("purificacao", crystal.quality))
+        + `</div>`;
+    } else if (socketed) {
+      const letter = pearlLetter(socketed);
+      detailHtml = `<h3>Slot ${slot.hole || ""} com ${escapeHtml(lapItemLabel(socketed, slot.hole === "-" ? "gema" : "perola"))}</h3>`
+        + (letter && socketed.color && socketed.quality
+          ? potencyLines(socketed.color, socketed.quality, letter) : "")
+        + `<div class="lap-actions"><button type="button" class="lap-action" `
+        + `data-lap="unsocket" ${can.ok ? "" : "disabled"}>↩️ Desengastar</button></div>`;
+    } else if (slot.hole) {
+      const isPearlSlot = slot.hole === "o";
+      const stock = isPearlSlot ? freePearls : gems;
+      detailHtml = `<h3>Slot “${slot.hole}” vazio — aceita ${isPearlSlot ? "pérola" : "gema"}</h3>`
+        + (stock.length
+          ? `<div class="lap-stock">${stock.map(item =>
+              `<button type="button" class="lap-action" data-lap-socket="${escapeHtml(item.uid || "")}" `
+              + `${can.ok && item.uid ? "" : "disabled"}>Engastar ${escapeHtml(lapItemLabel(item, isPearlSlot ? "perola" : "gema"))}`
+              + ` (grátis)</button>`).join("")}</div>`
+          : `<p>Você não tem ${isPearlSlot ? "pérola livre" : "gema"} pra engastar aqui. `
+            + `${isPearlSlot ? "Perfure um cristal pra tirar uma pérola." : "Perfure um cristal lapidando como gema."}</p>`);
+    }
+    let effectiveHtml = "";
+    try {
+      const effective = effectivePotencies(crystal);
+      if (Array.isArray(effective) && effective.length)
+        effectiveHtml = `<div class="lap-effective">Potências efetivas: `
+          + effective.map(entry => typeof entry === "string" ? entry
+            : `${entry.letter} ${Math.round(entry.pct * 10) / 10}%`
+              + (entry.source !== "natural" ? ` (${entry.source})` : "")
+          ).join(" · ") + `</div>`;
+    } catch { /* resumo opcional */ }
+    stageHtml = `
+    <div class="lap-stage">
+      <div class="lap-gem" style="--lap-color:${color.hex}" aria-hidden="true">
+        <span>${color.emoji}</span>
+      </div>
+      ${slotButtons}
+    </div>
+    <div class="lap-crystal-name">${escapeHtml(crystalLabel(crystal))}</div>
+    <div class="lap-crystal-sub">${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
+      + `${mult !== 1 ? ` • força ×${mult.toFixed(2).replace(/\.?0+$/, "")}` : ""}`
+      + `${polished ? " • ✨ polido (travado pra sempre)" : ""}</div>
+    ${effectiveHtml}
+    ${can.ok ? "" : `<div class="lap-warn">${escapeHtml(can.reason)}</div>`}
+    <div class="lap-detail">${detailHtml}</div>
+    <div class="lap-crystal-actions">
+      <button type="button" class="lap-action" data-lap="refine-amplify" `
+        + `${can.ok && lapAffordable("refino", crystal.quality) ? "" : "disabled"}>`
+        + `🔬 Refino: ampliar potências (${lapCostText("refino", crystal.quality)})</button>
+      ${slot.letter ? lapArmedButton("refine-remove",
+        `🔬 Refino: remover potência ${slot.letter} — conta como purificação (${lapCostText("refino", crystal.quality)})`,
+        !can.ok || !lapAffordable("refino", crystal.quality)) : ""}
+      ${lapArmedButton("polish",
+        `✨ Polir +30% — trava o cristal PRA SEMPRE, sem modificar depois (${lapCostText("polimento", crystal.quality)})`,
+        !can.ok || polished || !lapAffordable("polimento", crystal.quality))}
+      <button type="button" class="lap-action${lapState.fuseMode ? " armed" : ""}" data-lap="fuse-mode">`
+        + `🧬 ${lapState.fuseMode ? "Sair da fusão" : "Fundir cristais"}</button>
+    </div>`;
+  }
+
+  const fuseQuality = lapState.fuseSel.size
+    ? allAvailable.find(c => lapState.fuseSel.has(c.uid))?.quality : null;
+  const fuseHtml = lapState.fuseMode ? `
+    <section class="lap-section">
+      <h3>🧬 Fusão — escolha 3 cristais na lista (${lapState.fuseSel.size}/3)</h3>
+      <p>3 da mesma cor e qualidade viram 1 da mesma cor na qualidade seguinte; `
+      + `3 perfeitos de cores quentes viram Obsidiana, frias viram Opala, `
+      + `primárias viram Ágata, secundárias viram Opaco. `
+      + `Os 3 escolhidos são consumidos; cristal polido ou com engaste não funde.</p>
+      ${lapArmedButton("fuse",
+        `Fundir os 3 escolhidos (${lapCostText("fusao", fuseQuality)})`,
+        lapState.fuseSel.size !== 3
+          || !lapAffordable("fusao", fuseQuality))}
+    </section>` : "";
+
+  const nextBerloque = berloqueCapacity < 1 ? 1
+    : berloqueCapacity < 3 ? 3 : berloqueCapacity < 7 ? 7 : null;
+  const berloqueStage = berloqueCapacity < 1 ? 0 : berloqueCapacity < 3 ? 1 : 2;
+  const berloqueHtml = `
+    <section class="lap-section">
+      <h3>📿 Berloque do piloto — ${berloqueCapacity
+        ? `${berloqueIn.length}/${berloqueCapacity} pérolas` : "bloqueado"}</h3>
+      <p>Pérola no berloque aplica nos 3 contextos ao mesmo tempo `
+      + `(mecha, tiro e corpo a corpo), com 50% do efeito em cada um.</p>
+      <div class="lap-berloque-slots">
+        ${Array.from({ length: berloqueCapacity }, (_, index) => {
+          const pearl = berloqueIn[index];
+          return pearl
+            ? `<button type="button" class="lap-berloque-slot filled" `
+              + `data-lap-berloque-out="${escapeHtml(pearl.uid || "")}" `
+              + `title="Tocar pra tirar do berloque">${escapeHtml(lapItemLabel(pearl, "perola"))} ✕</button>`
+            : `<button type="button" class="lap-berloque-slot" data-lap="berloque-pick">`
+              + `＋ encaixar pérola</button>`;
+        }).join("")}
+      </div>
+      ${lapState.berloquePick ? (freePearls.length
+        ? `<div class="lap-stock">${freePearls.map(pearl =>
+            `<button type="button" class="lap-action" `
+            + `data-lap-berloque-in="${escapeHtml(pearl.uid || "")}">`
+            + `Encaixar ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
+        : `<p>Você não tem pérola livre. Perfure um cristal pra tirar uma.</p>`) : ""}
+      ${nextBerloque ? lapArmedButton("berloque-unlock",
+        `🔓 Desbloquear berloque ${berloqueCapacity} → ${nextBerloque} slots `
+        + `(${lapCostText("berloqueUnlock", null, berloqueStage)})`,
+        !lapAffordable("berloqueUnlock", null, berloqueStage)) : ""}
+    </section>`;
+
+  body.innerHTML = `
+    <div class="lap-head">
+      <span class="res-chip">📦 <b>${vault.mat}</b> Mat</span>
+      <span class="res-chip">💎 <b>${allAvailable.length}</b> disponíveis</span>
+      <span class="res-chip">⚪ <b>${pearls.length}</b> pérolas</span>
+      <span class="res-chip">◆ <b>${gems.length}</b> gemas</span>
+    </div>
+    <div class="lap-warn">Cristal aplicado em arma/mecha ou reservado na `
+    + `fabricação não aparece aqui — só o disponível pode ser lapidado.</div>
+    ${lapState.msg ? `<div class="lap-msg" aria-live="polite">${escapeHtml(lapState.msg)}</div>` : ""}
+    <div class="lap-grid">
+      <div class="lap-list-col">
+        <input id="lap-search" type="search" placeholder="🔎 Buscar cristal (nome, cor, potência…)"
+          aria-label="Buscar cristal" value="${escapeHtml(lapState.query)}">
+        <div class="lap-sorts" role="group" aria-label="Organizar cristais">
+          ${LAP_SORTS.map(([value, label]) =>
+            `<button type="button" class="lap-sort${lapState.sort === value ? " sel" : ""}" `
+            + `data-lap-sort="${value}">${label}</button>`).join("")}
+        </div>
+        <div class="lap-list">
+          ${items.length ? items.map(item => {
+            const color = CRYSTAL_COLORS[item.color];
+            const inFuse = lapState.fuseSel.has(item.uid);
+            return `<button type="button" class="crystal-row`
+              + `${item.uid === lapState.uid && !lapState.fuseMode ? " sel" : ""}`
+              + `${inFuse ? " sel" : ""}" data-lap-crystal="${escapeHtml(item.uid)}">`
+              + `<span class="part-dot" style="background:${color.hex}"></span>`
+              + `<span class="crystal-main"><b>${escapeHtml(crystalLabel(item))}</b>`
+              + `<span class="copy-sub">${escapeHtml(crystalPotenciesText(item))} • `
+              + `${escapeHtml(crystalModsText(item))}</span></span>`
+              + `<span class="crystal-check">${lapState.fuseMode ? (inFuse ? "✓" : "") : ""}</span></button>`;
+          }).join("") : `<div>Nenhum cristal disponível${lapState.query.trim() ? " com essa busca" : ""}.</div>`}
+        </div>
+      </div>
+      <div class="lap-stage-col">${stageHtml}</div>
+    </div>
+    ${fuseHtml}
+    ${berloqueHtml}`;
+
+  const search = $("lap-search");
+  if (search) {
+    search.oninput = () => { lapState.query = search.value; renderLapidation(); };
+    if (searchWasFocused) {
+      search.focus();
+      search.setSelectionRange(search.value.length, search.value.length);
+    }
+  }
+  body.onclick = event => {
+    const target = event.target.closest("button");
+    if (!target || target.disabled) return;
+    const crystalUid = target.dataset.lapCrystal;
+    if (crystalUid) {
+      if (lapState.fuseMode) {
+        if (lapState.fuseSel.has(crystalUid)) lapState.fuseSel.delete(crystalUid);
+        else if (lapState.fuseSel.size < 3) lapState.fuseSel.add(crystalUid);
+        lapState.armed = null;
+      } else {
+        lapState.uid = crystalUid;
+        lapState.slot = 0;
+        lapState.armed = null;
+      }
+      renderLapidation();
+      return;
+    }
+    if (target.dataset.lapSort) {
+      lapState.sort = target.dataset.lapSort;
+      renderLapidation();
+      return;
+    }
+    if (target.dataset.lapSlot != null) {
+      lapState.slot = Number(target.dataset.lapSlot) || 0;
+      lapState.armed = null;
+      renderLapidation();
+      return;
+    }
+    if (target.dataset.lapSocket) {
+      const itemUid = target.dataset.lapSocket;
+      lapDo(() => socket(vault, lapState.uid, lapState.slot, itemUid),
+        "Engastado no cristal.");
+      return;
+    }
+    if (target.dataset.lapBerloqueIn) {
+      const pearlUid = target.dataset.lapBerloqueIn;
+      lapState.berloquePick = false;
+      lapDo(() => berloqueSocket(vault, pearlUid), "Pérola encaixada no berloque.");
+      return;
+    }
+    if (target.dataset.lapBerloqueOut) {
+      const pearlUid = target.dataset.lapBerloqueOut;
+      lapDo(() => berloqueUnsocket(vault, pearlUid), "Pérola tirada do berloque.");
+      return;
+    }
+    const action = target.dataset.lap;
+    if (!action) return;
+    // Ações armadas: primeiro toque confirma, segundo executa.
+    const armedActions = ["perforate-pearl", "perforate-gem", "purify",
+      "refine-remove", "polish", "fuse", "berloque-unlock"];
+    if (armedActions.includes(action) && lapState.armed !== action) {
+      lapState.armed = action;
+      lapState.msg = action === "polish"
+        ? "Polir é pra sempre: depois disso o cristal não pode mais ser modificado. Toque de novo pra confirmar."
+        : "Toque de novo pra confirmar.";
+      renderLapidation();
+      return;
+    }
+    const uid = lapState.uid, slotIndex = lapState.slot;
+    if (action === "perforate-pearl")
+      lapDo(() => perforate(vault, uid, slotIndex, { as: "perola" }),
+        "Perfuração feita: a potência virou pérola e o slot ficou “o”.");
+    else if (action === "perforate-gem")
+      lapDo(() => perforate(vault, uid, slotIndex, { as: "gema" }),
+        "Perfuração feita: a potência virou gema e o slot ficou “o”.");
+    else if (action === "purify")
+      lapDo(() => purify(vault, uid, slotIndex),
+        "Purificação feita: slot virou “-” e as outras potências melhoraram.");
+    else if (action === "unsocket")
+      lapDo(() => unsocket(vault, uid, slotIndex), "Desengastado.");
+    else if (action === "refine-amplify")
+      lapDo(() => refine(vault, uid, { mode: "amplify" }),
+        "Refino feito: potências ampliadas.");
+    else if (action === "refine-remove")
+      lapDo(() => refine(vault, uid, { mode: "remove", slotIndex }),
+        "Refino feito: potência removida.");
+    else if (action === "polish")
+      lapDo(() => polish(vault, uid),
+        "Cristal polido: +30% e travado pra sempre.");
+    else if (action === "fuse-mode") {
+      lapState.fuseMode = !lapState.fuseMode;
+      lapState.fuseSel.clear();
+      lapState.armed = null;
+      renderLapidation();
+    } else if (action === "fuse") {
+      const uids = [...lapState.fuseSel];
+      if (lapDo(() => fuseCrystals(vault, uids),
+        "Fusão feita: os 3 cristais viraram um novo.")) {
+        lapState.fuseMode = false;
+        lapState.fuseSel.clear();
+        renderLapidation();
+      }
+    } else if (action === "berloque-pick") {
+      lapState.berloquePick = !lapState.berloquePick;
+      renderLapidation();
+    } else if (action === "berloque-unlock")
+      lapDo(() => berloqueUnlock(vault), "Berloque desbloqueado: mais slots de pérola.");
+  };
+}
+const LAPIDATION_CSS = `
+#lapidation .box { width: min(980px, 96vw); }
+.lap-head { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.lap-warn { color:#fcd34d; font-size:13px; margin:4px 0; }
+.lap-msg { color:#4ade80; font-weight:700; margin:6px 0; }
+.lap-grid { display:grid; grid-template-columns:minmax(240px,340px) 1fr; gap:14px; align-items:start; }
+@media (max-width:720px) { .lap-grid { grid-template-columns:1fr; } }
+.lap-list-col { display:grid; gap:6px; min-width:0; }
+#lap-search { min-height:44px; width:100%; }
+.lap-sorts { display:flex; flex-wrap:wrap; gap:6px; }
+.lap-sort { flex:1 1 40%; min-height:44px; }
+.lap-sort.sel { border-color:#4ade80; box-shadow:inset 0 0 0 1px #4ade80; }
+.lap-list { display:grid; gap:6px; max-height:420px; overflow-y:auto; }
+.lap-stage-col { min-width:0; text-align:center; }
+.lap-stage { --lap-r:clamp(96px,30vw,132px); position:relative; height:calc(var(--lap-r)*2 + 64px); }
+.lap-gem { position:absolute; left:50%; top:50%; width:128px; height:128px;
+  transform:translate(-50%,-50%) rotate(45deg); border-radius:22px;
+  background:radial-gradient(circle at 30% 30%, #ffffffcc, var(--lap-color) 45%, #0f172a 130%);
+  box-shadow:0 0 42px var(--lap-color), inset 0 0 24px #ffffff55;
+  display:grid; place-items:center; }
+.lap-gem span { transform:rotate(-45deg); font-size:44px; }
+.lap-slot { position:absolute; left:50%; top:50%; width:60px; height:60px;
+  border-radius:50%; display:grid; place-items:center; align-content:center;
+  font-size:20px; background:#0f172ae6; border:2px solid #475569; color:#e2e8f0; }
+.lap-slot small { font-size:10px; color:#93c5fd; }
+.lap-slot.sel { border-color:#fbbf24; box-shadow:0 0 16px #fbbf2466; color:#fde68a; }
+.lap-slot.hole { border-style:dashed; color:#94a3b8; }
+.lap-slot.socketed { border-color:#4ade80; }
+.lap-crystal-name { font-size:20px; font-weight:900; }
+.lap-crystal-sub, .lap-effective { color:#93c5fd; font-size:13px; }
+.lap-detail { text-align:left; margin-top:10px; }
+.lap-potency { display:flex; gap:8px; justify-content:space-between; padding:6px 0;
+  border-bottom:1px solid #1e293b; }
+.lap-potency span { white-space:nowrap; color:#bae6fd; }
+.lap-actions, .lap-crystal-actions, .lap-stock { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.lap-action { flex:1 1 200px; min-height:48px; }
+.lap-action.armed { border-color:#f87171; box-shadow:inset 0 0 0 1px #f87171; color:#fecaca; }
+.lap-section { margin-top:16px; border-top:1px solid #1e293b; padding-top:8px; }
+.lap-berloque-slots { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+.lap-berloque-slot { flex:1 1 150px; min-height:52px; border-radius:14px; }
+.lap-berloque-slot.filled { border-color:#4ade80; }
+.lap-empty { padding:32px 12px; color:#cbd5e1; line-height:1.6; }
+`;
+
 // ===================== INTERFACE =====================
 function buildUI() {
+  if (!document.getElementById("lapidation-css")) {
+    const style = document.createElement("style");
+    style.id = "lapidation-css";
+    style.textContent = LAPIDATION_CSS;
+    document.head.appendChild(style);
+  }
 
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box hangar-box">
@@ -1985,6 +2604,7 @@ function buildUI() {
       <button type="button" id="b-hangar-configs"><span class="rail-ico">⚙️</span>Configurações</button>
       <button type="button" id="b-vault"><span class="rail-ico">🎒</span>Inventário / Arsenal</button>
       <button type="button" id="b-craft"><span class="rail-ico">🛠️</span>Fabricação</button>
+      <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
       <button type="button" id="b-hangar-looks"><span class="rail-ico">🎨</span>Aparência</button>
       <button type="button" id="b-about"><span class="rail-ico">ℹ️</span>Sobre</button>
     </nav>
@@ -2093,6 +2713,11 @@ function buildUI() {
   <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
   <div id="craft-mechs" class="grid"></div>
   <button id="b-craft-close">Fechar</button>
+</div></div>
+<div id="lapidation" class="ov hide"><div class="box wide">
+  <h2>💎 Lapidação</h2>
+  <div id="lap-body"></div>
+  <button id="b-lapidation-close">Fechar</button>
 </div></div>
 <div id="term" class="ov hide"><div class="box wide">
   <h2>Terminal da Barcaça</h2>
@@ -2283,6 +2908,18 @@ function buildUI() {
   $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); };
   $("b-craft-close").onclick = closeCraft;
   closeOnOutside($("craft"), closeCraft);
+  const closeLapidation = () => {
+    $("lapidation").classList.add("hide"); refreshLobbyMechs();
+    if (S.online && !S.isHost) sendMechChoice();
+  };
+  $("b-lapidation").onclick = () => {
+    readLobbySelection();
+    try { renderLapidation(); }
+    catch (error) { console.warn("Falha ao desenhar a Lapidação.", error); }
+    $("lapidation").classList.remove("hide");
+  };
+  $("b-lapidation-close").onclick = closeLapidation;
+  closeOnOutside($("lapidation"), closeLapidation);
   $("b-vault").onclick = () => {
     readLobbySelection();
     vaultConfigIndex = 0;
