@@ -177,22 +177,32 @@ button:disabled {
   gap: 6px;
 }
 
+/* Linha compacta por região: nome + quadradinho + cor, lado a lado. */
 #mech-paint .paint-region label {
-  flex: 1 0 100%;
-  text-align: center;
-  font-size: 15px;
+  flex: 0 0 74px;
+  text-align: left;
+  font-size: 14px;
   font-weight: 700;
 }
-
+#mech-paint .paint-region .color-swatch {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+}
 /* Quadrado colorido + dropdown na mesma linha; os dois abrem as opções. */
 #mech-paint .paint-region button[data-paint-pick] {
   flex: 1;
   min-width: 90px;
-  min-height: 44px;
+  min-height: 42px;
 }
 #mech-paint .paint-region button[data-paint-buy] {
   flex: 1 0 100%;
-  min-height: 44px;
+  min-height: 42px;
+}
+#mech-paint button[data-pack-buy].owned {
+  border-color: #22c55e;
+  color: #bbf7d0;
+  opacity: 1;
 }
 #color-picker { z-index: 40; }
 #color-picker .box { width: min(480px, 94vw); }
@@ -257,7 +267,7 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
   align-items: center;
   background: #0b1220cc;
   border: 1px solid #334155;
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 3px 10px;
   font-size: 15px;
   line-height: 1.25;
@@ -296,6 +306,65 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 .arsenal-card button { min-height: 40px; }
 .crystal-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .crystal-picks select { flex: 1 1 30%; min-height: 40px; min-width: 0; }
+/* Partes de mob: cada uma no seu quadrinho, grade compacta. */
+.parts-title { margin-top: 8px; font-weight: 700; color: #bae6fd; }
+.parts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+.part-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #0b1220;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 14px;
+  min-width: 0;
+}
+.part-chip b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.part-dot {
+  width: 14px; height: 14px; flex: 0 0 14px;
+  border-radius: 4px; border: 1px solid #e2e8f0aa;
+}
+/* Dados do mecha com o melhoramento verdinho na frente. */
+.mech-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+  margin: 6px 0;
+}
+.mech-stat {
+  background: #0b1220;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 15px;
+}
+.mech-stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.bonus-up { color: #4ade80; font-weight: 800; }
+#vault-upgrades button { margin: 0 6px 6px 0; min-height: 40px; }
+/* Cópias únicas de arma: cada uma clicável, com os cristais dela. */
+.copy-list { display: grid; gap: 6px; }
+.weapon-copy {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  text-align: left; min-height: 48px; cursor: pointer;
+}
+.weapon-copy .weapon-icon { width: 36px; height: 36px; flex: 0 0 36px; }
+.weapon-copy .copy-main { flex: 1; min-width: 0; }
+.weapon-copy .copy-sub { display: block; color: #93c5fd; font-size: 13px; }
+.weapon-row { display: flex; align-items: center; gap: 8px; }
+.weapon-row .weapon-open {
+  flex: 1; display: flex; align-items: center; gap: 8px;
+  text-align: left; min-height: 44px; cursor: pointer; min-width: 0;
+}
+.weapon-row .weapon-icon { width: 36px; height: 36px; flex: 0 0 36px; }
+#weapon-detail { z-index: 45; }
+#weapon-detail .box { width: min(480px, 94vw); }
+#weapon-detail h2 { margin: 0; font-size: 19px; }
 #mech-paint-status {
   margin: 0;
   color: #cbd5e1;
@@ -351,6 +420,87 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
   padding: 8px;
   border-radius: 8px;
   z-index: 20;
+}
+
+/* ===== Hangar do mecha (lobby novo, Ygor 2026-12-25) =====
+   Prioridade: configurações/arsenal, fabricação, aparência por último. */
+#lobby > .box.hangar-box { width: min(980px, 96vw); max-height: 96vh; }
+#hangar-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#hangar-top h1 { margin: 0; font-size: 26px; letter-spacing: .04em; }
+#hangar-top #in-name { flex: 1 1 160px; min-height: 40px; }
+#hangar-res { margin-left: auto; }
+#hangar-main { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 12px; align-items: stretch; }
+#hangar-stage { position: relative; text-align: center; border: 1px solid #2b3a5c; border-radius: 18px;
+  padding: 10px 54px 12px; background: radial-gradient(ellipse at 50% 78%, #38bdf833 0%, #1e3a5f55 42%, #0a0f1e 78%); }
+#hangar-hint { color: #cbd5e1cc; font-size: 13px; font-weight: 600; }
+#hangar-stage #mech-paint-preview { cursor: pointer; border: none; background: transparent; padding: 0; }
+#hangar-stage #mech-paint-preview canvas { max-width: min(460px, 62vw); }
+#hangar-stage #mech-info { font-weight: 700; color: #dbeafe; margin: 4px 0 8px; }
+.hangar-mech-label { display: block; color: #93c5fd; font-weight: 700; margin-bottom: 4px; }
+#hangar-stage #sel-mech { width: min(320px, 100%); min-height: 44px; font-size: 16px; }
+.hangar-arrow { position: absolute; top: 42%; transform: translateY(-50%); z-index: 2;
+  width: 46px; height: 46px; border-radius: 50%; border: 1px solid #475569;
+  background: #0f172acc; color: #e2e8f0; font-size: 26px; cursor: pointer; }
+#hangar-prev { left: 6px; } #hangar-next { right: 6px; }
+#hangar-dots { display: flex; gap: 7px; justify-content: center; margin-top: 10px; }
+.hangar-dot { width: 9px; height: 9px; border-radius: 50%; background: #334155; }
+.hangar-dot.on { background: #fbbf24; box-shadow: 0 0 10px #fbbf24; }
+.hangar-dot.locked { opacity: .35; }
+#hangar-rail { display: flex; flex-direction: column; gap: 10px; }
+#hangar-rail button { flex: 1; border-radius: 16px; border: 1px solid #475569; background: #0f172ad9;
+  color: #e2e8f0; font-size: 12px; font-weight: 800; cursor: pointer; padding: 10px 4px; }
+#hangar-rail button:active, #hangar-rail button:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; color: #fde68a; }
+#hangar-rail .rail-ico { display: block; font-size: 26px; margin-bottom: 4px; }
+#hangar-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
+  background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
+  padding: 18px 16px 24px; overflow-y: auto; box-shadow: -30px 0 60px #000a; }
+#hangar-panel-close { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%;
+  border: 1px solid #475569; background: #1e293b; color: #fff; font-size: 17px; cursor: pointer; }
+#hangar-panel h2 { margin: 0 44px 4px 0; font-size: 22px; }
+.hangar-panel-sub { color: #93c5fd; margin: 0 0 14px; font-size: 14px; }
+.hangar-config { margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
+.hangar-config.sel { border: 1px solid #fbbf24; box-shadow: 0 0 18px #fbbf2444; }
+.hangar-slots { display: flex; gap: 10px; flex-wrap: wrap; }
+.hangar-slot-col { display: flex; flex-direction: column; align-items: center; width: 76px; }
+.hangar-slot { width: 68px; height: 68px; border-radius: 14px; border: 2px dashed #475569; background: #0a1122;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 4px; }
+.hangar-slot.full { border-style: solid; border-color: #64748b; }
+.hangar-slot .weapon-icon { width: 52px; height: 52px; object-fit: contain; image-rendering: pixelated; font-size: 34px; }
+.hangar-plus { font-size: 30px; color: #94a3b8; }
+.hangar-slot-name { font-size: 11px; color: #cbd5e1; text-align: center; margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.hangar-remove { font-size: 11px; padding: 3px 8px; margin-top: 3px; }
+.hangar-tray { display: flex; flex-direction: column; gap: 8px; }
+.hangar-tray-title { color: #93c5fd; font-size: 13px; font-weight: 700; }
+.hangar-tray-item { display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 12px;
+  border: 1px solid #334155; background: #0f1a30; color: #e2e8f0; padding: 8px; cursor: pointer; min-height: 56px; }
+.hangar-tray-item:active { border-color: #fbbf24; }
+.hangar-tray-item .weapon-icon { width: 42px; height: 42px; object-fit: contain; image-rendering: pixelated; font-size: 28px; }
+.hangar-tray-item .copy-sub { display: block; color: #93c5fd; font-size: 12px; }
+.hangar-big { width: 100%; padding: 14px; border: none; border-radius: 14px; font-size: 16px; font-weight: 800;
+  background: linear-gradient(180deg, #fbbf24, #d97706); color: #1c1005; cursor: pointer; }
+#hangar-looks { border: 1px solid #2b3a5c; border-radius: 16px; padding: 12px; }
+#hangar-looks #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
+#hangar-play { display: flex; gap: 12px; }
+#hangar-play #b-solo { flex: 1.6; padding: 18px; border: none; border-radius: 20px; font-size: 22px; font-weight: 900;
+  background: linear-gradient(180deg, #4ade80, #16a34a); color: #04150a; cursor: pointer; box-shadow: 0 10px 30px #16a34a55; }
+#hangar-play #b-host { flex: 1; padding: 18px; border-radius: 20px; font-size: 17px; font-weight: 800;
+  background: #1e3a5f; color: #dbeafe; border: 1px solid #3b82f6; cursor: pointer; }
+#hangar-join input { flex: 1; min-height: 44px; text-transform: uppercase; }
+#hangar-join button { min-height: 44px; padding: 0 18px; }
+#hangar-settings summary { cursor: pointer; color: #93c5fd; font-weight: 700; padding: 6px 0; }
+#hangar-settings { display: flex; flex-direction: column; gap: 8px; }
+.hangar-spark { position: fixed; z-index: 60; pointer-events: none; font-size: 18px; animation: hangarSparkFly .8s ease-out forwards; }
+@keyframes hangarSparkFly { to { transform: translate(var(--dx), var(--dy)) scale(.3) rotate(160deg); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .hangar-spark { animation: none; opacity: 0; } }
+@media (max-width: 640px) {
+  #hangar-main { grid-template-columns: minmax(0, 1fr) 76px; gap: 8px; }
+  #hangar-stage { padding: 8px 42px 10px; }
+  #hangar-stage #mech-paint-preview canvas { max-width: 56vw; }
+  #hangar-rail button { font-size: 10px; }
+  #hangar-rail .rail-ico { font-size: 22px; }
+  #hangar-top h1 { font-size: 21px; }
+  #hangar-play #b-solo { font-size: 19px; padding: 16px 8px; }
+  #hangar-play #b-host { font-size: 15px; padding: 16px 8px; }
 }
 </style>
 </head>

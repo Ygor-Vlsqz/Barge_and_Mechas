@@ -199,12 +199,17 @@ export function setupLobbyBackground(lobby) {
       wrap.style.width = wrap.style.height = `${sizeVmin}vmin`;
       wrap.style.left = `${anchors[i].x * 100}%`;
       wrap.style.top = `${anchors[i].y * 100}%`;
-      wrap.style.opacity = String(Math.min(1, 0.62 + depth * 0.38));
+      // Corpo do planeta SEMPRE opaco (Ygor 2026-12-25): profundidade
+      // vem do tamanho/parallax e de um escurecimento dos de longe,
+      // nunca de transparência. Halo e nuvens seguem translúcidos.
+      wrap.style.opacity = "1";
       const halo = document.createElement("div");
       halo.className = "lb-halo";
       halo.style.background = `radial-gradient(circle, hsl(${hue} 90% 65% / 0.28), transparent 68%)`;
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 320;
+      canvas.style.opacity = "1";
+      canvas.style.filter = `brightness(${Math.min(1, 0.72 + depth * 0.28).toFixed(2)})`;
       const clouds = document.createElement("canvas");
       clouds.className = "lb-clouds";
       clouds.width = clouds.height = 320;

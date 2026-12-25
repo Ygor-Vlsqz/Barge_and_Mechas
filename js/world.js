@@ -164,10 +164,23 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
           // Sem config ainda: só a pistola, no slot da config A.
           return i === 0 && level < 2 ? [Wep.createWeaponInstance("blaster-a")] : [];
         }
-        const ids = (Array.isArray(entry.loadouts?.[i]) ? entry.loadouts[i] : [])
-          .filter(id => Wep.WEAPONS[id]);
-        const weapons = (Wep.canFitWeapons(ids, config) ? ids : [])
-          .map(id => Wep.createWeaponInstance(id));
+        // Loadout novo: { id, copy: uid } (cópia única); antigo: string.
+        const entries = (Array.isArray(entry.loadouts?.[i]) ? entry.loadouts[i] : [])
+          .map(e => typeof e === "string" ? { id: e } : e)
+          .filter(e => e && Wep.WEAPONS[e.id]);
+        const ids = entries.map(e => e.id);
+        const seenCopies = new Set();
+        const weapons = (Wep.canFitWeapons(ids, config) ? entries : [])
+          .filter(e => !e.copy || (!seenCopies.has(e.copy) && seenCopies.add(e.copy)))
+          .map(e => {
+            const inst = Wep.createWeaponInstance(e.id);
+            if (e.copy) {
+              inst.copyUid = e.copy;
+              const bonus = entry.upgrades?.weaponCopyBonus?.[e.copy];
+              if (Number.isFinite(bonus)) inst.copyBonus = bonus;
+            }
+            return inst;
+          });
         if (i === 0 && !weapons.length) weapons.push(Wep.createWeaponInstance("blaster-a"));
         return weapons;
       }),
@@ -1219,6 +1232,8 @@ function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
   const duration = (step.time ?? def.fireRate ?? 0.5)
     * (heavy ? HEAVY_MELEE_TIME_MULT : 1);
   const baseDmg = def.dmg * (bonus.dmg || 1) * (1 + 0.15 * L(ctx, "dmg"))
+    * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
+        : player.upgrades?.weaponBonus?.[inst.id] || 0))
     * Wep.affinityFactor(player.mechType, def) * (step.dmgMult ?? 1)
     * (heavy ? HEAVY_MELEE_DMG_MULT : 1);
   const swing = {
@@ -1422,7 +1437,8 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   inst.ammo--;
 
   const dmgMult = (bonus.dmg || 1.0) * (1 + 0.15 * L(ctx, "dmg"))
-    * (1 + (player.upgrades?.weaponBonus?.[inst.id] || 0))
+    * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
+        : player.upgrades?.weaponBonus?.[inst.id] || 0))
     * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0));
   let dmg = Math.round(def.dmg * dmgMult * attrPctForLevel(levelOf(player)));
   if (player.mechType === "Skipper" && player.skipperBuffShots > 0) {
