@@ -34,6 +34,9 @@ export function damageDecor(ctx, deco, amount) {
   const hit = applyDecorDamage(deco, amount);
   if (!hit) return null;
   deco.shakeUntil = Date.now() + 250; // tremida no render (host e cliente)
+  // Árvore apanhando solta folha pequenininha (Ygor 2026-12-25);
+  // visual local de cada tela — cliente gera ao ver o HP cair.
+  if (!isRock(deco)) ctx.leafBurst?.(deco, hit.justBroke);
   if (!hit.justBroke) {
     ctx.fx(deco.x, deco.y, Math.round(amount), isRock(deco) ? "#d6d3d1" : "#86efac", { damage: true });
     return hit;

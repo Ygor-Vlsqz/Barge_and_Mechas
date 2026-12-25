@@ -13,6 +13,8 @@ import { setupLobbyBackground } from "./lobby-bg.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
 import { trackedEnemies, edgePoint } from "./enemy-tracker.js";
 import { applyDecorHp, decorBroken } from "./decor-hp.js";
+import { checkerTile, FOLIAGE_SHEET } from "./checkerboard.js";
+import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
@@ -310,6 +312,7 @@ function getGameCtx() {
     blocked, fixPos, pushOut, move,
     mechWidth,
     fx, say, extracted, showEnd, saveInventory,
+    leafBurst: (deco, broke) => spawnLeaves(FALLING_LEAVES, deco, { broke }),
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       preloadPhase(MAP);
@@ -2509,8 +2512,14 @@ Net.onState = data => {
   // Árvore/pedra quebrada no host quebra aqui também (mesma seed/id);
   // HP que caiu treme na tela do cliente.
   if (MAP?.decor && data.decorHp) {
-    for (const id of applyDecorHp(MAP.decor, data.decorHp))
-      if (MAP.decor[id]) MAP.decor[id].shakeUntil = Date.now() + 250;
+    for (const id of applyDecorHp(MAP.decor, data.decorHp)) {
+      const deco = MAP.decor[id];
+      if (!deco) continue;
+      deco.shakeUntil = Date.now() + 250;
+      // Folha caindo também na tela do cliente (visual local).
+      if (deco.kind !== "rocks")
+        spawnLeaves(FALLING_LEAVES, deco, { broke: decorBroken(deco) });
+    }
   }
   observeAudioState(VIEW);
 };
@@ -3372,9 +3381,10 @@ const TILE_VARIANTS = new Map();
 const TILE_VARIANTS_MAX = 128;
 
 // Variante do próprio sprite do tile: tom por camada (hue) e, no xadrez,
-// uma versão ~8% mais escura do mesmo desenho (sem véu por cima).
-function getTileVariant(path, layer, image, dark = false, waterTint = null, bridgeTint = null) {
-  const key = `${path}|${layer}|${dark ? 1 : 0}|${waterTint || ""}|${bridgeTint || ""}|${zoom.toFixed(3)}`;
+// o brilho da casa (escura ~8% mais escura, com variação falhadinha por
+// tile em degraus — ver checkerboard.js), sem véu por cima.
+function getTileVariant(path, layer, image, brightness = 1, waterTint = null, bridgeTint = null) {
+  const key = `${path}|${layer}|${brightness.toFixed(3)}|${waterTint || ""}|${bridgeTint || ""}|${zoom.toFixed(3)}`;
   if (TILE_VARIANTS.has(key)) {
     const cached = TILE_VARIANTS.get(key);
     TILE_VARIANTS.delete(key);
@@ -3389,7 +3399,7 @@ function getTileVariant(path, layer, image, dark = false, waterTint = null, brid
   const hue = -Math.min(48, Math.max(0, layer) * 12);
   const filters = [];
   if (hue) filters.push(`hue-rotate(${hue}deg) saturate(1.15)`);
-  if (dark) filters.push("brightness(0.92)");
+  if (brightness !== 1) filters.push(`brightness(${brightness.toFixed(3)})`);
   if (waterTint) filters.push(waterTint); // cor da água do bioma (mapgen: agua)
   tileContext.filter = filters.length ? filters.join(" ") : "none";
   tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -3430,6 +3440,44 @@ function tileHash(gx, gy, salt = 0) {
   return ((h ^ (h >> 16)) % 1000) / 1000;
 }
 
+
+// Folhagem do xadrez (Ygor 2026-12-25): folha SVG 16x4 de vetores
+// branco/cinza sombreado; cada célula vira canvas tingido (multiply)
+// pela paleta do tile, com cache — desenhar é só drawImage.
+const FOLIAGE_TINTS = [
+  [/^grass/, "#4a8a3a"], [/^dirt/, "#77803c"], [/^sand/, "#9a9a58"],
+  [/^stone/, "#64755a"], [/^snow/, "#c3d4cc"],
+];
+const FOLIAGE_CACHE = new Map();
+// Folhas soltas caindo da árvore apanhando (falling-leaves.js):
+// partículas locais desta tela, bem pequenininhas.
+const FALLING_LEAVES = [];
+function foliageSprite(cell, base) {
+  const tint = (FOLIAGE_TINTS.find(([re]) => re.test(base || "")) || [null, "#5d8452"])[1];
+  const key = cell + "|" + tint;
+  if (FOLIAGE_CACHE.has(key)) {
+    const hit = FOLIAGE_CACHE.get(key);
+    FOLIAGE_CACHE.delete(key); FOLIAGE_CACHE.set(key, hit);
+    return hit;
+  }
+  const sheet = img("sprites/tiles/foliage/foliageSprites_shaded.svg");
+  if (!sheet) return null;
+  const { cols, cell: cs } = FOLIAGE_SHEET;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 96;
+  const c = canvas.getContext("2d");
+  // viewBox do SVG começa na origem da grade: célula direto em px da folha.
+  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 96, 96);
+  c.globalCompositeOperation = "multiply";
+  c.fillStyle = tint;
+  c.fillRect(0, 0, 96, 96);
+  c.globalCompositeOperation = "destination-in";
+  c.drawImage(sheet, (cell % cols) * cs, Math.floor(cell / cols) * cs, cs, cs, 0, 0, 96, 96);
+  if (FOLIAGE_CACHE.size >= 160) FOLIAGE_CACHE.delete(FOLIAGE_CACHE.keys().next().value);
+  FOLIAGE_CACHE.set(key, canvas);
+  return canvas;
+}
+
 function drawTile(tile, gx, gy, z) {
   const point = w2s(gx + 0.5, gy + 0.5, z);
   if (offscreen(point)) return;
@@ -3440,15 +3488,13 @@ function drawTile(tile, gx, gy, z) {
   const wk = MAP.waterKind ? MAP.waterKind[gy * MAP.w + gx] : 0;
   const isTop = !MAP.layers[layer + 1]?.[gy]?.[gx];
   // Xadrez só no chão plano de topo (bloco/centro): borda, subida de
-  // colina, rampa e água ficam de fora. Falhas em manchas de ~6 tiles
-  // invertem o padrão em ~18% da área, pra não virar tabuleiro perfeito.
+  // colina, rampa e água ficam de fora. Falhadinho (checkerboard.js):
+  // manchas invertidas, falha pontual, tom variando tile a tile e fase
+  // oposta a cada nível de altura — nada de tabuleiro perfeito.
   const flatTop = isTop && wk === 0 && /(_block|_center)$/.test(tile.base)
     && !/^(building|water)_/.test(tile.base) && !(MAP.rampWidth?.(gx, gy) > 0);
-  let dark = false;
-  if (flatTop) {
-    const flaw = tileHash(Math.floor(gx / 6), Math.floor(gy / 6), 7) < 0.18;
-    dark = (((gx + gy) % 2 !== 0) !== flaw);
-  }
+  const checker = flatTop ? checkerTile(gx, gy, layer, MAP.seed || 0) : null;
+  const dark = !!checker?.dark;
   // Offset do Level Editor: water_center desce 12px (× zoom), igual lá
   // ((spriteOffsetY + waterOffsetY) * zoom, waterOffsetY padrão 12).
   const waterDy = tile.base === "water_center" ? 12 * zoom : 0;
@@ -3462,13 +3508,30 @@ function drawTile(tile, gx, gy, z) {
   const bridgeTint = agua && isBridge
     ? `hue-rotate(${agua.hue}deg) saturate(${agua.sat}) brightness(${agua.bright})` : null;
   if (image) {
-    const variant = getTileVariant(path, layer, image, dark, waterTint, bridgeTint);
+    const variant = getTileVariant(path, layer, image, checker ? checker.brightness : 1, waterTint, bridgeTint);
     const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
       point.y + height / 2 + ISO.OFF * zoom + waterDy - spriteHeight, width, spriteHeight);
   } else {
     diamond(point.x, point.y, ISO.W * zoom, height,
       dark ? "#274e31" : layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
+  }
+  if (checker?.foliage.length) {
+    // Folhagem do Ygor no lugar das manchinhas: vetor branco/cinza
+    // tingido pela paleta do tile, tufo ancorado na base.
+    for (const fo of checker.foliage) {
+      const spr = foliageSprite(fo.cell, tile.base);
+      if (!spr) continue;
+      const fh = fo.scale * ISO.W * zoom, fw = fh;
+      ctx.save();
+      ctx.globalAlpha = fo.alpha;
+      ctx.translate(point.x + fo.dx * ISO.W * zoom * 0.5,
+        point.y + fo.dy * height * 0.5 + fh * 0.42);
+      ctx.rotate(fo.rot);
+      if (fo.flip) ctx.scale(-1, 1);
+      ctx.drawImage(spr, -fw / 2, -fh, fw, fh);
+      ctx.restore();
+    }
   }
   const tNow = performance.now() / 1000;
   if ((wk === 2 || isBridge) && isTop) {
@@ -4370,6 +4433,26 @@ function render() {
     }
   }]));
 
+  // Folhas caindo da árvore: célula de folha solta do Ygor, tingida
+  // pelo chão embaixo, balançando/girando até pousar e sumir.
+  for (const leaf of FALLING_LEAVES) {
+    if (!visible(Math.floor(leaf.x), Math.floor(leaf.y))) continue;
+    list.push([depthKey(leaf.x, leaf.y, camRot()) + 0.02, () => {
+      const base = MAP.layers[0][Math.floor(leaf.y)]?.[Math.floor(leaf.x)]?.base;
+      const spr = foliageSprite(leaf.cell, base);
+      if (!spr) return;
+      const point = ws(leaf.x, leaf.y, leaf.h);
+      const size = leaf.scale * ISO.W * zoom;
+      ctx.save();
+      ctx.globalAlpha = leafAlpha(leaf);
+      ctx.translate(point.x, point.y);
+      ctx.rotate(leaf.rot);
+      if (leaf.flip) ctx.scale(-1, 1);
+      ctx.drawImage(spr, -size / 2, -size / 2, size, size);
+      ctx.restore();
+    }]);
+  }
+
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
 
   drawPulseArrow();
@@ -4960,6 +5043,7 @@ function frame(now) {
     }
   }
   updateZoom(dt);
+  updateLeaves(FALLING_LEAVES, dt);
   if (MAP) {
     render();
     updateHUD(dt);
