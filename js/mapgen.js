@@ -1,4 +1,5 @@
 /* mapgen.js — gerador procedural: biomas, níveis, paredões, rampas, lagos, rios e cavernas */
+import { decorMaxHp } from "./decor-hp.js";
 
 (function (root) {
   'use strict';
@@ -472,6 +473,7 @@ export function generateMap(base, players, seed, biome) {
   const waterKind = new Uint8Array(W * H); // 0 seco, 1 lago, 2 rio
   const waterDir = new Array(W * H).fill(null);
   const waterFlow = new Int8Array(W * H).fill(-1); // correnteza: 0:+x 1:+y 2:-x 3:-y (nascente -> foz)
+  const bridgeWater = new Uint8Array(W * H); // ponte sobre rio: água embaixo, chão andável
   const rampW = m.rampW || new Uint8Array(W * H);
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -486,6 +488,12 @@ export function generateMap(base, players, seed, biome) {
     else if (isWater(top.base)) {
       difficult[y * W + x] = 1;
       waterKind[y * W + x] = /river/i.test(top.base) ? 2 : 1;
+      waterDir[y * W + x] = top.dir || null;
+      if (m.rivFlow) waterFlow[y * W + x] = m.rivFlow[y * W + x];
+    } else if (/Bridge/i.test(top.base)) {
+      // Ponte: andável (sem difficult), mas a água embaixo é a do rio que
+      // ela cruza — cor/brilho/fluxo do bioma no render (Ygor 2026-12-25).
+      bridgeWater[y * W + x] = 1;
       waterDir[y * W + x] = top.dir || null;
       if (m.rivFlow) waterFlow[y * W + x] = m.rivFlow[y * W + x];
     }
@@ -541,7 +549,7 @@ export function generateMap(base, players, seed, biome) {
       for (let z = 0; z < NL; z++)
         Ls[z][y][x] = z < h ? (Ls[z][cy][cx] || topTile) : z === h ? topTile : null;
       ground[y * W + x] = h;
-      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0; waterFlow[y * W + x] = -1;
+      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0; waterFlow[y * W + x] = -1; bridgeWater[y * W + x] = 0;
     }
     const bx = cx + 0.5, by = cy + 0.5;
     return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
@@ -606,6 +614,11 @@ export function generateMap(base, players, seed, biome) {
     if (crowded) continue;
     const deco = { x: cx, y: cy, z: ground[c], kind, size,
       dir: "NESW"[Math.floor(rnd() * 4)] };
+    // Destrutível (Ygor 2026-12-25): id = índice (mesma seed nos dois
+    // lados), HP pela área — pedra 1000/quadro, árvore 500/quadro.
+    deco.id = decor.length;
+    deco.maxHp = decorMaxHp(deco);
+    deco.hp = deco.maxHp;
     decor.push(deco);
     const key = gridKey(cx, cy);
     if (!decorGrid.has(key)) decorGrid.set(key, []);
@@ -620,7 +633,7 @@ export function generateMap(base, players, seed, biome) {
   };
 
   return {
-    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, waterFlow, waterStyle: m.agua || null, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, waterFlow, bridgeWater, waterStyle: m.agua || null, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

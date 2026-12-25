@@ -1,6 +1,7 @@
 import { UPG } from "./config.js";
 import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
 import { parryArcDeg, guardAngleDeg } from "./weapons.js";
+import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
 
 // ===== Pacote B (regras de movimento e carcaças) =====
 // Valores assumidos, ajustáveis aqui num lugar só (aguardando o Ygor):
@@ -21,7 +22,31 @@ export function carcassValue(carcass) {
 // Islander crescido 4). Pedra igual ou maior continua bloqueando, e árvore
 // bloqueia sempre (cobertura/colisão de árvore não mudam).
 export function rockPassableForMech(deco, mechTiles) {
+  if (decorBroken(deco)) return true; // quebrado não trava ninguém
   return deco?.kind === "rocks" && mechTiles > 0 && (deco.size || 1) < mechTiles;
+}
+// Árvore/pedra destrutível (Ygor 2026-12-25): dano de tiro/melee/área do
+// jogador reduz o HP (fórmula em decor-hp.js); ao zerar quebra/cai, some
+// colisão/cobertura e libera passagem. Pedra rende Mat pra todos,
+// proporcional ao tamanho; árvore não rende nada. Host decide; o pack
+// leva os HPs danificados pros clientes verem igual.
+export function damageDecor(ctx, deco, amount) {
+  const hit = applyDecorDamage(deco, amount);
+  if (!hit) return null;
+  deco.shakeUntil = Date.now() + 250; // tremida no render (host e cliente)
+  if (!hit.justBroke) {
+    ctx.fx(deco.x, deco.y, Math.round(amount), isRock(deco) ? "#d6d3d1" : "#86efac", { damage: true });
+    return hit;
+  }
+  if (isRock(deco)) {
+    const mat = rockMatReward(deco);
+    for (const player of ctx.G.players) player.inventory.mat += mat;
+    ctx.fx(deco.x, deco.y, `🪨 +${mat} Mat`, "#6ee7b7", { important: true });
+    ctx.say(`🪨 Pedra quebrada +${mat} Mat`, "#6ee7b7");
+  } else {
+    ctx.fx(deco.x, deco.y, "🌲💥", "#86efac", { important: true });
+  }
+  return hit;
 }
 // Footprint em blocos do mecha do jogador (pra pedra e distâncias de reboque).
 export function mechTilesOf(ctx, player) {
@@ -814,6 +839,17 @@ function updatePlayer(ctx, player, dt) {
           enemy.kx = (enemy.kx || 0) + Math.cos(player.aim) * 4;
           enemy.ky = (enemy.ky || 0) + Math.sin(player.aim) * 4;
         }
+        // Golpe básico também bate em árvore/pedra na frente.
+        if (ctx.MAP.decorNear) for (const deco of ctx.MAP.decorNear(player.x, player.y, 4.5)) {
+          if (decorBroken(deco)) continue;
+          const dx = deco.x - player.x, dy = deco.y - player.y;
+          if (Math.hypot(dx, dy) > 2.2 + (deco.size || 1) / 2) continue;
+          const diff = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - player.aim),
+            Math.cos(Math.atan2(dy, dx) - player.aim)));
+          if (diff > 0.8) continue;
+          damageDecor(ctx, deco, 35);
+          recoverGuard(player, 35);
+        }
         fx(player.x + Math.cos(player.aim) * 1.4, player.y + Math.sin(player.aim) * 1.4,
           "⚔️", "#fbbf24");
       }
@@ -1308,6 +1344,26 @@ export function updateMeleeSwings(ctx, dt) {
       };
       for (const enemy of G.enemies) check(enemy, enemy.w / 2, false);
       for (const mech of G.enemyMechs || []) check(mech, 0.8, true);
+      // Bater em árvore/pedra também quebra (mesma área/timing do golpe).
+      if (ctx.MAP.decorNear) {
+        const reach = (swing.step.reach || 2.2) + (swing.step.radius || 0) + 2.2;
+        for (const deco of ctx.MAP.decorNear(swing.x, swing.y, reach)) {
+          if (decorBroken(deco)) continue;
+          const tag = "d" + (deco.id ?? `${deco.x},${deco.y}`);
+          if (swing.hitIds.has(tag)) continue;
+          const dx = deco.x - swing.x, dy = deco.y - swing.y;
+          const passes = meleeStepPasses(swing.step, swing.aim, dx, dy, (deco.size || 1) / 2);
+          if (!passes) continue;
+          if (swing.step.sweepStyle !== "totalEnd"
+            && progress < meleeHitTimingFrac(swing.step, dx, dy)) continue;
+          swing.hitIds.add(tag);
+          swing.hitAny = true;
+          const dmg = Math.round(swing.baseDmg
+            * ctx.Wep.meleeDistanceFactor(swing.def, Math.hypot(dx, dy)));
+          damageDecor(ctx, deco, dmg * passes);
+          recoverGuard(swing.player, dmg * passes);
+        }
+      }
     }
     if (done) {
       swing.dead = true;
@@ -1378,6 +1434,17 @@ export function updateThrownMelee(ctx, dt) {
       && Math.hypot(e.x - item.x, e.y - item.y) < e.w / 2 + 0.4);
     const mech = !enemy && (G.enemyMechs || []).find(m => m.hp > 0
       && Math.hypot(m.x - item.x, m.y - item.y) < 1.1);
+    // Arremesso também bate em árvore/pedra no caminho.
+    const deco = !enemy && !mech && ctx.MAP.decorNear
+      ? ctx.MAP.decorNear(item.x, item.y, 2.2).find(d => !decorBroken(d)
+        && Math.abs(item.x - d.x) < (d.size || 1) / 2 + 0.2
+        && Math.abs(item.y - d.y) < (d.size || 1) / 2 + 0.2)
+      : null;
+    if (deco) {
+      damageDecor(ctx, deco, item.dmg);
+      if (owner) recoverGuard(owner, item.dmg);
+      settleThrown(ctx, item, owner);
+    } else
     if (enemy) {
       damageEnemy(ctx, enemy, item.dmg, "#fbbf24", item.owner, 0, "melee");
       if (owner) recoverGuard(owner, item.dmg);
@@ -1998,10 +2065,18 @@ function updateShots(ctx, dt) {
           .sort((a, b) => Math.hypot(a.x - shot.x, a.y - shot.y) - Math.hypot(b.x - shot.x, b.y - shot.y))[0];
         if (cand) targetWidth = cand.k === "pilot" ? 0.5 : 1.6;
       }
+      // Tiro do jogador acerta qualquer árvore/pedra no caminho (dá pra
+      // atirar nela pra quebrar, mesmo pedra pequena); tiro inimigo segue
+      // a regra de cobertura (pedra só protege alvo menor que ela).
       const cover = MAP.decorNear(shot.x, shot.y, 2.2).find(d =>
-        Math.abs(shot.x - d.x) < (d.size || 1) / 2 && Math.abs(shot.y - d.y) < (d.size || 1) / 2
-        && (d.kind !== "rocks" || (d.size || 1) > targetWidth));
+        !decorBroken(d)
+        && Math.abs(shot.x - d.x) < (d.size || 1) / 2 && Math.abs(shot.y - d.y) < (d.size || 1) / 2
+        && (shot.f === "p" || shot.f === "bomb"
+          || d.kind !== "rocks" || (d.size || 1) > targetWidth));
       if (cover) {
+        // Tiro do jogador bate na cobertura e desgasta (árvore/pedra
+        // destrutível); tiro inimigo só é bloqueado, não quebra cobertura.
+        if (shot.f === "p" || shot.f === "bomb") damageDecor(ctx, cover, shot.dmg || 0);
         if (shot.f === "bomb") splitBomb(ctx, shot);
         spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
         return false;
@@ -2304,6 +2379,12 @@ function damageEnemiesInRadius(ctx, x, y, radius, amount, by = null, kind = "oth
     if (!enemy.capturedBy && Math.hypot(enemy.x - x, enemy.y - y) <= radius) {
       damageEnemy(ctx, enemy, amount, "#fde047", by, 0, kind);
     }
+  }
+  // Habilidade/mina em área também desgasta árvore/pedra dentro dela.
+  if (ctx.MAP.decorNear) for (const deco of ctx.MAP.decorNear(x, y, radius + 2.2)) {
+    if (decorBroken(deco)) continue;
+    if (Math.hypot(deco.x - x, deco.y - y) <= radius + (deco.size || 1) / 2)
+      damageDecor(ctx, deco, amount);
   }
 }
 
@@ -3985,6 +4066,7 @@ export function pack(ctx) {
     phase: G.phase,
     timer: G.timer,
     left: G.toSpawn + G.enemies.length,
+    toSpawn: G.toSpawn,
     pulseAngle: G.pulseAngle == null ? null : r2(G.pulseAngle),
     pulseWarnT: r2(G.pulseWarnT || 0),
     pulseLeft: G.pulseLeft || 0,
@@ -4172,6 +4254,10 @@ export function pack(ctx) {
       maxLife: s.maxLife,
       flip: s.flip ? 1 : 0
     })),
+
+    // Árvores/pedras danificadas/quebradas: [id, hp] (id = índice no
+    // decor da mesma seed); cliente aplica no mapa local dele.
+    decorHp: packDecorHp(MAP.decor),
 
     fx: G.fx
   };

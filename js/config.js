@@ -7,7 +7,7 @@ export const SAVE_KEY = "mbarge_iso_v1";
 export const TEST_SAVE_KEY = "mbarge_iso_v1_testes";
 // Versão exibida no lobby = contagem de commits do GitHub (git rev-list --count HEAD).
 // Atualizar a cada envio: o número é o total de commits incluindo o do próprio envio.
-export const GAME_VERSION = "0.212";
+export const GAME_VERSION = "0.213";
 
 // Cores do piloto: 5 pacotes de 8. Normais liberadas; os outros pacotes custam
 // 10.000 Mat cada, compra separada da pintura do mecha.

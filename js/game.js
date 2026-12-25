@@ -11,6 +11,8 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
+import { trackedEnemies, edgePoint } from "./enemy-tracker.js";
+import { applyDecorHp, decorBroken } from "./decor-hp.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
@@ -2502,7 +2504,16 @@ Net.onInput = (id, data) => {
   player.input = { ...data };
   for (const key of EDGES) player.input[key] = !!(data[key] || old[key]);
 };
-Net.onState = data => { VIEW = data; observeAudioState(VIEW); };
+Net.onState = data => {
+  VIEW = data;
+  // Árvore/pedra quebrada no host quebra aqui também (mesma seed/id);
+  // HP que caiu treme na tela do cliente.
+  if (MAP?.decor && data.decorHp) {
+    for (const id of applyDecorHp(MAP.decor, data.decorHp))
+      if (MAP.decor[id]) MAP.decor[id].shakeUntil = Date.now() + 250;
+  }
+  observeAudioState(VIEW);
+};
 
 function syncRoster() {
   Net.broadcast({ t: "roster", roster: S.roster });
@@ -2763,6 +2774,7 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null
   }
   if (!air && MAP.decorNear) {
     for (const deco of MAP.decorNear(x, y, half + 2.2)) {
+      if (decorBroken(deco)) continue; // quebrada libera passagem
       if (rockPassableForMech(deco, opts?.mechTiles)) continue;
       const dh = (deco.size || 1) / 2;
       if (Math.abs(x - deco.x) < half + dh && Math.abs(y - deco.y) < half + dh) return true;
@@ -3361,8 +3373,8 @@ const TILE_VARIANTS_MAX = 128;
 
 // Variante do próprio sprite do tile: tom por camada (hue) e, no xadrez,
 // uma versão ~8% mais escura do mesmo desenho (sem véu por cima).
-function getTileVariant(path, layer, image, dark = false, waterTint = null) {
-  const key = `${path}|${layer}|${dark ? 1 : 0}|${waterTint || ""}|${zoom.toFixed(3)}`;
+function getTileVariant(path, layer, image, dark = false, waterTint = null, bridgeTint = null) {
+  const key = `${path}|${layer}|${dark ? 1 : 0}|${waterTint || ""}|${bridgeTint || ""}|${zoom.toFixed(3)}`;
   if (TILE_VARIANTS.has(key)) {
     const cached = TILE_VARIANTS.get(key);
     TILE_VARIANTS.delete(key);
@@ -3382,6 +3394,30 @@ function getTileVariant(path, layer, image, dark = false, waterTint = null) {
   tileContext.filter = filters.length ? filters.join(" ") : "none";
   tileContext.drawImage(image, 0, 0, canvas.width, canvas.height);
   tileContext.filter = "none";
+  if (bridgeTint) {
+    // Ponte sobre o rio: o sprite traz a água azul padrão embutida.
+    // Tingir o tile inteiro pintaria a madeira junto, então só os
+    // pixels azuis (água: azul domina) recebem o filtro do bioma —
+    // mesma cor do rio/lago ao redor (Ygor 2026-12-25, tundra branquinha).
+    try {
+      const tinted = document.createElement("canvas");
+      tinted.width = canvas.width; tinted.height = canvas.height;
+      const tintContext = tinted.getContext("2d", { willReadFrequently: true });
+      tintContext.filter = bridgeTint;
+      tintContext.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const base = tileContext.getImageData(0, 0, canvas.width, canvas.height);
+      const over = tintContext.getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < base.data.length; i += 4) {
+        const r = base.data[i], g = base.data[i + 1], b = base.data[i + 2];
+        if (base.data[i + 3] > 12 && b > r + 20 && b >= g) {
+          base.data[i] = over.data[i];
+          base.data[i + 1] = over.data[i + 1];
+          base.data[i + 2] = over.data[i + 2];
+        }
+      }
+      tileContext.putImageData(base, 0, 0);
+    } catch {}
+  }
   TILE_VARIANTS.set(key, canvas);
   if (TILE_VARIANTS.size > TILE_VARIANTS_MAX) TILE_VARIANTS.delete(TILE_VARIANTS.keys().next().value);
   return canvas;
@@ -3417,11 +3453,16 @@ function drawTile(tile, gx, gy, z) {
   // ((spriteOffsetY + waterOffsetY) * zoom, waterOffsetY padrão 12).
   const waterDy = tile.base === "water_center" ? 12 * zoom : 0;
   // Cor da água por bioma: mesmo sprite, tingido (lago e rio compartilham).
-  const agua = wk > 0 && isTop ? MAP.waterStyle : null;
-  const waterTint = agua
+  // Ponte: só a água embaixo tinge (madeira não), com o mesmo filtro.
+  const isBridge = /Bridge/i.test(tile.base) &&
+    !!(MAP.bridgeWater && MAP.bridgeWater[gy * MAP.w + gx]);
+  const agua = (wk > 0 || isBridge) && isTop ? MAP.waterStyle : null;
+  const waterTint = agua && wk > 0
+    ? `hue-rotate(${agua.hue}deg) saturate(${agua.sat}) brightness(${agua.bright})` : null;
+  const bridgeTint = agua && isBridge
     ? `hue-rotate(${agua.hue}deg) saturate(${agua.sat}) brightness(${agua.bright})` : null;
   if (image) {
-    const variant = getTileVariant(path, layer, image, dark, waterTint);
+    const variant = getTileVariant(path, layer, image, dark, waterTint, bridgeTint);
     const width = 256 * zoom, spriteHeight = 352 * zoom;
     ctx.drawImage(variant, point.x - width / 2,
       point.y + height / 2 + ISO.OFF * zoom + waterDy - spriteHeight, width, spriteHeight);
@@ -3430,7 +3471,7 @@ function drawTile(tile, gx, gy, z) {
       dark ? "#274e31" : layer > 0 ? "#8a7545" : "#2f5d3a", "#0003");
   }
   const tNow = performance.now() / 1000;
-  if (wk === 2 && isTop) {
+  if ((wk === 2 || isBridge) && isTop) {
     // Correnteza sem feixe de luz: bolhas/brilho fluindo na direção do
     // rio. Cada bolha nasce atrás, atravessa o tile no sentido da
     // correnteza e some — posição determinística por tile + tempo.
@@ -4094,13 +4135,44 @@ function render() {
   for (const deco of MAP.decor || []) {
     if (!visible(Math.floor(deco.x), Math.floor(deco.y))) continue;
     list.push([depthKey(deco.x, deco.y, camRot()) + (deco.z || 0) * 0.01, () => {
+      if (decorBroken(deco)) {
+        // Quebrada: só o resto no chão (entulho/toco), sem colisão.
+        ell(deco.x, deco.y, (deco.size || 1) * 0.32,
+          deco.kind === "rocks" ? "rgba(120,113,108,0.55)" : "rgba(101,67,33,0.55)");
+        return;
+      }
       const point = ws(deco.x, deco.y); // ws já soma a altura do chão
       const image = img(`sprites/tiles/${deco.kind}_${rotatedDirLetter(deco.dir, camRot())}.png`);
       if (!image) return;
       const size = ISO.W * zoom * (deco.size || (deco.kind === "rocks" ? 1.1 : 1.5)) * (deco.kind === "rocks" ? 1.05 : 1.35);
       const height = size * image.height / image.width;
       const baseY = point.y + ISO.H * zoom / 2;
-      ctx.drawImage(image, point.x - size / 2, baseY - height * 0.96, size, height);
+      // Tremida ao apanhar + rachaduras/barra discreta conforme o HP cai.
+      const shaking = (deco.shakeUntil || 0) > Date.now();
+      const shakeX = shaking ? Math.sin(Date.now() / 28) * 3 * zoom : 0;
+      ctx.drawImage(image, point.x - size / 2 + shakeX, baseY - height * 0.96, size, height);
+      const maxHp = deco.maxHp || deco.hp;
+      if (maxHp && deco.hp < maxHp) {
+        const frac = Math.max(0, deco.hp / maxHp);
+        if (frac < 0.66) { // rachaduras
+          ctx.strokeStyle = "rgba(20,16,12,0.65)";
+          ctx.lineWidth = Math.max(1, 2 * zoom);
+          const cracks = frac < 0.33 ? 3 : 1;
+          for (let i = 0; i < cracks; i++) {
+            const cx = point.x + shakeX + (i - 1) * size * 0.18;
+            ctx.beginPath();
+            ctx.moveTo(cx, baseY - height * 0.75);
+            ctx.lineTo(cx + size * 0.08, baseY - height * 0.5);
+            ctx.lineTo(cx - size * 0.05, baseY - height * 0.28);
+            ctx.stroke();
+          }
+        }
+        const barW = Math.max(26, size * 0.55);
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.fillRect(point.x - barW / 2, baseY - height * 0.96 - 10 * zoom, barW, 5 * zoom);
+        ctx.fillStyle = deco.kind === "rocks" ? "#d6d3d1" : "#4ade80";
+        ctx.fillRect(point.x - barW / 2, baseY - height * 0.96 - 10 * zoom, barW * frac, 5 * zoom);
+      }
     }]);
   }
   VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
@@ -4301,6 +4373,7 @@ function render() {
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
 
   drawPulseArrow();
+  drawEnemyTracker();
   if (S.dev.hitbox) {
     VIEW.players.forEach(player => {
       const active = actorV(player);
@@ -4376,6 +4449,91 @@ function drawPulseArrow() {
   ctx.strokeStyle = "rgba(0,0,0,0.65)";
   ctx.stroke();
   ctx.restore();
+}
+
+// Rastreio dos últimos inimigos (Ygor 2026-12-25): sobrando <= 3 hostis
+// sem nada pra nascer, ou inimigo fora da tela há tempo demais, seta
+// vermelha pulsando na borda apontando pra cada um, com a distância em
+// tiles. Na tela, marcador sobre o inimigo (vale atrás de parede/água:
+// desenhado por cima do mundo). Cada jogador vê o da própria tela/câmera;
+// host e cliente usam o mesmo VIEW do pack. Regras em enemy-tracker.js.
+const enemyLastSeenAt = new Map(); // id -> performance.now() da última vez na tela
+function drawEnemyTracker() {
+  if (!VIEW || VIEW.phase !== "combat") { enemyLastSeenAt.clear(); return; }
+  const now = performance.now();
+  const me = myP();
+  const actor = me && actorV(me);
+  const margin = 56;
+  const aliveIds = new Set();
+  const enriched = (VIEW.enemies || []).map(enemy => {
+    aliveIds.add(enemy.id);
+    const point = ws(enemy.x, enemy.y);
+    const onScreen = point.x >= margin && point.x <= cv.width - margin &&
+      point.y >= margin && point.y <= cv.height - margin;
+    if (onScreen) enemyLastSeenAt.set(enemy.id, now);
+    else if (!enemyLastSeenAt.has(enemy.id)) enemyLastSeenAt.set(enemy.id, now);
+    return {
+      ...enemy, point, onScreen,
+      offscreenFor: onScreen ? 0 : (now - enemyLastSeenAt.get(enemy.id)) / 1000,
+      dist: actor ? Math.hypot(enemy.x - actor.x, enemy.y - actor.y) : null
+    };
+  });
+  for (const id of enemyLastSeenAt.keys()) {
+    if (!aliveIds.has(id)) enemyLastSeenAt.delete(id);
+  }
+  const tracked = trackedEnemies({
+    enemies: enriched, phase: VIEW.phase,
+    toSpawn: VIEW.toSpawn ?? 0, pulseLeft: VIEW.pulseLeft ?? 0
+  });
+  if (!tracked.length) return;
+  const pulse = 0.7 + 0.3 * Math.sin(now / 150);
+  for (const { enemy } of tracked) {
+    const edge = edgePoint(enemy.point, cv.width, cv.height, margin);
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    if (edge.onScreen) {
+      // Marcador sobre o inimigo: triângulo apontando pra baixo, quicando.
+      const bob = Math.sin(now / 150) * 4;
+      const x = enemy.point.x, y = enemy.point.y - 64 * zoom - 14 + bob;
+      ctx.beginPath();
+      ctx.moveTo(x, y + 12);
+      ctx.lineTo(x - 9, y - 4);
+      ctx.lineTo(x + 9, y - 4);
+      ctx.closePath();
+      ctx.fillStyle = "#ef4444";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(0,0,0,0.65)";
+      ctx.stroke();
+    } else {
+      ctx.translate(edge.x, edge.y);
+      ctx.rotate(edge.angle);
+      const size = 20;
+      ctx.beginPath();
+      ctx.moveTo(size, 0);
+      ctx.lineTo(-size * 0.7, -size * 0.62);
+      ctx.lineTo(-size * 0.25, 0);
+      ctx.lineTo(-size * 0.7, size * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = "#ef4444";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "rgba(0,0,0,0.65)";
+      ctx.stroke();
+      ctx.rotate(-edge.angle);
+      if (enemy.dist != null) {
+        ctx.font = "bold 12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(0,0,0,0.65)";
+        const label = `${Math.round(enemy.dist)}`;
+        ctx.strokeText(label, 0, size + 12);
+        ctx.fillStyle = "#fecaca";
+        ctx.fillText(label, 0, size + 12);
+      }
+    }
+    ctx.restore();
+  }
 }
 
 // ===================== HUD E TERMINAL =====================
