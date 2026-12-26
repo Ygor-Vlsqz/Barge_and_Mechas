@@ -87,29 +87,67 @@ function agateItemBands(kind, cx, cy, r) {
   ).join("") + `</g>`;
 }
 
-// Gema e pérola por qualidade (Ygor 2026-12-26): gema no quadradinho,
-// pérola no círculo, na cor do item, forma-constelação dentro.
-// Áspera: borda irregular + textura rugosa. Perfeita: limpa, com brilho.
-// Rutilada: traços dourados por dentro e borda dourada.
+// Gema e pérola por qualidade (Ygor 2026-12-26): gema no corte
+// RADIANTE (quadrado de cantos cortados, referência que ele mandou),
+// pérola redondinha mesmo, na cor do item, forma-constelação dentro.
+// Áspera: só pontinhos (pérola continua redonda). Perfeita: limpa,
+// com brilho. Rutilada: traços dourados por dentro e borda dourada.
+// Contorno radiante: octógono de lados retos, cantos cortados a
+// ~38% do raio; mesa interna menor ligada aos cantos = facetas.
+const radiantPts = (cx, cy, r, jitter = 0) => {
+  const k = r * 0.62; // onde o corte do canto começa
+  const raw = [
+    [cx - k, cy - r], [cx + k, cy - r], [cx + r, cy - k], [cx + r, cy + k],
+    [cx + k, cy + r], [cx - k, cy + r], [cx - r, cy + k], [cx - r, cy - k]
+  ];
+  return raw.map(([x, y], i) => jitter
+    ? [x + ((i * 7) % 3 - 1) * jitter, y + ((i * 5) % 3 - 1) * jitter]
+    : [x, y]);
+};
+const ptsAttr = pts => pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
 export function socketedItemGroup(item, cx, cy, r) {
   const hex = CRYSTAL_COLORS[item.color]?.hex || "#fff";
   const q = item.quality || "perfeito";
   const uid = `si${Math.random().toString(36).slice(2, 8)}`;
+  const radiant = radiantPts(cx, cy, r, q === "aspero" ? r * 0.045 : 0);
   const shape = item.kind === "perola"
-    ? (q === "aspero"
-      ? `<path d="M${cx},${cy-r} L${cx+r*.72},${cy-r*.7} L${cx+r},${cy-r*.18} L${cx+r*.82},${cy+r*.62} L${cx+r*.3},${cy+r} L${cx-r*.55},${cy+r*.85} L${cx-r},${cy+r*.25} L${cx-r*.8},${cy-r*.6} Z" fill="${hex}"/>`
-      : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${hex}"/>`)
-    : (q === "aspero"
-      ? `<path d="M${cx-r*.92},${cy-r*.8} L${cx-r*.2},${cy-r} L${cx+r*.85},${cy-r*.88} L${cx+r},${cy+r*.15} L${cx+r*.78},${cy+r*.95} L${cx-r*.35},${cy+r*.85} L${cx-r},${cy+r*.55} Z" fill="${hex}"/>`
-      : `<rect x="${cx-r}" y="${cy-r}" width="${r*2}" height="${r*2}" rx="${r*.22}" fill="${hex}"/>`);
+    ? `<circle data-pearl="round" cx="${cx}" cy="${cy}" r="${r}" fill="${hex}"/>`
+    : `<polygon data-gem-cut="radiante" points="${ptsAttr(radiant)}" fill="${hex}"/>`;
   const clipShape = item.kind === "perola"
     ? `<circle cx="${cx}" cy="${cy}" r="${r}"/>`
-    : `<rect x="${cx-r}" y="${cy-r}" width="${r*2}" height="${r*2}" rx="${r*.22}"/>`;
+    : `<polygon points="${ptsAttr(radiant)}"/>`;
+  // Facetas do radiante: mesa octogonal menor + linhas dos cantos
+  // até ela, clarinhas por cima da cor (não na pérola).
+  const facets = item.kind === "perola" ? "" : (() => {
+    const table = radiantPts(cx, cy, r * 0.58);
+    const lines = radiant.map(([x, y], i) =>
+      `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${table[i][0].toFixed(1)}" y2="${table[i][1].toFixed(1)}" stroke="rgba(255,255,255,.5)" stroke-width="${Math.max(.8, r * .035)}"/>`).join("");
+    return `<g data-radiant-facets="1">${lines}`
+      + `<polygon points="${ptsAttr(table)}" fill="rgba(255,255,255,.16)" stroke="rgba(255,255,255,.55)" stroke-width="${Math.max(.8, r * .035)}" stroke-linejoin="round"/></g>`;
+  })();
   // Áspero (Ygor 2026-12-26): só pontinhos, sem tracinhos (vazavam).
-  const rough = q === "aspero" ? Array.from({length:34},(_,i)=>{
-      const x=cx-r*.82+((i*29)%(r*1.6)), y=cy-r*.82+((i*41)%(r*1.6));
-      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r*.03+(i%4)*r*.018).toFixed(1)}" fill="${i%4?"rgba(0,0,0,.3)":"rgba(255,255,255,.35)"}"/>`;
-    }).join("") : "";
+  // Na gema, imperfeições DESORGANIZADAS: aglomerados, vazios e
+  // tamanhos/opacidades irregulares, sem grade nem espaçamento padrão.
+  const roughGemSpecks = [
+    [-.71,-.58,.075,.42,0],[-.63,-.49,.032,.28,1],[-.55,-.66,.045,.35,0],
+    [-.38,-.31,.026,.22,0],[-.18,-.72,.058,.38,1],[-.07,-.55,.024,.3,0],
+    [.16,-.64,.082,.46,0],[.28,-.51,.031,.25,1],[.57,-.38,.04,.33,0],
+    [.72,-.18,.066,.4,1],[.49,-.08,.023,.2,0],[.63,.13,.036,.3,0],
+    [.38,.31,.09,.44,0],[.51,.43,.028,.26,1],[.22,.58,.047,.34,0],
+    [.03,.39,.025,.24,1],[-.14,.66,.07,.41,0],[-.29,.52,.033,.29,1],
+    [-.58,.38,.052,.37,0],[-.72,.16,.027,.23,1],[-.44,.03,.078,.45,0],
+    [-.31,-.12,.029,.27,1],[.05,-.18,.04,.31,0],[.18,.04,.024,.21,1],
+    [-.02,.78,.035,.3,0],[.78,.48,.045,.36,1],[-.79,-.25,.038,.32,0]
+  ];
+  const rough = q !== "aspero" ? ""
+    : item.kind === "gema"
+      ? `<g data-rough-gem="disorganized-specks">` + roughGemSpecks.map(([dx,dy,s,o,light]) =>
+          `<circle cx="${(cx+dx*r).toFixed(1)}" cy="${(cy+dy*r).toFixed(1)}" r="${(s*r).toFixed(1)}" fill="${light ? `rgba(255,255,255,${o})` : `rgba(0,0,0,${o})`}"/>`
+        ).join("") + `</g>`
+      : Array.from({length:34},(_,i)=>{
+          const x=cx-r*.82+((i*29)%(r*1.6)), y=cy-r*.82+((i*41)%(r*1.6));
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r*.03+(i%4)*r*.018).toFixed(1)}" fill="${i%4?"rgba(0,0,0,.3)":"rgba(255,255,255,.35)"}"/>`;
+        }).join("");
   // Rutilado: agulhas douradas na diagonal, espalhadas pela peça
   // inteira e em sentidos variados (não concentradas numa direção só).
   const golden = q === "rutilado" ? Array.from({length:16},(_,i)=>{
@@ -122,7 +160,7 @@ export function socketedItemGroup(item, cx, cy, r) {
   const border = q === "rutilado" ? "#fbbf24" : "rgba(0,0,0,.45)";
   return `<defs><clipPath id="${uid}">${clipShape}</clipPath></defs>`
     + shape.replace('fill=', `stroke="${border}" stroke-width="${Math.max(1.4,r*.09)}" stroke-linejoin="round" fill=`)
-    + `<g clip-path="url(#${uid})">${item.color === "agata" ? agateItemBands(item.kind, cx, cy, r) : ""}${rough}${golden}${shine}</g>`
+    + `<g clip-path="url(#${uid})">${item.color === "agata" ? agateItemBands(item.kind, cx, cy, r) : ""}${facets}${rough}${golden}${shine}</g>`
     + potencyShapeSvg(item.letter || "a", cx, cy, r*.56, "rgba(255,255,255,.95)");
 }
 export function socketedItemSvg(item, { size = 72 } = {}) {
@@ -137,7 +175,7 @@ export function socketedItemSvg(item, { size = 72 } = {}) {
 // - furo "o" vazio: círculo vazado tracejado (aceita pérola);
 // - furo "-" vazio: compartimento escuro com risco (purificado);
 // - pérola engastada: círculo cheio na cor original dela + forma dentro
-//   (Ygor gostou); gema engastada: quadradinho cheio na cor dela idem;
+//   (Ygor gostou); gema engastada: corte radiante na cor dela idem;
 // - qualidade no desenho: áspero com borda irregular e textura rugosa,
 //   perfeito limpo/normal, rutilado com traços dourados por dentro;
 // - polido: brilho diagonal + faíscas SÓ dentro da borda (clip);

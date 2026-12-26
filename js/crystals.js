@@ -579,6 +579,34 @@ export function takeCrystalsByUid(vault, selectedUids, capacity = 3) {
   return taken;
 }
 
+// Nomear/renomear custa só 1 Mat (Ygor 2026-12-26): é pra poder
+// fazer, não pra gastar muito. Salvar o mesmo nome não cobra.
+export const CRYSTAL_RENAME_COST = 1;
+export function renameCrystalPaid(vault, uid, name) {
+  const clean = String(name || "").trim().slice(0, 40);
+  const places = [vault.crystalItems || []];
+  for (const copies of Object.values(vault.weaponCopies || {}))
+    for (const copy of copies || []) places.push(copy.crystals || []);
+  for (const list of Object.values(vault.mechCrystals || {})) places.push(list || []);
+  for (const job of vault.craftQueue || []) places.push(job.crystals || []);
+  let found = null;
+  for (const list of places)
+    for (const crystal of list)
+      if (crystal && typeof crystal === "object" && crystal.uid === uid)
+        found = crystal;
+  if (!found)
+    return { ok: false, code: "sem-cristal", reason: "Cristal não encontrado." };
+  if ((found.name || "") === clean)
+    return { ok: true, cost: 0, crystal: found };
+  if (!Number.isFinite(vault.mat) || vault.mat < CRYSTAL_RENAME_COST)
+    return { ok: false, code: "sem-mat",
+      reason: `Mat insuficiente: nomear custa ${CRYSTAL_RENAME_COST} Mat.` };
+  vault.mat -= CRYSTAL_RENAME_COST;
+  if (clean) found.name = clean;
+  else delete found.name;
+  return { ok: true, cost: CRYSTAL_RENAME_COST, crystal: found };
+}
+
 // Nome dado pelo jogador, persistido na peça onde ela estiver
 // (estoque, cópia de arma, mecha ou fila). Nome vazio volta ao
 // padrão cor+qualidade.

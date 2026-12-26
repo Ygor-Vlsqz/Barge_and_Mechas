@@ -4,22 +4,28 @@
 // fabricação é recusado com motivo claro. Custos debitam vault.mat.
 //
 // Regras do design:
-// - perfuração (máx. 2): remove SÓ a potência escolhida e abre um
-//   furo "o" (encaixa pérola). NÃO cria pérola nem gema — são coisas
-//   separadas (Ygor 2026-12-26). Pérola/gema vêm de outra origem:
-//   TODO design — proposta: drop de anomalia ou diagrama de cortar
-//   gemas; ainda não ligado a nenhuma fonte, sem regra fechada.
-//   grantSocketedItem() abaixo é a porta de entrada dessa origem
-//   futura; engaste segue funcionando com itens já existentes;
-// - purificação (máx. 2): remove a potência pra sempre, slot vira "-"
-//   e as outras ficam +5% melhores;
+// - perfuração (máx. 2): remove a potência escolhida e abre um
+//   furo "o" (encaixa pérola). NÃO cria pérola nem gema na hora —
+//   são coisas separadas (Ygor 2026-12-26);
+// - parte removida (Ygor 2026-12-26): potência tirada por
+//   perfuração, purificação ou refino-removendo NÃO é descartada:
+//   vira um fragmento guardado no estoque (vault.crystalFragments),
+//   herdando cor/qualidade/forma/força do cristal de onde saiu.
+//   Na aba de partes da lapidação, o fragmento é transformado em
+//   pérola (redondinha, encaixa no furo "o" e no berloque) ou gema
+//   (corte radiante, encaixa no espaço "-"), pagando o custo de
+//   transformarParte. É essa a origem de pérola/gema;
+// - purificação (máx. 2): remove a potência (vira fragmento, acima),
+//   slot vira "-" e as outras ficam +5% melhores;
 // - refino: amplia +5% ou remove outra potência; purificação+refino
 //   somam no máximo +15% no total;
 // - slot "o" aceita pérola, slot "-" aceita gema;
 // - polimento: +30% e trava modificações pra sempre;
 // - fusão: 3 da mesma cor viram a qualidade seguinte; 3 perfeitos de
 //   cores quentes → Obsidiana, frias → Opala, secundárias → Opaco,
-//   primárias → Ágata (variantes nascem rutiladas, potências novas);
+//   primárias → Ágata (variantes nascem rutiladas). Potências do
+//   cristal novo são HERDADAS com peso (Ygor 2026-12-26): cristais
+//   parecidos geram cristal parecido, não sorteio puro;
 // - berloque do piloto: 1 → +2 → +4 = 7 pérolas, cada uma valendo
 //   50% em cada contexto (mecha/tiro/corpo a corpo).
 //
@@ -41,7 +47,7 @@
 // - cristal não revelado não lapida (potências ainda desconhecidas).
 
 import {
-  CRYSTAL_COLORS, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_RULE,
+  CRYSTAL_COLORS, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL, CRYSTAL_QUALITY_RULE,
   POTENCY_LETTERS, POTENCY_CONTEXTS, colorsForQuality,
   normalizeCrystal, normalizeSocketedItem, normalizeVaultCrystals,
   crystalModCounters, crystalBonusPct, deriveCrystalPowerMult,
@@ -57,7 +63,10 @@ export const LAPIDATION_COSTS = {
   purificacao: { aspero: 25, perfeito: 50, rutilado: 100 },
   refino: { aspero: 20, perfeito: 40, rutilado: 80 },
   polimento: { aspero: 50, perfeito: 100, rutilado: 200 },
-  fusao: { aspero: 40, perfeito: 90 },
+  fusao: { aspero: 40, perfeito: 90, rutilado: 150 }, // rutilado: só mistura de 2 (tinta), custo assumido
+  // Transformar parte removida em pérola/gema (assumido, Ygor ainda
+  // não fechou): mais barato que remover, é só lapidar o fragmento.
+  transformarParte: { aspero: 15, perfeito: 30, rutilado: 60 },
   berloqueUnlock: [300, 600, 1200]
 };
 export const LAPIDATION_LIMITS = {
@@ -113,6 +122,22 @@ export function normalizeLapidationVault(vault) {
   vault.pearls = [...berloquePearls.slice(vault.berloque.slots),
     ...cleanList(vault.pearls, "perola")];
   vault.gems = cleanList(vault.gems, "gema");
+  // Partes removidas guardadas: fragmento válido, sem uid repetido.
+  if (!Array.isArray(vault.crystalFragments)) vault.crystalFragments = [];
+  const fragSeen = new Set();
+  vault.crystalFragments = vault.crystalFragments.flatMap(raw => {
+    const frag = normalizeCrystalFragment(raw);
+    if (!frag) return [];
+    if (frag.uid && fragSeen.has(frag.uid)) return [];
+    if (!frag.uid) frag.uid = nextFragmentUid(vault, fragSeen);
+    fragSeen.add(frag.uid);
+    return [frag];
+  });
+  for (const uid of fragSeen) {
+    const match = /^parte#(\d+)$/.exec(uid);
+    if (match)
+      vault.fragmentSeq = Math.max(Number(vault.fragmentSeq) || 0, Number(match[1]));
+  }
   // Sequências de uid acompanham o que já existe no save.
   for (const uid of seen) {
     const match = /^(perola|gema)#(\d+)$/.exec(uid);
@@ -121,6 +146,40 @@ export function normalizeLapidationVault(vault) {
     vault[field] = Math.max(Number(vault[field]) || 0, Number(match[2]));
   }
   return vault;
+}
+
+// Fragmento = potência removida guardada, esperando virar pérola
+// ou gema na aba de partes. Herda cor/qualidade/forma/força.
+export function normalizeCrystalFragment(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!CRYSTAL_COLORS[raw.color] || !CRYSTAL_QUALITIES.includes(raw.quality)
+    || !POTENCY_LETTERS.includes(raw.letter)) return null;
+  return {
+    uid: typeof raw.uid === "string" && raw.uid ? raw.uid : null,
+    color: raw.color, quality: raw.quality, letter: raw.letter,
+    powerMult: Number(raw.powerMult) > 0 ? Number(raw.powerMult) : 1,
+    origin: typeof raw.origin === "string" ? raw.origin : null,
+    fromCrystalUid: typeof raw.fromCrystalUid === "string" ? raw.fromCrystalUid : null
+  };
+}
+function nextFragmentUid(vault, seen = new Set()) {
+  let uid;
+  do {
+    vault.fragmentSeq = (Number(vault.fragmentSeq) || 0) + 1;
+    uid = `parte#${vault.fragmentSeq}`;
+  } while (seen.has(uid));
+  return uid;
+}
+// Guarda a potência que saiu do cristal como fragmento no estoque.
+function stashRemovedPotency(vault, crystal, letter, origin) {
+  const fragment = {
+    uid: nextFragmentUid(vault), color: crystal.color,
+    quality: crystal.quality, letter,
+    powerMult: deriveCrystalPowerMult(crystal),
+    origin, fromCrystalUid: crystal.uid
+  };
+  vault.crystalFragments.push(fragment);
+  return fragment;
 }
 
 function nextItemUid(vault, kind, seen = new Set()) {
@@ -185,8 +244,9 @@ function letterSlot(crystal, slotIndex) {
 }
 
 // ===== Perfuração / purificação / refino / polimento =====
-// Perfurar: remove só a potência e abre o furo redondo "o".
-// Não nasce pérola/gema daqui (coisas separadas).
+// Perfurar: remove a potência e abre o furo redondo "o". Não nasce
+// pérola/gema daqui (coisas separadas): a potência removida fica
+// guardada como fragmento pra transformar depois na aba de partes.
 export function perforate(vault, uid, slotIndex) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
@@ -200,15 +260,15 @@ export function perforate(vault, uid, slotIndex) {
   const cost = LAPIDATION_COSTS.perfuracao[crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
+  const fragment = stashRemovedPotency(vault, crystal, target.slot.letter, "perfuracao");
   crystal.slots[slotIndex] = { hole: "o", socketed: null };
   crystal.mods = { ...crystal.mods, perfuracao: counters.perfuracao + 1 };
-  return { ok: true, cost, crystal: commitCrystal(vault, crystal) };
+  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
 }
 
-// Porta de entrada de pérola/gema nova. TODO design (Ygor): a origem
-// ainda não foi fechada — proposta é drop de anomalia ou diagrama de
-// cortar gemas. Nada no jogo chama isto ainda; quando a origem for
-// decidida, ela entrega o item por aqui e o engaste já funciona.
+// Porta de entrada de pérola/gema nova. A origem fechada pelo Ygor
+// (2026-12-26) é a parte removida: transformFragment() abaixo
+// entrega o item por aqui. Outra origem futura também pode usar.
 export function grantSocketedItem(vault, { kind, color, quality, letter, powerMult = 1 } = {}) {
   if (kind !== "perola" && kind !== "gema")
     return fail("tipo-invalido", "item é pérola ou gema");
@@ -237,9 +297,39 @@ export function purify(vault, uid, slotIndex) {
   const cost = LAPIDATION_COSTS.purificacao[crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
+  const fragment = stashRemovedPotency(vault, crystal, target.slot.letter, "purificacao");
   crystal.slots[slotIndex] = { hole: "-", socketed: null };
   crystal.mods = { ...crystal.mods, purificacao: counters.purificacao + 1 };
-  return { ok: true, cost, crystal: commitCrystal(vault, crystal) };
+  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
+}
+
+// ===== Aba de partes: fragmento vira pérola ou gema =====
+// Transformar consome o fragmento e entrega pérola (redondinha) ou
+// gema (radiante) herdando cor/qualidade/forma/força dele, pagando
+// LAPIDATION_COSTS.transformarParte pela qualidade. Sem Mat ou
+// fragmento inexistente: recusa sem consumir nada.
+export function transformFragment(vault, fragmentUid, kind) {
+  if (kind !== "perola" && kind !== "gema")
+    return fail("tipo-invalido", "parte vira pérola ou gema");
+  normalizeLapidationVault(vault);
+  const index = vault.crystalFragments.findIndex(f => f.uid === fragmentUid);
+  if (index < 0)
+    return fail("nao-encontrado", "essa parte removida não está no seu estoque");
+  const fragment = vault.crystalFragments[index];
+  const cost = LAPIDATION_COSTS.transformarParte[fragment.quality];
+  const chargeError = charge(vault, cost);
+  if (chargeError) return chargeError;
+  vault.crystalFragments.splice(index, 1);
+  const granted = grantSocketedItem(vault, {
+    kind, color: fragment.color, quality: fragment.quality,
+    letter: fragment.letter, powerMult: fragment.powerMult
+  });
+  if (!granted.ok) { // não deve acontecer: fragmento já normalizado
+    vault.crystalFragments.splice(index, 0, fragment);
+    vault.mat += cost;
+    return granted;
+  }
+  return { ok: true, cost, fragment, item: granted.item };
 }
 
 // refine(vault, uid, { mode: "amplify" }) ou
@@ -254,16 +344,19 @@ export function refine(vault, uid, { mode, slotIndex } = {}) {
   if (mode === "amplify" && crystalBonusPct(crystal) >= LAPIDATION_LIMITS.bonusCapPct)
     return fail("teto-bonus",
       `as potências já estão no máximo de +${LAPIDATION_LIMITS.bonusCapPct}% de melhora`);
+  let removeLetter = null;
   if (mode === "remove") {
     if (counters.purificacao >= LAPIDATION_LIMITS.purificacao)
       return fail("limite-purificacao",
         "esse cristal já foi purificado o máximo de vezes");
     const target = letterSlot(crystal, slotIndex);
     if (!target.ok) return target;
+    removeLetter = target.slot.letter;
   }
   const cost = LAPIDATION_COSTS.refino[crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
+  let fragment = null;
   if (mode === "amplify") {
     crystal.mods = {
       ...crystal.mods,
@@ -271,6 +364,7 @@ export function refine(vault, uid, { mode, slotIndex } = {}) {
       refinoAmplificacoes: counters.refinoAmplificacoes + 1
     };
   } else {
+    fragment = stashRemovedPotency(vault, crystal, removeLetter, "refino");
     crystal.slots[slotIndex] = { hole: "-", socketed: null };
     crystal.mods = {
       ...crystal.mods,
@@ -279,7 +373,7 @@ export function refine(vault, uid, { mode, slotIndex } = {}) {
       purificacao: counters.purificacao + 1
     };
   }
-  return { ok: true, cost, crystal: commitCrystal(vault, crystal) };
+  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
 }
 
 export function polish(vault, uid) {
@@ -337,10 +431,44 @@ export function unsocket(vault, uid, slotIndex) {
 }
 
 // ===== Fusão =====
+// Mistura de 2 como tinta (Ygor 2026-12-26): primária + primária
+// diferente = secundária, na MESMA qualidade dos pais (inclusive
+// áspero, gerando secundária áspera que não nasce sozinha).
+// Outras combinações de 2 NÃO misturam: mesma cor (subir pede 3),
+// primária+secundária, secundária+secundária e variantes ficam fora.
+export const PAINT_MIX = {
+  "amarelo+azul": "verde", "azul+vermelho": "roxo", "amarelo+vermelho": "laranja"
+};
+export const paintMixColor = (a, b) =>
+  PAINT_MIX[[a, b].sort().join("+")] || null;
+export const FUSION_PATH_SIZE = { subir: 3, misturar: 3, tinta: 2 };
+// Qualidades permitidas por caminho (Ygor 2026-12-26): Fusão (2,
+// tinta) aceita áspero, perfeito e rutilado — sai na mesma
+// qualidade dos pais. Junção (3) aceita áspero e perfeito —
+// rutilado não entra, porque subiria além da qualidade máxima
+// (e misturar cores já pede 3 perfeitos).
+export const FUSION_QUALITIES = ["aspero", "perfeito", "rutilado"];
+export const JUNCTION_QUALITIES = ["aspero", "perfeito"];
+
 function fusionResult(crystals) {
+  if (crystals.length === 2) {
+    const [a, b] = crystals;
+    if (a.quality !== b.quality)
+      return fail("qualidades-diferentes", "misturar como tinta pede 2 cristais da mesma qualidade");
+    if (!FUSION_QUALITIES.includes(a.quality))
+      return fail("qualidade-invalida", "fusão aceita cristal áspero, perfeito ou rutilado");
+    const color = paintMixColor(a.color, b.color);
+    if (!color)
+      return fail("combinacao-invalida",
+        "como tinta só mistura primária com primária diferente: azul+amarelo=verde, vermelho+azul=roxo, vermelho+amarelo=laranja");
+    return { ok: true, color, quality: a.quality };
+  }
   const [first] = crystals;
   if (crystals.some(c => c.quality !== first.quality))
-    return fail("qualidades-diferentes", "fusão pede 3 cristais da mesma qualidade");
+    return fail("qualidades-diferentes", "junção pede 3 cristais da mesma qualidade");
+  if (!JUNCTION_QUALITIES.includes(first.quality))
+    return fail("qualidade-maxima",
+      "junção aceita cristal áspero ou perfeito: rutilado já é a qualidade máxima, use a fusão de 2 com ele");
   const colors = crystals.map(c => c.color);
   if (colors.every(color => color === first.color)) {
     const next = CRYSTAL_QUALITIES[CRYSTAL_QUALITIES.indexOf(first.quality) + 1];
@@ -364,9 +492,230 @@ function fusionResult(crystals) {
     "combinação sem fusão: precisa ser 3 quentes, 3 frias, 3 primárias ou 3 secundárias");
 }
 
-export function fuseCrystals(vault, uids, rng = Math.random) {
-  if (!Array.isArray(uids) || uids.length !== 3 || new Set(uids).size !== 3)
-    return fail("quantidade-invalida", "fusão pede exatamente 3 cristais diferentes");
+// Prévia da fusão (Ygor 2026-12-26): dois caminhos claros na tela —
+// "subir" (3 da mesma cor → mesma cor, qualidade acima) e "misturar"
+// (3 perfeitos de cores diferentes → tipo novo rutilado: Obsidiana/
+// Opala/Ágata/Opaco). A prévia diz o que SAI antes de confirmar, e
+// fusionCandidates filtra quem combina com o que já foi escolhido,
+// pra lista só mostrar cristal combinável.
+export function fusionPreview(crystals, path = null) {
+  if (!Array.isArray(crystals) || ![2, 3].includes(crystals.length))
+    return fail("quantidade-invalida", "juntar pede 3 cristais, ou 2 pra misturar como tinta");
+  const result = fusionResult(crystals.map(c => normalizeCrystal(c)));
+  if (!result.ok) return result;
+  const kind = crystals.length === 2 ? "tinta"
+    : crystals.every(c => c.color === crystals[0].color) ? "subir" : "misturar";
+  if (path && path !== kind)
+    return fail("caminho-errado", kind === "tinta"
+      ? "2 primárias diferentes é misturar como tinta"
+      : kind === "subir"
+        ? "3 da mesma cor é subir qualidade, não misturar"
+        : "cores diferentes é misturar, não subir qualidade");
+  return { ...result, kind,
+    label: `${CRYSTAL_COLORS[result.color].label} ${CRYSTAL_QUALITY_LABEL[result.quality]}` };
+}
+
+// Cristal que pode entrar numa fusão: revelado, não polido, sem
+// pérola/gema engastada (mesmas travas do fuseCrystals).
+export function fusionEligible(crystal) {
+  const c = normalizeCrystal(crystal);
+  return c.revealed !== false && !c.polished
+    && !c.slots.some(slot => slot.socketed);
+}
+
+// Quem combina com os já escolhidos (0, 1 ou 2) num caminho: só
+// entra quem ainda permite fechar um trio válido com o estoque que
+// sobra. É o filtro da lista — clicou num, o resto some.
+export function fusionCandidates(selected, available, path = null) {
+  const sel = (selected || []).map(c => normalizeCrystal(c));
+  const target = FUSION_PATH_SIZE[path] || 3;
+  if (sel.length >= target) return [];
+  const selUids = new Set(sel.map(c => c.uid));
+  const pool = (available || []).map(c => normalizeCrystal(c))
+    .filter(c => !selUids.has(c.uid) && fusionEligible(c));
+  // Completar só depende de cor/qualidade: representantes por tipo,
+  // com contagem, pra não varrer o estoque inteiro a cada clique.
+  const types = new Map();
+  for (const c of pool) {
+    const key = `${c.color}|${c.quality}`;
+    if (!types.has(key)) types.set(key, { sample: c, count: 0 });
+    types.get(key).count++;
+  }
+  const typeList = [...types.values()];
+  const canComplete = chosen => {
+    const need = target - chosen.length;
+    if (need === 0) return fusionPreview(chosen, path).ok;
+    const used = new Map();
+    for (const c of chosen.slice(sel.length)) {
+      const key = `${c.color}|${c.quality}`;
+      used.set(key, (used.get(key) || 0) + 1);
+    }
+    const walk = (start, picked) => {
+      if (picked.length === need)
+        return fusionPreview([...chosen, ...picked], path).ok;
+      for (let i = start; i < typeList.length; i++) {
+        const { sample, count } = typeList[i];
+        const key = `${sample.color}|${sample.quality}`;
+        if ((used.get(key) || 0) >= count) continue;
+        used.set(key, (used.get(key) || 0) + 1);
+        if (walk(i, [...picked, sample])) return true;
+        used.set(key, used.get(key) - 1);
+      }
+      return false;
+    };
+    return walk(0, []);
+  };
+  return pool.filter(c => canComplete([...sel, c]));
+}
+
+// O que pode sair dos escolhidos até agora (prévia parcial): todos
+// os resultados distintos alcançáveis completando o trio.
+export function fusionOutcomes(selected, available, path = null) {
+  const sel = (selected || []).map(c => normalizeCrystal(c));
+  const target = FUSION_PATH_SIZE[path] || 3;
+  if (sel.length === target) {
+    const preview = fusionPreview(sel, path);
+    return preview.ok ? [preview] : [];
+  }
+  const outcomes = new Map();
+  const walk = chosen => {
+    if (chosen.length === target) {
+      const preview = fusionPreview(chosen, path);
+      if (preview.ok) outcomes.set(`${preview.color}|${preview.quality}`, preview);
+      return;
+    }
+    // Resultado só depende de cor/qualidade: um representante por tipo.
+    const seenTypes = new Set();
+    for (const c of fusionCandidates(chosen, available, path)) {
+      const key = `${c.color}|${c.quality}`;
+      if (seenTypes.has(key)) continue;
+      seenTypes.add(key);
+      walk([...chosen, c]);
+    }
+  };
+  walk(sel);
+  return [...outcomes.values()];
+}
+
+// Busca pelo resultado desejado (Ygor 2026-12-26): na fusão/
+// junção o jogador digita o que quer CRIAR e a lista mostra os
+// ingredientes que levam àquilo — "verde" na fusão (tinta) mostra
+// azuis e amarelos, "laranja" mostra vermelhos e amarelos,
+// "Obsidiana" na junção de misturar mostra as cores quentes; e
+// depois de clicar numa peça, só sobra quem ainda fecha AQUELE
+// resultado com os já escolhidos. Vale pra todo resultado: cor
+// (com ou sem acento) e, se digitar, qualidade do cristal que sai
+// ("verde rutilado" = azul+amarelo rutilados; "azul perfeito" na
+// junção de subir = 3 azuis ásperos). Só qualidade ("rutilado")
+// também funciona. Sem cor nem qualidade na busca, devolve null e
+// a tela cai na busca comum (nome/potência) sobre os combináveis.
+const foldFusionText = text => String(text || "").toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+export function parseFusionDesired(query, path = null) {
+  const words = foldFusionText(query).split(/[^a-z]+/).filter(Boolean);
+  if (!words.length) return null;
+  const color = Object.keys(CRYSTAL_COLORS).find(key =>
+    words.includes(foldFusionText(key))
+    || words.includes(foldFusionText(CRYSTAL_COLORS[key].label)));
+  const quality = CRYSTAL_QUALITIES.find(key =>
+    words.includes(foldFusionText(key))
+    || words.includes(foldFusionText(CRYSTAL_QUALITY_LABEL[key])));
+  if (!color && !quality) return null;
+  const desired = { color: color || null, quality: quality || null, path };
+  desired.label = [color ? CRYSTAL_COLORS[color].label : null,
+    quality ? CRYSTAL_QUALITY_LABEL[quality] : null].filter(Boolean).join(" ");
+  return desired;
+}
+// O resultado (cor/qualidade) bate com o desejado? Campo vazio no
+// desejo aceita qualquer valor naquele campo.
+const fusionMatchesDesired = (preview, desired) => preview.ok
+  && (!desired.color || preview.color === desired.color)
+  && (!desired.quality || preview.quality === desired.quality);
+// Quem combina com os escolhidos E ainda consegue fechar o
+// resultado desejado com o estoque que sobra. Mesma ideia de
+// fusionCandidates, mas a conclusão precisa sair no resultado
+// pedido — escolhido que não leva ao desejado esvazia a lista.
+export function fusionCandidatesForResult(selected, available, path, desired) {
+  if (!desired) return fusionCandidates(selected, available, path);
+  const sel = (selected || []).map(c => normalizeCrystal(c));
+  const target = FUSION_PATH_SIZE[path] || 3;
+  if (sel.length >= target) return [];
+  const selUids = new Set(sel.map(c => c.uid));
+  const pool = (available || []).map(c => normalizeCrystal(c))
+    .filter(c => !selUids.has(c.uid) && fusionEligible(c));
+  // Conclusão só depende de cor/qualidade: representantes por tipo,
+  // com contagem, respeitando quantos de cada tipo existem.
+  const types = new Map();
+  for (const c of pool) {
+    const key = `${c.color}|${c.quality}`;
+    if (!types.has(key)) types.set(key, { sample: c, count: 0 });
+    types.get(key).count++;
+  }
+  const typeList = [...types.values()];
+  const canCloseDesired = chosen => {
+    const need = target - chosen.length;
+    if (need === 0)
+      return fusionMatchesDesired(fusionPreview(chosen, path), desired);
+    const used = new Map();
+    for (const c of chosen.slice(sel.length)) {
+      const key = `${c.color}|${c.quality}`;
+      used.set(key, (used.get(key) || 0) + 1);
+    }
+    const walk = (start, picked) => {
+      if (picked.length === need)
+        return fusionMatchesDesired(
+          fusionPreview([...chosen, ...picked], path), desired);
+      for (let i = start; i < typeList.length; i++) {
+        const { sample, count } = typeList[i];
+        const key = `${sample.color}|${sample.quality}`;
+        if ((used.get(key) || 0) >= count) continue;
+        used.set(key, (used.get(key) || 0) + 1);
+        if (walk(i, [...picked, sample])) return true;
+        used.set(key, used.get(key) - 1);
+      }
+      return false;
+    };
+    return walk(0, []);
+  };
+  return pool.filter(c => canCloseDesired([...sel, c]));
+}
+
+// Herança de potência na fusão (Ygor 2026-12-26): cada espaço do
+// cristal novo é sorteado com peso por forma/letra:
+//   peso(letra) = 1 + ocorrências da letra nos 3 cristais de entrada
+// (contando só potências naturais ainda presentes). Base 1 mantém
+// chance de novidade; repetição puxa o resultado pra perto dos pais.
+// Ex.: forma aparecendo 4× nos pais → peso 5 de 17 ≈ 29% por espaço
+// (sorteio puro seria 20%; forma ausente dos pais fica 1 de 17 ≈ 6%);
+// os 3 cheios da mesma forma (12×) → 13 de 17 ≈ 76%.
+export function fusionInheritanceWeights(crystals) {
+  const weights = Object.fromEntries(POTENCY_LETTERS.map(l => [l, 1]));
+  for (const raw of crystals || []) {
+    const c = normalizeCrystal(raw);
+    for (const slot of c.slots)
+      if (slot.letter && weights[slot.letter] != null) weights[slot.letter]++;
+  }
+  return weights;
+}
+export function fusionPotencyChances(crystals) {
+  const weights = fusionInheritanceWeights(crystals);
+  const total = Object.values(weights).reduce((a, b) => a + b, 0);
+  return Object.fromEntries(POTENCY_LETTERS.map(l => [l, weights[l] / total]));
+}
+function drawInheritedPotency(weights, rng) {
+  const total = Object.values(weights).reduce((a, b) => a + b, 0);
+  let roll = Math.min(0.999999, Math.max(0, rng())) * total;
+  for (const letter of POTENCY_LETTERS) {
+    roll -= weights[letter];
+    if (roll < 0) return letter;
+  }
+  return POTENCY_LETTERS[POTENCY_LETTERS.length - 1];
+}
+
+export function fuseCrystals(vault, uids, rng = Math.random, path = null) {
+  if (!Array.isArray(uids) || ![2, 3].includes(uids.length)
+    || new Set(uids).size !== uids.length)
+    return fail("quantidade-invalida", "juntar pede 3 cristais diferentes, ou 2 pra misturar como tinta");
   const crystals = [];
   for (const uid of uids) {
     const found = findStockCrystal(vault, uid);
@@ -376,18 +725,21 @@ export function fuseCrystals(vault, uids, rng = Math.random) {
         "cristal com pérola/gema engastada não funde: desengaste antes");
     crystals.push(found.crystal);
   }
-  const result = fusionResult(crystals);
+  const result = fusionPreview(crystals, path);
   if (!result.ok) return result;
-  if (!colorsForQuality(result.quality).includes(result.color))
+  // Tinta pode gerar secundária áspera (não nasce sozinha): exceção
+  // declarada, é o ganho de misturar cedo.
+  if (result.kind !== "tinta"
+    && !colorsForQuality(result.quality).includes(result.color))
     return fail("combinacao-invalida", "cor resultante não existe nessa qualidade");
   const cost = LAPIDATION_COSTS.fusao[crystals[0].quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
   vault.crystalItems = vault.crystalItems.filter(c => !uids.includes(c.uid));
   const rule = CRYSTAL_QUALITY_RULE[result.quality];
+  const inheritanceWeights = fusionInheritanceWeights(crystals);
   const potencies = Array.from({ length: rule.potencies },
-    () => POTENCY_LETTERS[Math.min(POTENCY_LETTERS.length - 1,
-      Math.floor(rng() * POTENCY_LETTERS.length))]);
+    () => drawInheritedPotency(inheritanceWeights, rng));
   const crystal = {
     uid: nextCrystalUid(vault), color: result.color, quality: result.quality,
     potencies, slots: potencies.map(letter => ({ letter })),
@@ -395,7 +747,12 @@ export function fuseCrystals(vault, uids, rng = Math.random) {
   };
   vault.crystalItems.push(crystal);
   syncCrystalCounts(vault);
-  return { ok: true, cost, crystal, consumed: [...uids] };
+  // consumedCrystals: retrato dos 3 consumidos pra tela de resultado
+  // comparar o que entrou com o que saiu.
+  return { ok: true, cost, crystal, consumed: [...uids],
+    consumedCrystals: crystals.map(c => structuredClone(c)),
+    kind: result.kind, inheritanceWeights,
+    inheritanceChances: fusionPotencyChances(crystals) };
 }
 
 // ===== Berloque do piloto =====
