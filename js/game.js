@@ -3168,8 +3168,12 @@ function syncRoster() {
 
 function hostEvent(data) {
   switch (data.t) {
+    case "ready":
+      S.code = data.code;
+      renderRoom();
+      break;
     case "error":
-      alert("Erro de rede: " + data.msg);
+      $("room").textContent = "⚠️ " + data.msg;
       break;
     case "hello": {
       if (G) return Net.sendTo(data.id, { t: "busy" });
@@ -3271,6 +3275,9 @@ function hostEvent(data) {
 
 function clientEvent(data) {
   switch (data.t) {
+    case "joined":
+      sendMechChoice();
+      break;
     case "roster":
       S.roster = data.roster;
       renderRoom();
@@ -3322,7 +3329,7 @@ function clientEvent(data) {
       alert("Sala cheia ou partida já em andamento.");
       break;
     case "error":
-      alert("Erro de rede: " + data.msg);
+      $("room").textContent = "⚠️ " + data.msg + " Toque em Entrar em time pra tentar de novo.";
       break;
   }
 }
