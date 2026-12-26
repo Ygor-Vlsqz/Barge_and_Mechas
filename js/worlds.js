@@ -5,7 +5,8 @@
 // (FORA do cofre — registro local separado, pra "Revisitar mundo"),
 // condição de embarque da viagem e plano de extração em grupo.
 // Dificuldade/recompensa/cultivo/anomalia são derivados simples dos
-// biomas e servem só pra exibição: nenhum número de gameplay muda.
+// biomas. A dificuldade ESCALA o inimigo (Ygor 2026-12-26: mundo
+// extremamente difícil não pode morrer com um tiro).
 import { BIOMES } from "./mapgen.js";
 
 export const BIOME_KEYS = Object.keys(BIOMES);
@@ -41,6 +42,14 @@ function weightedBiomes(biomes) {
     id, biome: BIOMES[id],
     weight: i === 0 ? (rest ? 0.6 : 1) : 0.4 / rest
   }));
+}
+
+// Escala do inimigo pela dificuldade do mundo (1..5), declarada:
+// HP = 1 + (d-1)*45%  (Extrema 5 => 2,8x), dano = 1 + (d-1)*25%
+// (Extrema => 2x). Baixa (1) fica como sempre foi.
+export function difficultyScale(difficulty) {
+  const d = clamp(Number(difficulty) || 1, 1, 5);
+  return { hp: 1 + (d - 1) * 0.45, dmg: 1 + (d - 1) * 0.25 };
 }
 
 export function worldDerived(biomes) {

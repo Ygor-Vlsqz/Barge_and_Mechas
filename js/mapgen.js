@@ -142,7 +142,8 @@ import { decorMaxHp } from "./decor-hp.js";
     const hgt = new Int8Array(N), lake = new Uint8Array(N), riv = new Uint8Array(N);
     const rslope = new Uint8Array(N), bridge = new Uint8Array(N), reserved = new Uint8Array(N);
     const rivFlow = new Int8Array(N).fill(-1); // direção da correnteza por célula (0..3 = OFF), da nascente pra foz
-    const rampW = new Uint8Array(N), cave = new Int8Array(N).fill(-1);
+    const rampW = new Uint8Array(N), cave = new Int8Array(N).fill(-1), cave2 = new Int8Array(N).fill(-1);
+    const caveH = new Int8Array(N).fill(2), cave2H = new Int8Array(N).fill(2); // altura livre (blocos)
     const mouth = new Map();
     const noise = makeNoise(rng);
 
@@ -184,31 +185,110 @@ import { decorMaxHp } from "./decor-hp.js";
     }
     const edgeStyle = h => B.edge === 'mix' ? (h === 1 ? 'slope' : 'cliff') : (B.edge || 'cliff');
 
-    // ---------- 2. Cavernas (chão em f, vazio em f+1, teto em f+2..h) ----------
-    function tunnel(x, y, d, f) {
-      const cells = [], len = R(8, 24);
+    // ---------- 2. Cavernas (design do Ygor 2026-12-26) ----------
+    // Exemplo dele: Z0 é o chão onde o mecha pisa, mecha fica na Z1,
+    // Z2/Z3 acima são invisíveis pra quem está dentro. Altura livre
+    // ch (2 ou 3 blocos): vazio f+1..f+ch, teto em f+ch+1..h. Mecha
+    // de 1 ou 2 de lado entra em caverna de 2; mecha de 3 (Juggler)
+    // só entra em caverna de 3 ou mais — sem encolher nem teleportar.
+    // Sobre o teto é o patamar superior: onde há altura, uma segunda
+    // caverna empilha igual sobre o teto da primeira.
+    function tunnel(x, y, d, f, ch) {
+      const cells = [], len = R(8, 24), roof = f + ch + 1;
+      const mark = c => {
+        if (cave[c] < 0) { cave[c] = f; caveH[c] = ch; cells.push(c); }
+        if (hgt[c] >= roof + 3 && roof + 3 <= MAX_H && cave2[c] < 0) { cave2[c] = roof; cave2H[c] = 2; }
+      };
       for (let s = 0; s < len; s++) {
         if (!okCell(x, y)) break;
         const c = idx(x, y);
-        if (hgt[c] < f + 2) break;
-        if (cave[c] < 0) { cave[c] = f; cells.push(c); }
-        if (rng() < .35) { // alarga o túnel
-          const p = (d + (rng() < .5 ? 1 : 3)) & 3, px = x + OFF[p][0], py = y + OFF[p][1];
-          if (okCell(px, py) && hgt[idx(px, py)] >= f + 2 && cave[idx(px, py)] < 0) { cave[idx(px, py)] = f; cells.push(idx(px, py)); }
+        if (hgt[c] < f + 3) break;
+        // Caverna alta (3) sob morro de 2: levanta o teto pra altura
+        // livre existir de verdade, senão Juggler nunca acha caverna.
+        if (hgt[c] < roof) hgt[c] = roof;
+        mark(c);
+        // Alarga pros dois lados sempre: túnel precisa de ~3 tiles
+        // de largura pro mecha grande (Juggler 2,7) passar nas curvas
+        // sem travar na quina — era parte do "não consigo entrar".
+        for (const p of [(d + 1) & 3, (d + 3) & 3]) {
+          const px = x + OFF[p][0], py = y + OFF[p][1];
+          if (okCell(px, py) && hgt[idx(px, py)] >= f && cave[idx(px, py)] < 0) mark(idx(px, py));
         }
         if (rng() < .2) d = (d + (rng() < .5 ? 1 : 3)) & 3;
         x += OFF[d][0]; y += OFF[d][1];
       }
-      if (cells.length < 4) { cells.forEach(c => cave[c] = -1); return false; }
+      if (cells.length < 4) { cells.forEach(c => { cave[c] = -1; cave2[c] = -1; }); return false; }
       return true;
     }
     const nCaves = Math.round(B.caves * AREA_K);
-    for (let t = 0, made = 0; t < nCaves * 40 && made < nCaves; t++) {
+    for (let t = 0, made = 0; t < nCaves * 60 && made < nCaves; t++) {
       const x = R(2, W - 3), y = R(2, H - 3), e = idx(x, y);
       if (cave[e] >= 0 || reserved[e]) continue;
-      const f = hgt[e], d = R(0, 3), m = idx(x + OFF[d][0], y + OFF[d][1]);
-      if (hgt[m] < f + 2 || cave[m] >= 0) continue;
-      if (tunnel(x + OFF[d][0], y + OFF[d][1], d, f)) { reserved[e] = 1; made++; }
+      const f = hgt[e];
+      const ch = rng() < .45 ? 3 : 2, roof = f + ch + 1;
+      let placed = false;
+      for (const d of [0, 1, 2, 3].sort(() => rng() - .5)) {
+      // Boca: anda na direção até achar teto de verdade (h >= f+3).
+      // Em bioma com clamp (montanhas) o vizinho imediato é só f+1 —
+      // exigir f+3 colado na boca fazia caverna nenhuma nascer lá.
+      // As células do caminho viram corredor de entrada aberto.
+      let sx = x, sy = y, corridor = [];
+      for (let step = 0; step < 7; step++) {
+        sx += OFF[d][0]; sy += OFF[d][1];
+        if (!okCell(sx, sy)) { corridor = null; break; }
+        const c = idx(sx, sy);
+        if (cave[c] >= 0) { corridor = null; break; }
+        if (hgt[c] >= f + 3) break;
+        if (hgt[c] < f) { corridor = null; break; }
+        corridor.push(c);
+        if (step === 6) corridor = null;
+      }
+      if (!corridor) continue;
+      const before = new Set();
+      for (let i = 0; i < N; i++) if (cave[i] >= 0) before.add(i);
+      if (!tunnel(sx, sy, d, f, ch)) continue;
+      const tunnelCells = [];
+      for (let i = 0; i < N; i++) if (cave[i] >= 0 && !before.has(i)) tunnelCells.push(i);
+      corridor.forEach(c => {
+        if (cave[c] < 0) { cave[c] = f; caveH[c] = ch; }
+        // corredor também largo: laterais viram entrada aberta
+        const cx = c % W, cy = (c / W) | 0;
+        for (const [ox, oy] of OFF) {
+          if (!okCell(cx + ox, cy + oy)) continue;
+          const n = idx(cx + ox, cy + oy);
+          if (cave[n] < 0 && hgt[n] >= f) { cave[n] = f; caveH[n] = ch; }
+        }
+      });
+      // Caverna dupla (patamar superior do Ygor): parte das cavernas
+      // ganha morro próprio — teto vira chão da caverna de cima
+      // (f+3), parede f+4/f+5, teto f+6. O anel ao redor sobe a f+3
+      // pra dar acesso andando à boca da caverna superior.
+      if (rng() < .35 && roof + 3 <= MAX_H) {
+        const fresh = tunnelCells; // corredor de entrada NÃO sobe
+        for (const c of fresh) {
+          if (hgt[c] < roof + 3) hgt[c] = roof + 3;
+          cave2[c] = roof; cave2H[c] = 2;
+          const cx = c % W, cy = (c / W) | 0;
+          for (const [ox, oy] of OFF) {
+            if (!inB(cx + ox, cy + oy)) continue;
+            const n = idx(cx + ox, cy + oy);
+            if (cave[n] < 0 && n !== e && hgt[n] < roof) hgt[n] = roof;
+          }
+        }
+      }
+      // Clareira na boca: vizinhos do corredor rebaixam pro nível da
+      // entrada, senão mecha grande trava no footprint antes de entrar.
+      for (const c of [e, ...corridor]) {
+        const cx = c % W, cy = (c / W) | 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!inB(cx + dx, cy + dy)) continue;
+          const n = idx(cx + dx, cy + dy);
+          if (cave[n] < 0 && !reserved[n] && hgt[n] > f) hgt[n] = f;
+        }
+      }
+      reserved[e] = 1; made++; placed = true; break;
+      }
+      void placed;
     }
 
     // ---------- 3. Lagos ----------
@@ -413,11 +493,21 @@ import { decorMaxHp } from "./decor-hp.js";
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const c = idx(x, y), h = hgt[c];
       if (cave[c] >= 0) {
-        const f = cave[c];
+        const f = cave[c], roof = f + caveH[c] + 1;
         for (let z = 0; z < f; z++) put(z, x, y, T.fill);
         put(f, x, y, T.cave);
-        for (let z = f + 2; z < h; z++) put(z, x, y, T.fill);
-        put(h, x, y, T.top);
+        // vazio f+1..f+ch; teto roof..h. Com caverna superior, o teto
+        // é o chão dela e o vazio dela fica acima dele.
+        if (cave2[c] >= 0) {
+          const roof2 = cave2[c] + cave2H[c] + 1;
+          put(cave2[c], x, y, T.cave);
+          for (let z = roof2; z < h; z++) put(z, x, y, T.fill);
+          put(h, x, y, T.top);
+        } else if (h >= roof) {
+          for (let z = roof; z < h; z++) put(z, x, y, T.fill);
+          put(h, x, y, T.top);
+        }
+        // h < roof: corredor de entrada aberto, sem teto sobre a cabeça.
         continue;
       }
       for (let z = 0; z < h; z++) put(z, x, y, T.fill);
@@ -442,7 +532,7 @@ import { decorMaxHp } from "./decor-hp.js";
 
     return {
       version: 1, gridSize: Math.max(W, H), gridW: W, gridH: H, maxLayers: MAX_LAYERS,
-      biome, biomeName: B.nome, seed, players, layers, rampW, rivFlow, agua: B.agua || null,
+      biome, biomeName: B.nome, seed, players, layers, rampW, rivFlow, cave, cave2, caveH, cave2H, agua: B.agua || null,
     };
   }
 
@@ -465,6 +555,13 @@ export async function loadBase(url = "base.json") {
 // montar o seletor sem duplicar a tabela.
 export const BIOMES = MG.BIOMES;
 
+// Camadas da caverna pra quem está dentro (exemplo do Ygor
+// 2026-12-26, vale a regra mais recente): Z0 chão, mecha na Z1
+// exibida normal (parede baixa junto), Z2 e Z3 acima totalmente
+// invisíveis — a camada inteira, não só o teto. floor = Z0, então
+// tile z <= floor+1 aparece e z >= floor+2 some.
+export const caveLayerAlpha = (z, floor) => z <= floor + 1 ? 1 : 0;
+
 export function generateMap(base, players, seed, biome) {
   const t = base?.tiles, avail = Array.isArray(t) ? t : t ? Object.keys(t) : undefined;
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
@@ -475,9 +572,35 @@ export function generateMap(base, players, seed, biome) {
   const waterFlow = new Int8Array(W * H).fill(-1); // correnteza: 0:+x 1:+y 2:-x 3:-y (nascente -> foz)
   const bridgeWater = new Uint8Array(W * H); // ponte sobre rio: água embaixo, chão andável
   const rampW = m.rampW || new Uint8Array(W * H);
+  // Caverna (Ygor 2026-12-26): uma célula pode ter MAIS DE UMA superfície
+  // andável — chão da caverna em f e teto/patamar em h (e caverna
+  // superior em f+3). O gz único antigo só enxergava a primeira, então
+  // quem andava no teto era desenhado/medido no chão da caverna e a
+  // entrada brigava com a altura do platô ("pula pro topo"). Agora cada
+  // entidade carrega o nível dela (tLevel) e o mapa responde a superfície
+  // perto daquele nível.
+  const caveFloor = m.cave || new Int8Array(W * H).fill(-1);
+  const caveFloor2 = m.cave2 || new Int8Array(W * H).fill(-1);
+  const caveClear = m.caveH || new Int8Array(W * H).fill(2);
+  const caveClear2 = m.cave2H || new Int8Array(W * H).fill(2);
+  const surfaces = new Array(W * H); // alturas andáveis por célula, crescentes
 
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    for (let z = 1; z < NL; z++) { const c = Ls[z][y][x]; if (c) upper.push({ x, y, z, c, d: x + y + 1 + z * 0.01 }); }
+    const ci = y * W + x;
+    for (let z = 1; z < NL; z++) {
+      const c = Ls[z][y][x];
+      if (c) upper.push({ x, y, z, c, d: x + y + 1 + z * 0.01,
+        // Tile de teto de caverna: some pra quem está dentro dela.
+        // caveRoofs = pisos das cavernas que este tile cobre (o chão da
+        // caverna de cima é o teto da de baixo).
+        caveRoofs: [[caveFloor[ci], caveClear[ci]], [caveFloor2[ci], caveClear2[ci]]].filter(([f, ch]) => f >= 0 && z >= f + ch + 1).map(([f]) => f) });
+    }
+    const surf = [];
+    for (let z = 0; z < NL; z++) {
+      const c = Ls[z][y][x];
+      if (c && !(z + 1 < NL && Ls[z + 1][y][x])) surf.push(isSlope(c.base) ? z - 0.5 : z);
+    }
+    surfaces[ci] = surf;
     let top = null, g = 0;
     for (let z = 0; z < NL; z++) { // chão = 1º tile com vazio acima (cavernas/rampas)
       const c = Ls[z][y][x];
@@ -504,7 +627,71 @@ export function generateMap(base, players, seed, biome) {
   const inB = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
   const isSolid = (x, y) => !inB(x, y) || solid[y * W + x] === 1;
   const isDifficult = (x, y) => inB(x, y) && difficult[y * W + x] === 1;
-  const gz = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); return inB(ix, iy) ? ground[iy * W + ix] : 0; };
+  const surfacesAt = (x, y) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    return inB(ix, iy) ? surfaces[iy * W + ix] : [];
+  };
+  // Superfície andável perto de fromH (degrau de até tol); null se a
+  // célula é parede/penhasco naquele nível — é a colisão por camada:
+  // dentro da caverna a parede bloqueia, no teto o teto é o chão.
+  const surfaceNear = (x, y, fromH, tol = 0.6) => {
+    let best = null, bd = Infinity;
+    for (const h of surfacesAt(x, y)) {
+      const d = Math.abs(h - fromH);
+      if (d <= tol && d < bd) { bd = d; best = h; }
+    }
+    return best;
+  };
+  // gz(x, y, fromH?): sem fromH mantém o chão mais baixo (compatível);
+  // com fromH, a superfície do nível de quem pergunta.
+  const gz = (x, y, fromH = null) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    if (!inB(ix, iy)) return 0;
+    if (fromH != null) {
+      const near = surfaceNear(x, y, fromH, 1.1);
+      if (near != null) return near;
+    }
+    return ground[iy * W + ix];
+  };
+  // Caverna da célula no nível de quem pergunta: { floor, roof } ou null.
+  const caveAt = (x, y, fromH = null) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    if (!inB(ix, iy)) return null;
+    const ci = iy * W + ix, f = caveFloor[ci], f2 = caveFloor2[ci];
+    if (f < 0) return null;
+    const surf = surfaces[ci];
+    const roof = surf.length ? surf[surf.length - 1] : f + caveClear[ci] + 1;
+    // clearance = altura livre em blocos; hasRoof false = corredor
+    // aberto (sem teto, qualquer tamanho passa pela boca).
+    if (f2 >= 0 && fromH != null && fromH > f + 1.5)
+      return { floor: f2, roof, upper: true, clearance: caveClear2[ci],
+        hasRoof: surf.some(h => h >= f2 + caveClear2[ci] + 1) };
+    return { floor: f, roof: f2 >= 0 ? f2 : roof, upper: false,
+      clearance: caveClear[ci],
+      hasRoof: surf.some(h => h >= f + caveClear[ci] + 1) };
+  };
+  // Tiro na altura z0 bate no terreno? Dentro da caverna o vão entre
+  // chão e teto é livre; parede (superfície única acima do tiro) e o
+  // teto visto de fora bloqueiam. Colina aberta: igual ao regra antiga
+  // (superfície acima do tiro bloqueia).
+  const shotBlocked = (x, y, z0) => {
+    const surf = surfacesAt(x, y);
+    if (!surf.length) return true;
+    let below = null;
+    for (const h of surf) if (h <= z0 + 0.1) below = h;
+    if (below == null) return true; // tiro dentro da terra/parede
+    const above = surf.find(h => h > below);
+    return above != null && z0 >= above - 0.1;
+  };
+  const inCave = (x, y, level) => {
+    const cave = caveAt(x, y, level);
+    if (!cave || level == null || !cave.hasRoof) return false;
+    // Dentro = nível no vão entre chão e teto (não só colado no chão):
+    // teto fino / nível medido um bloco acima não pode fazer o teto
+    // continuar visível pra quem já entrou (Ygor 2026-12-26).
+    return level >= cave.floor - 0.6
+      && level < cave.floor + cave.clearance + 0.6;
+  };
   const rampWidth = (x, y) => { const ix = x | 0, iy = y | 0; return inB(ix, iy) ? rampW[iy * W + ix] : 0; };
 
   // Bases: área plana 11x11 sem água, o mais longe possível umas das outras
@@ -514,7 +701,7 @@ export function generateMap(base, players, seed, biome) {
   for (let cy = R + 1; cy < H - R - 1; cy += 2) for (let cx = R + 1; cx < W - R - 1; cx += 2) {
     const h0 = ground[cy * W + cx]; let ok = Number.isInteger(h0);
     for (let y = cy - R; y <= cy + R && ok; y++) for (let x = cx - R; x <= cx + R; x++)
-      if (solid[y * W + x] || difficult[y * W + x] || ground[y * W + x] !== h0) { ok = false; break; }
+      if (solid[y * W + x] || difficult[y * W + x] || caveFloor[y * W + x] >= 0 || ground[y * W + x] !== h0) { ok = false; break; }
     if (ok) cand.push([cx, cy]);
   }
   if (!cand.length) cand.push([W >> 1, H >> 1]);
@@ -549,7 +736,7 @@ export function generateMap(base, players, seed, biome) {
       for (let z = 0; z < NL; z++)
         Ls[z][y][x] = z < h ? (Ls[z][cy][cx] || topTile) : z === h ? topTile : null;
       ground[y * W + x] = h;
-      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0; waterFlow[y * W + x] = -1; bridgeWater[y * W + x] = 0;
+      solid[y * W + x] = 0; difficult[y * W + x] = 0; rampW[y * W + x] = 0; waterKind[y * W + x] = 0; waterFlow[y * W + x] = -1; bridgeWater[y * W + x] = 0; caveFloor[y * W + x] = -1; caveFloor2[y * W + x] = -1; surfaces[y * W + x] = [h];
     }
     const bx = cx + 0.5, by = cy + 0.5;
     return { barge: { x: bx, y: by }, spawns: [[4.5, 0], [-4.5, 0], [0, 5.5], [0, -5.5]].map(([dx, dy]) => ({ x: bx + dx, y: by + dy })) };
@@ -586,7 +773,7 @@ export function generateMap(base, players, seed, biome) {
   for (let t = 0; t < decorTarget * 60 && decor.length < decorTarget; t++) {
     const x = 1 + Math.floor(rnd() * (W - 2)), y = 1 + Math.floor(rnd() * (H - 2));
     const c = y * W + x;
-    if (solid[c] || difficult[c] || rampW[c] || !Number.isInteger(ground[c])) continue;
+    if (solid[c] || difficult[c] || rampW[c] || caveFloor[c] >= 0 || !Number.isInteger(ground[c])) continue;
     if (picked.some(([cx, cy]) => Math.abs(x - cx) <= R + 1 && Math.abs(y - cy) <= R + 1)) continue;
     const kind = decorKinds[Math.floor(rnd() * decorKinds.length)];
     const isRock = kind === "rocks";
@@ -633,7 +820,7 @@ export function generateMap(base, players, seed, biome) {
   };
 
   return {
-    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, waterFlow, bridgeWater, waterStyle: m.agua || null, solid, difficult, ground, isSolid, isDifficult, gz, rampWidth, bases,
+    w: W, h: H, layers: Ls, upper: upperFlat, decor, decorNear, waterKind, waterDir, waterFlow, bridgeWater, waterStyle: m.agua || null, solid, difficult, ground, isSolid, isDifficult, gz, surfacesAt, surfaceNear, caveAt, inCave, shotBlocked, caveFloor, caveFloor2, rampWidth, bases,
     biome: m.biome, biomeName: m.biomeName, seed: m.seed
   };
 }

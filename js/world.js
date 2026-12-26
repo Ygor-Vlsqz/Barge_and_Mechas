@@ -2,7 +2,7 @@ import { UPG } from "./config.js";
 import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
 import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
-import { addMatToInventory, boardingStatus, extractionPlan, normalizeWorld } from "./worlds.js";
+import { addMatToInventory, boardingStatus, difficultyScale, extractionPlan, normalizeWorld } from "./worlds.js";
 import { BARGE_W, BARGE_D } from "./barge-structure.js";
 
 // Coleta de Mat (Ygor 2026-12-26): 30% vira material do bioma atual
@@ -136,7 +136,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
     wave: 0, phase: "prep", timer: 5, toSpawn: 0, spawnT: 0, votes: {},
     // Pulsos da wave: direção/aviso sincronizados no pack pros clientes.
     pulseAngle: null, lastPulseAngle: null, pulseWarnT: 0, pulseLeft: 0,
-    pulseIndex: 0, pulseCount: 0, pulseSizes: [], pulseBodies: 0, pulseAge: 0,
+    pulseIndex: 0, pulseCount: 0, pulseSizes: [], pulseBodies: 0, pulseAge: 0, waveTotal: 0,
     loot: { mat: 0, diag: 0 }, lvl: {}, parts: {},
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
@@ -169,7 +169,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
       id: entry.id,
       name: entry.name,
       color: COLORS[index],
-      pilotColor: /^#[0-9a-f]{6}$/i.test(entry.pilotColor || "") ? entry.pilotColor : COLORS[index],
+      pilotColor: /^#[0-9a-f]{6}$/i.test(entry.pilotColor || "") ? entry.pilotColor : "#94a3b8", // sem cor escolhida: neutro, não rosa
       base: baseIndex,
       mechType,
       mode: "mecha",
@@ -292,6 +292,20 @@ function weaponFxOf(player, inst, def, context) {
 export function activeWeapons(player) {
   return player.loadouts?.[player.weaponConfigIndex || 0] || [];
 }
+// Pistola do piloto (Ygor 2026-12-26): a pistola (S/P de tiro) que o
+// mecha tinha equipada na config ativa; se não tinha nenhuma, Blaster
+// Alpha padrão (escolha entre as duas opções que ele deu).
+export function pilotWeaponOf(ctx, player) {
+  const equipped = activeWeapons(player).find(inst => {
+    const def = ctx.Wep.WEAPONS[inst.id];
+    return def && def.kind === "ranged" && (def.size === "S" || def.size === "P");
+  });
+  if (equipped) { player.pilot.weapon = equipped; return equipped; }
+  if (!player.pilot.weapon || player.pilot.weapon.id !== "blaster-a"
+    || activeWeapons(player).includes(player.pilot.weapon))
+    player.pilot.weapon = ctx.Wep.createWeaponInstance("blaster-a");
+  return player.pilot.weapon;
+}
 // "Arma atual" do jogador (caça da aura, Ygor 2026-12-24): modo corpo a
 // corpo em uso = melee; fora dele, ranged se a config ativa tem arma de
 // tiro, senão melee. Piloto idem pelo modo. player.meleeMode é gravado
@@ -327,13 +341,13 @@ export function updateWorld(ctx, dt) {
     move: (e, dx, dy) => move(e, dx, dy, e.w, false),
     // Sondas do steering da IA (enemies.js): obstáculo na altura do mob e
     // água (terreno difícil) como desvio preferencial.
-    blockedAt: (x, y, w) => ctx.blocked(x, y, w, false, MAP.gz ? MAP.gz(x, y) : 0),
+    blockedAt: (x, y, w, e = null) => ctx.blocked(x, y, w, false, e?.tLevel ?? (MAP.gz ? MAP.gz(x, y) : 0)),
     // Pathfinding/escalada do mob: altura de origem explícita, sonda
     // ignorando altura (sólido/decor/barcaça seguem bloqueando), chão
     // e tile sólido de verdade (parede não se pula nem se escala).
     blockedFrom: (x, y, w, fromH) => ctx.blocked(x, y, w, false, fromH),
     blockedClimb: (x, y, w) => ctx.blocked(x, y, w, false, null, true),
-    groundAt: (x, y) => MAP.gz ? MAP.gz(x, y) : 0,
+    groundAt: (x, y, fromH = null) => MAP.gz ? MAP.gz(x, y, fromH) : 0,
     solidAt: (x, y) => MAP.isSolid ? MAP.isSolid(Math.floor(x), Math.floor(y)) : false,
     moveClimb: (e, dx, dy) => move(e, dx, dy, e.w, false, true),
     difficultAt: (x, y) => !!(MAP.isDifficult && MAP.isDifficult(Math.floor(x), Math.floor(y))),
@@ -434,7 +448,7 @@ export function updateWorld(ctx, dt) {
 function spawnBloodSplats(ctx, enemy, count) {
   const { G, MAP } = ctx;
   if (!G.splats) G.splats = [];
-  const groundZ = MAP.gz ? MAP.gz(enemy.x, enemy.y) : 0;
+  const groundZ = enemy.tLevel ?? (MAP.gz ? MAP.gz(enemy.x, enemy.y) : 0);
   // Só séries que existem no repo: b (11 frames) e c (14). A série d
   // não tem arquivos e caía no fallback de elipse (Ygor 2026-12-22).
   const series = ["b", "c"];
@@ -618,12 +632,16 @@ function updatePlayer(ctx, player, dt) {
     if (player.mode === "mecha") {
       player.mode = "pilot";
       Object.assign(player.pilot, { x: player.x, y: player.y + 1.2,
-        z: player.onBarge ? DECK_Z : 0, vz: 0, onBarge: !!player.onBarge });
+        z: player.onBarge ? DECK_Z : 0, vz: 0, onBarge: !!player.onBarge,
+        tLevel: player.tLevel });
+      pilotWeaponOf(ctx, player);
       fixPos(player.pilot, ctx.PW);
       // Carcaças ficam com o mecha: piloto não leva, mecha não derruba.
       // O reboque continua ancorado no mecha (ver fim do updatePlayer).
     } else if (player.wreck <= 0 && Math.hypot(player.pilot.x - player.x, player.pilot.y - player.y) < 2.2) {
       player.mode = "mecha";
+      // Reentrou no mecha: HP do piloto/traje volta a 100% (Ygor).
+      player.pilot.hp = player.pilot.maxHp || ctx.PMAX;
     }
   }
 
@@ -998,6 +1016,40 @@ function updatePlayer(ctx, player, dt) {
         }
       }
     }
+  } else if (!inMecha) {
+    // Piloto a pé atira com a pistola dele (a do mecha ou Blaster
+    // Alpha padrão): dano/cadência/velocidade/pente da arma.
+    const inst = pilotWeaponOf(ctx, player);
+    const def = ctx.Wep.WEAPONS[inst.id];
+    inst.cooldown = Math.max(0, (inst.cooldown || 0) - dt);
+    if (inst.reloading) {
+      inst.reloadProgress = (inst.reloadProgress || 0) + dt;
+      if (inst.reloadProgress >= (def.reloadTime || 1)) {
+        inst.reloading = false; inst.ammo = inst.maxAmmo;
+      }
+    }
+    if (input.fire && inst.cooldown <= 0 && !inst.reloading) {
+      if (inst.ammo <= 0) { inst.reloading = true; inst.reloadProgress = 0; }
+      else {
+        inst.ammo--; inst.cooldown = def.fireRate || 0.35;
+        const angle = player.aim;
+        const count = def.type === "spread" ? (def.count || 1) : 1;
+        for (let i = 0; i < count; i++) {
+          const a = angle + (count > 1
+            ? (i / (count - 1) - 0.5) * (def.spreadAngle || 0.3) : 0);
+          G.shots.push({
+            x: activeActor.x + Math.cos(a) * 0.4,
+            y: activeActor.y + Math.sin(a) * 0.4,
+            z0: (activeActor.tLevel ?? MAP.gz(activeActor.x, activeActor.y)) + 0.2,
+            vx: Math.cos(a) * (def.spd || 16),
+            vy: Math.sin(a) * (def.spd || 16),
+            dmg: def.dmg || 6, f: "p", life: def.range || 0.9,
+            sprite: def.bulletSprite || null, by: player.id
+          });
+        }
+        if (inst.ammo <= 0) { inst.reloading = true; inst.reloadProgress = 0; }
+      }
+    }
   } else {
     player.cd -= dt;
     if (input.fire && player.cd <= 0) {
@@ -1005,16 +1057,16 @@ function updatePlayer(ctx, player, dt) {
       G.shots.push({
         x: activeActor.x + Math.cos(angle) * 0.8,
         y: activeActor.y + Math.sin(angle) * 0.8,
-        z0: (MAP.gz ? MAP.gz(activeActor.x, activeActor.y) : (player.layer ?? 0)) + (inMecha ? (player.z || 0) + 0.5 : 0.2),
+        z0: (activeActor.tLevel ?? (MAP.gz ? MAP.gz(activeActor.x, activeActor.y) : 0)) + (player.z || 0) + 0.5,
         vx: Math.cos(angle) * 16,
         vy: Math.sin(angle) * 16,
-        dmg: inMecha ? st.dmg : 6,
+        dmg: st.dmg,
         f: "p",
         life: 0.9,
-        ignoreTerrain: mechType === "Skipper" && inMecha,
+        ignoreTerrain: mechType === "Skipper",
         by: player.id
       });
-      player.cd = inMecha ? st.rof / jugglerRateFactor : 0.35;
+      player.cd = st.rof / jugglerRateFactor;
     }
   }
 
@@ -1442,6 +1494,12 @@ export function updateMeleeSwings(ctx, dt) {
       const check = (target, radius, isMech) => {
         const tag = (isMech ? "m" : "e") + target.id;
         if (swing.hitIds.has(tag) || target.hp <= 0) return;
+        // Mesma camada: melee dentro da caverna alcança quem está
+        // dentro; não atravessa teto/parede pra quem está em cima.
+        const owner = G.players.find(pl => pl.id === swing.owner);
+        const ownerLevel = owner?.tLevel ?? ctx.MAP.gz(swing.x, swing.y);
+        const targetLevel = target.tLevel ?? ctx.MAP.gz(target.x, target.y);
+        if (Math.abs(targetLevel - ownerLevel) > 1.1) return;
         const dx = target.x - swing.x, dy = target.y - swing.y;
         const passes = meleeStepPasses(swing.step, swing.aim, dx, dy, radius);
         if (!passes) return;
@@ -1661,7 +1719,7 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
     watcherA: player.mechType === "Watcher" && player.weaponConfigIndex === 0,
     watcherCrowd: player.mechType === "Watcher" && player.weaponConfigIndex === 1 && nearbyEnemies >= 5
   };
-  const z0 = (MAP.gz ? MAP.gz(player.x, player.y) : 0) + (player.z || 0) + 0.5;
+  const z0 = (player.tLevel ?? (MAP.gz ? MAP.gz(player.x, player.y) : 0)) + (player.z || 0) + 0.5;
   const bulletSprite = def.bulletSprite || "sprites/effects/laserBlue12.png";
   // Ponto de saída desta arma entre as de tiro equipadas na config ativa.
   const rangedEquipped = activeWeapons(player)
@@ -1735,7 +1793,7 @@ function useSpecial1(ctx, player, input) {
   const { G, MAP, MECHS, UPG, fx } = ctx;
   const type = player.mechType;
   const st = stats(ctx, player);
-  const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
+  const groundZ = (player.tLevel ?? (MAP.gz ? MAP.gz(player.x, player.y) : 0));
 
   switch (type) {
     case "Teacher": {
@@ -1865,7 +1923,7 @@ function useSpecial2(ctx, player, input) {
   const { G, MAP, MECHS, UPG, fx } = ctx;
   const type = player.mechType;
   const st = stats(ctx, player);
-  const groundZ = (MAP.gz ? MAP.gz(player.x, player.y) : 0);
+  const groundZ = (player.tLevel ?? (MAP.gz ? MAP.gz(player.x, player.y) : 0));
 
   switch (type) {
     case "Teacher": {
@@ -2196,7 +2254,7 @@ function updateClones(ctx, dt) {
           clone.shootCd = 0.5;
           G.shots.push({
             x: clone.x, y: clone.y,
-            z0: (MAP.gz ? MAP.gz(clone.x, clone.y) : 0) + 0.5,
+            z0: (clone.tLevel ?? (MAP.gz ? MAP.gz(clone.x, clone.y) : 0)) + 0.5,
             vx: Math.cos(clone.ang) * 14,
             vy: Math.sin(clone.ang) * 14,
             dmg: clone.dmg, f: "p", life: 0.6, by: clone.owner
@@ -2249,8 +2307,11 @@ function updateShots(ctx, dt) {
     shot.y += shot.vy * dt;
     if ((shot.life -= dt) <= 0) return false;
 
-    if (!shot.ignoreTerrain && MAP.gz && MAP.gz(shot.x, shot.y) > (shot.z0 ?? 0) + 0.1) {
-      // Bala reta na altura de quem atirou: bate no morro, não sobe acompanhando.
+    if (!shot.ignoreTerrain && MAP.shotBlocked
+      ? MAP.shotBlocked(shot.x, shot.y, shot.z0 ?? 0)
+      : (!shot.ignoreTerrain && MAP.gz && MAP.gz(shot.x, shot.y) > (shot.z0 ?? 0) + 0.1)) {
+      // Bala reta na altura de quem atirou: bate no morro/parede da
+      // caverna, voa livre dentro dela e sobre o teto.
       if (shot.f === "bomb") splitBomb(ctx, shot);
       spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
       return false;
@@ -2345,6 +2406,7 @@ function updateShots(ctx, dt) {
         return false;
       }
       const enemy = G.enemies.find(item => !item.capturedBy && item.hp > 0
+        && Math.abs((item.tLevel ?? MAP.gz(item.x, item.y)) + 0.5 - (shot.z0 ?? 0)) < 1.6
         && Math.hypot(item.x - shot.x, item.y - shot.y) < item.w / 2 + 0.25);
       if (enemy) {
         let hitDmg = shot.dmg;
@@ -2397,7 +2459,9 @@ function updateShots(ctx, dt) {
         return false;
       }
     } else if (shot.f === "e") {
-      const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2);
+      const target = G._t.find(item => Math.hypot(item.x - shot.x, item.y - shot.y) < item.r + 0.2
+        && Math.abs(((item.p ? (item.k === "pilot" ? item.p.pilot.tLevel : item.p.tLevel) : null)
+          ?? MAP.gz(item.x, item.y)) + 0.5 - (shot.z0 ?? 0)) < 1.6);
       if (target) {
         if (shot.aoe) {
           for (const t of G._t) {
@@ -2705,7 +2769,7 @@ function updateLoot(ctx, dt) {
         grantMat(ctx, value);
         rollMobParts(ctx, carcass);
         for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
-        say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
+        say(`📦 Carcaça processada +${value} Mat`, "#fbbf24"); // âmbar: verde sumia no chão verde
         return false;
       }
       if (!carcass.by && magnetRadius && distance < magnetRadius) {
@@ -3248,7 +3312,8 @@ export function spawnEnemyMech(ctx, { skill1 = false } = {}) {
     id: G.nid++, mechType, skill1,
     x: (area?.x ?? 30) + Math.cos(angle) * 16,
     y: (area?.y ?? 30) + Math.sin(angle) * 16,
-    hp: stats.hp, maxHp: stats.hp, aim: 0, cd: 1, skillCd: 6,
+    hp: Math.round(stats.hp * difficultyScale(G.world?.difficulty).hp),
+    maxHp: Math.round(stats.hp * difficultyScale(G.world?.difficulty).hp), aim: 0, cd: 1, skillCd: 6,
     weapons: enemyMechLoadout(mechType, MECHS).map(id => Wep.createWeaponInstance(id))
   };
   ctx.fixPos(mech, Math.max(1.2, (stats.size?.w || 1) * 0.9), { mechTiles: stats.size?.w || 1 });
@@ -4017,6 +4082,15 @@ export function spawnEnemy(ctx, type = null, at = null, opts = {}) {
     sectorAngle: at ? null : (G.pulseAngle ?? G.spawnAngle ?? null),
     minDistance: at ? 0 : 40
   });
+  // Dificuldade do mundo escala HP/dano (Ygor 2026-12-26).
+  const scale = difficultyScale(G.world?.difficulty);
+  if (scale.hp !== 1 || scale.dmg !== 1) {
+    for (const enemy of G.enemies.slice(before)) {
+      enemy.hp *= scale.hp; enemy.max *= scale.hp; enemy.maxHp *= scale.hp;
+      enemy.dmg *= scale.dmg;
+      if (enemy.T) { enemy.T.hp *= scale.hp; enemy.T.dmg *= scale.dmg; }
+    }
+  }
   // Corpos nascidos pela wave (sem posição fixa) contam pro teto de vivos
   // e pro limiar de transição do pulso; cultivo/viagem/anomalia não.
   if (!at) {
@@ -4086,6 +4160,7 @@ function clearPulse(G) {
 function setupWavePulses(ctx, total) {
   const { G } = ctx;
   G.toSpawn = total;
+  G.waveTotal = total; // total da onda: barrinha de restantes (sem número)
   const size = pulseSizeFor(Math.max(1, G.wave), G.players.length);
   G.pulseCount = Math.max(1, Math.ceil(total / size));
   G.pulseSizes = [];
@@ -4423,6 +4498,7 @@ export function pack(ctx) {
     phase: G.phase,
     timer: G.timer,
     left: G.toSpawn + G.enemies.length,
+    waveTotal: G.waveTotal || 0,
     toSpawn: G.toSpawn,
     pulseAngle: G.pulseAngle == null ? null : r2(G.pulseAngle),
     pulseWarnT: r2(G.pulseWarnT || 0),
@@ -4444,6 +4520,7 @@ export function pack(ctx) {
       x: r2(player.x),
       y: r2(player.y),
       z: r2(player.z),
+      gz: r2(player.tLevel ?? MAP.gz(player.x, player.y)),
       aim: r2(player.aim),
       hp: Math.round(player.hp),
       maxHp: player.maxHp,
@@ -4473,7 +4550,9 @@ export function pack(ctx) {
       skillCosts: [1, 2, 3].map(n => skillCost(player, n)),
       craftQueue: (player.craftQueue || []).map(j => ({ weaponId: j.weaponId, readyAt: j.readyAt })),
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: r2(player.pilot.z || 0),
+        gz: r2(player.pilot.tLevel ?? MAP.gz(player.pilot.x, player.pilot.y)),
         onBarge: !!player.pilot.onBarge, hp: Math.round(player.pilot.hp),
+        weapon: pilotWeaponOf(ctx, player).id,
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
       weapons: activeWeapons(player).map(w => {
@@ -4505,6 +4584,7 @@ export function pack(ctx) {
       face: enemy.face,
       x: r2(enemy.x),
       y: r2(enemy.y),
+      gz: r2(enemy.tLevel ?? MAP.gz(enemy.x, enemy.y)),
       w: enemy.w,
       hp: Math.round(enemy.hp),
       maxHp: Math.round(enemy.maxHp),

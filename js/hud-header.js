@@ -45,13 +45,16 @@ export function waveHeaderModel(view = {}) {
   }
   const left = Math.max(0, view.left | 0);
   const warn = view.pulseWarnT > 0;
+  // Ygor 2026-12-26: não mostrar QUANTOS inimigos restam — só a
+  // barrinha de que ainda existem (fração do total da onda).
+  const total = Math.max(left, view.waveTotal | 0);
   return {
     wave, phase: "combat",
     phaseLabel: warn ? `Pulso ${pulseIndex + 1}/${Math.max(1, pulseCount)}` : "Em combate",
-    main: `${left}`, sub: left === 1 ? "inimigo restante" : "inimigos restantes",
+    main: left > 0 ? "👾" : "✅", sub: left > 0 ? "inimigos por aí" : "área limpa",
     warn: warn ? `⚠️ pulso em ${Math.ceil(view.pulseWarnT)}s` : "",
-    frac: pulseCount ? clamp01(pulseIndex / pulseCount) : 0,
-    tone: warn ? "warn" : "combat", enemies: left, pulseIndex, pulseCount
+    frac: total ? clamp01(left / total) : 0,
+    tone: warn ? "warn" : "combat", enemies: left > 0, pulseIndex, pulseCount
   };
 }
 

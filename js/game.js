@@ -1,5 +1,5 @@
 import { Net } from "./net.js";
-import { loadBase, generateMap, BIOMES } from "./mapgen.js";
+import { loadBase, generateMap, BIOMES, caveLayerAlpha } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
 import { MECHS, configUnlockLevel, skillUnlockLevel } from "./mechs.js";
@@ -22,6 +22,7 @@ import { SKILL_ICONS } from "./skill-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
 import { hasWeapon3D, mountWeapon3D, unmountWeapon3D } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
+import { BARGE_W, BARGE_D, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import {
   normalizeCamRot, rotatedDirLetter, worldToScreen, screenToWorld,
   worldDirToScreen, depthKey, tileDepthKey, facingForAim, pilotFacing, visibleWindow
@@ -164,7 +165,7 @@ vault.mechBonus = vault.mechBonus || {};
 trimMechCrystals(vault, MECHS); // capacidade por footprint; excedente volta
 vault.fruitEffect = vault.fruitEffect || null;
 vault.offerings = vault.offerings || {};
-vault.pilotColor = /^#[0-9a-f]{6}$/i.test(vault.pilotColor || "") ? vault.pilotColor : COLORS[0];
+vault.pilotColor = /^#[0-9a-f]{6}$/i.test(vault.pilotColor || "") ? vault.pilotColor : "#94a3b8"; // neutro sem escolha
 // v0.192: fila de fabricação, progressão e posse de mechas.
 // Save antigo (com progresso) mantém todos os mechas nível 10; save novo
 // começa com Watcher nível 0 e os outros via diagrama X + fabricação.
@@ -321,7 +322,6 @@ cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
 const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/objects/crate-medium.png", wild: "sprites/objects/crate-wide.png" };
 
-const BARGE_SPRITE = "sprites/actors/barge.svg";
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1.5;
@@ -881,7 +881,10 @@ const camView = () => ({
 function w2s(x, y, z = 0) {
   return worldToScreen(x, y, z, camView());
 }
-const ws = (x, y, z = 0) => w2s(x, y, z + MAP.gz(x, y));
+// ws com nível explícito: entidade na caverna/teto desenha na superfície
+// dela (tLevel/gz do pack), não no chão mais baixo da célula.
+const ws = (x, y, z = 0, level = null) =>
+  w2s(x, y, z + (level != null ? level : MAP.gz(x, y)));
 
 function s2w(sx, sy) {
   return screenToWorld(sx, sy, camView());
@@ -1967,6 +1970,14 @@ function renderVault() {
     title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${configSlotsText(config)})`
       + (lockedCfg ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(title);
+    // Só a pistola do piloto nesta config (a S de tiro equipada, ou
+    // Blaster Alpha padrão se não tiver nenhuma).
+    const pilotPistol = loadouts[index].map(e => Wep.WEAPONS[e.id])
+      .find(def => def && def.kind === "ranged" && (def.size === "S" || def.size === "P"));
+    const pilotLine = document.createElement("div");
+    pilotLine.className = "pilot-pistol-line";
+    pilotLine.textContent = `🔫 Piloto: ${pilotPistol ? pilotPistol.name : "Blaster Alpha (padrão)"}`;
+    card.append(pilotLine);
     loadouts[index].forEach((entry, slot) => {
       const def = Wep.WEAPONS[entry.id];
       const copy = findCopy(vault, entry.id, entry.copy);
@@ -2114,6 +2125,12 @@ function renderHangarPanel() {
     head.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${configSlotsText(config)})`
       + (locked ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(head);
+    const pilotPistol = loadouts[index].map(e => Wep.WEAPONS[e.id])
+      .find(def => def && def.kind === "ranged" && (def.size === "S" || def.size === "P"));
+    const pilotLine = document.createElement("div");
+    pilotLine.className = "pilot-pistol-line";
+    pilotLine.textContent = `🔫 Piloto: ${pilotPistol ? pilotPistol.name : "Blaster Alpha (padrão)"}`;
+    card.append(pilotLine);
     const slots = document.createElement("div");
     slots.className = "hangar-slots";
     loadouts[index].forEach((entry, slot) => {
@@ -2957,7 +2974,7 @@ function buildUI() {
     const ownedColors = Object.entries(PILOT_COLOR_PACKS)
       .filter(([packId]) => owned.has(packId))
       .flatMap(([, pack]) => pack.colors);
-    if (!ownedColors.includes(vault.pilotColor)) vault.pilotColor = COLORS[0];
+    if (!ownedColors.includes(vault.pilotColor) && vault.pilotColor !== "#94a3b8") vault.pilotColor = "#94a3b8";
     $("pilot-color-swatch").style.background = vault.pilotColor;
     $("pilot-color-packs").innerHTML = Object.entries(PILOT_COLOR_PACKS)
       .filter(([packId, pack]) => pack.cost > 0 && !owned.has(packId))
@@ -3819,11 +3836,31 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null
   const half = width / 2;
   if (x - half < 0.2 || y - half < 0.2 || x + half > MAP.w - 0.2 || y + half > MAP.h - 0.2) return true;
   if (!air) {
-    for (let gx = Math.floor(x - half); gx <= Math.floor(x + half); gx++) {
-      for (let gy = Math.floor(y - half); gy <= Math.floor(y + half); gy++) {
+    // Altura livre da caverna (Ygor 2026-12-26): mecha maior que a
+    // caverna não entra — Juggler 3x3 em caverna de 2 blocos barra
+    // na boca, sem encolher nem teleportar. Vale pela célula do
+    // centro: quina encostando em caverna vizinha baixa não barra
+    // quem está numa caverna alta. Piloto e corredor aberto passam.
+    if (!ignoreHeight && fromHeight != null && opts?.mechTiles > 0 && MAP.caveAt) {
+      const cave = MAP.caveAt(x, y, fromHeight);
+      if (cave?.hasRoof && Math.abs(fromHeight - cave.floor) <= 0.6
+        && opts.mechTiles > cave.clearance) return true;
+    }
+    // Canto do footprint com folga no terreno: mecha de 1,6 encostando
+    // na parede da boca da caverna não trava pela quina.
+    const th = Math.max(0.1, half - 0.6); // folga de quina pro mecha grande passar na boca/curva da caverna
+    for (let gx = Math.floor(x - th); gx <= Math.floor(x + th); gx++) {
+      for (let gy = Math.floor(y - th); gy <= Math.floor(y + th); gy++) {
         if (MAP.isSolid(gx, gy)) return true;
         if (width >= MW && !ignoreHeight && MAP.rampWidth?.(gx, gy) === 1) return true;
-        if (!ignoreHeight && fromHeight != null
+        // Colisão por camada (caverna, Ygor 2026-12-26): a célula só
+        // bloqueia se não há superfície andável perto do nível de quem
+        // anda. Dentro da caverna, parede (sem superfície no nível)
+        // bloqueia e o chão passa; sobre o teto, o teto é o chão.
+        // Colina aberta tem uma superfície só: comportamento igual.
+        if (!ignoreHeight && fromHeight != null && MAP.surfaceNear
+          && MAP.surfaceNear(gx + 0.5, gy + 0.5, fromHeight, 0.6) == null) return true;
+        if (!ignoreHeight && fromHeight != null && !MAP.surfaceNear
           && Math.abs(MAP.gz(gx + 0.5, gy + 0.5) - fromHeight) > 0.6) return true;
       }
     }
@@ -3848,18 +3885,37 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null
 }
 
 function move(object, dx, dy, width, air, ignoreHeight = false, opts = null) {
-  const fromHeight = air || ignoreHeight ? null : MAP.gz(object.x, object.y);
+  // Nível do terreno da entidade (tLevel): nasce no gz da posição e
+  // acompanha a superfície pisada — entrar na caverna mantém o nível do
+  // chão dela, andar no teto mantém o do teto. Sem isso o gz único
+  // puxava quem entrava pro topo (ou pra baixo) da caverna.
+  if (object.tLevel == null) object.tLevel = MAP.gz(object.x, object.y);
+  const fromHeight = air || ignoreHeight ? null : object.tLevel;
   if (!blocked(object.x + dx, object.y, width, air, fromHeight, ignoreHeight, opts)) object.x += dx;
   if (!blocked(object.x, object.y + dy, width, air, fromHeight, ignoreHeight, opts)) object.y += dy;
+  if (MAP.surfaceNear) {
+    // Escalada (mob, ignoreHeight) aceita degrau de 1; andando normal,
+    // só o degrau que a colisão já deixou passar. Voando, pousa na
+    // superfície mais alta sob ele (teto, não chão da caverna).
+    const tol = ignoreHeight ? 1.1 : 0.6;
+    const near = air
+      ? (MAP.surfacesAt(object.x, object.y).at(-1) ?? object.tLevel)
+      : MAP.surfaceNear(object.x, object.y, object.tLevel, tol);
+    if (near != null) object.tLevel = near;
+  }
 }
 
 function fixPos(object, width, opts = null) {
-  if (!blocked(object.x, object.y, width, false, null, false, opts)) return;
+  // Desentala no MESMO nível: sem isso o fixPos podia jogar quem estava
+  // na boca da caverna pra cima do teto (era parte do "pula pro topo").
+  const level = object.tLevel ?? MAP.gz(object.x, object.y);
+  if (!blocked(object.x, object.y, width, false, level, false, opts)) return;
   for (let radius = 0.5; radius < 8; radius += 0.5) {
     for (let angle = 0; angle < 6.28; angle += 0.5) {
       const x = object.x + Math.cos(angle) * radius;
       const y = object.y + Math.sin(angle) * radius;
-      if (!blocked(x, y, width, false, null, false, opts)) {
+      if (!blocked(x, y, width, false, level, false, opts)) {
+        object.tLevel = MAP.surfaceNear?.(x, y, level, 0.6) ?? level;
         object.x = x;
         object.y = y;
         return;
@@ -4421,8 +4477,8 @@ function diamond(x, y, width, height, fill, stroke) {
   }
 }
 
-function ell(x, y, radius, fill, z = 0) {
-  const point = ws(x, y, z);
+function ell(x, y, radius, fill, z = 0, level = null) {
+  const point = ws(x, y, z, level);
   ctx.beginPath();
   ctx.ellipse(point.x, point.y, radius * ISO.W / 2 * zoom * 1.41, radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
   ctx.fillStyle = fill;
@@ -4503,8 +4559,8 @@ function drawMeleeSwing(swing) {
 }
 
 // Anel no chão (aura de elite/jogador, líder): elipse iso só contorno.
-function ring(x, y, radius, color, width = 2.5, dashed = false) {
-  const point = ws(x, y);
+function ring(x, y, radius, color, width = 2.5, dashed = false, level = null) {
+  const point = ws(x, y, 0, level);
   ctx.save();
   ctx.beginPath();
   ctx.ellipse(point.x, point.y, radius * ISO.W / 2 * zoom * 1.41,
@@ -4674,7 +4730,7 @@ function drawTile(tile, gx, gy, z) {
       if (!spr) continue;
       const fh = fo.scale * ISO.W * zoom, fw = fh;
       ctx.save();
-      ctx.globalAlpha = fo.alpha;
+      ctx.globalAlpha = fo.alpha * (ctx.globalAlpha ?? 1);
       ctx.translate(point.x + fo.dx * ISO.W * zoom * 0.5,
         point.y + fo.dy * height * 0.5 + fh * 0.42);
       ctx.rotate(fo.rot);
@@ -4750,22 +4806,21 @@ function drawTile(tile, gx, gy, z) {
 
 // Flash/strobo: estouro de luz com raios e brilho, não ponto sólido.
 function drawFlash(x, y, color, radius, phase) {
-  const pulse = 0.55 + 0.45 * Math.sin(phase);
-  const r = radius * (0.8 + 0.35 * pulse);
+  const r = radius; // tamanho fixo: só gira, não cresce/encolhe (Ygor)
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
   const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
   glow.addColorStop(0, color);
   glow.addColorStop(0.35, color + "88");
   glow.addColorStop(1, color + "00");
-  ctx.globalAlpha = 0.35 + 0.45 * pulse;
+  ctx.globalAlpha = 0.8;
   ctx.fillStyle = glow;
   ctx.beginPath();
   ctx.arc(x, y, r * 2.6, 0, 6.29);
   ctx.fill();
   ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(1.5, r * 0.16);
-  ctx.globalAlpha = 0.5 + 0.5 * pulse;
+  ctx.globalAlpha = 1;
   for (let i = 0; i < 4; i++) {
     const angle = phase * 0.15 + i * Math.PI / 2;
     ctx.beginPath();
@@ -4780,34 +4835,50 @@ function drawFlash(x, y, color, radius, phase) {
   ctx.restore();
 }
 
-function drawBarge(barge) {
-  const point = ws(barge.x, barge.y);
-  const bw = barge.w || 6, bd = barge.d || 8;
-  // Largura na tela do losango 6x8; altura pela proporção do sprite.
-  const width = (bw + bd) * ISO.W / 2 * zoom;
-  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom; // canto de baixo do chão
-  const image = img(BARGE_SPRITE);
-  let topY = point.y - ISO.Z * zoom;
-  if (image) {
-    const height = width * image.height / image.width;
-    topY = baseY - height;
-    // Sprite único (sem vistas giradas): nos ângulos ímpares o eixo longo
-    // 6x8 troca de lado na tela, e espelhar é a aproximação mais próxima
-    // com o asset atual. Em 180° não há vista de costas — fica como está.
-    if (camRot() % 2 === 1) {
-      ctx.save();
-      ctx.translate(point.x, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(image, -width / 2, topY, width, height);
-      ctx.restore();
-    } else {
-      ctx.drawImage(image, point.x - width / 2, topY, width, height);
-    }
-  } else {
-    diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
+function drawBargePiece(barge, piece) {
+  const groundH = MAP.gz(barge.x, barge.y);
+  const point = w2s(piece.x, piece.y, groundH + piece.z);
+  if (offscreen(point)) return;
+  const image = img(bargePieceSprite(piece, rotatedDirLetter(piece.dir, camRot())));
+  if (!image) {
+    diamond(point.x, point.y, ISO.W * zoom, ISO.H * zoom, "#475569", "#bae6fd");
+    return;
   }
+  // Mesma âncora do Level Editor/drawTile: tamanho natural x zoom
+  // (tile 256x352, objeto 256x512), base no canto de baixo do bloco.
+  const width = image.naturalWidth * zoom, height = image.naturalHeight * zoom;
+  ctx.drawImage(image, point.x - width / 2,
+    point.y + ISO.H * zoom / 2 + ISO.OFF * zoom - height, width, height);
+}
 
-  // Escudo ao redor da barcaça (gráfico existente), opacidade pelo nível.
+function drawBargeOverlay(barge) {
+  const point = ws(barge.x, barge.y);
+  const bw = barge.w || BARGE_W, bd = barge.d || BARGE_D;
+  const width = (bw + bd) * ISO.W / 2 * zoom;
+  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom;
+  // Topo visual: peça mais alta (coluna camada 2, sprite de objeto).
+  const topPoint = ws(barge.x, barge.y - 4, 2);
+  const topY = Math.min(point.y - BARGE_TOP_Z * ISO.Z * zoom,
+    topPoint.y + ISO.H * zoom / 2 + ISO.OFF * zoom - 512 * zoom);
+
+  // Marcador do terminal: bloco interativo central, anel ciano pulsando.
+  const term = bargeTerminalAt(barge);
+  const termPoint = ws(term.x, term.y, 1);
+  const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 220);
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.strokeStyle = "#22d3ee";
+  ctx.lineWidth = Math.max(1.5, 3 * zoom);
+  ctx.beginPath();
+  ctx.ellipse(termPoint.x, termPoint.y - 40 * zoom, 26 * zoom, 13 * zoom, 0, 0, 6.29);
+  ctx.stroke();
+  ctx.fillStyle = "#a5f3fc";
+  ctx.font = `bold ${Math.max(11, 22 * zoom)}px sans-serif`;
+  ctx.textAlign = "center";
+  ctx.fillText("⌨", termPoint.x, termPoint.y - 52 * zoom);
+  ctx.restore();
+
+  // Escudo ao redor da estrutura, opacidade pelo nível.
   const shieldFrac = Math.max(0, Math.min(1,
     (barge.shield || 0) / (barge.maxShield || 1000)));
   if (shieldFrac > 0) {
@@ -4815,24 +4886,20 @@ function drawBarge(barge) {
     if (shieldImage) {
       ctx.save();
       ctx.globalAlpha = 0.18 + 0.5 * shieldFrac;
-      const shieldW = width * 1.12;
-      const shieldH = (baseY - topY) * 1.05;
+      const shieldW = width * 1.05;
+      const shieldH = (baseY - topY) * 1.02;
       ctx.drawImage(shieldImage, point.x - shieldW / 2,
         baseY - shieldH, shieldW, shieldH);
       ctx.restore();
     }
   }
 
-  // Luzes de estado em flash. Prioridade: vermelha > amarela > roxa.
-  // Com hostis por perto, os flashes brilham mais fortes deslocados na
-  // direção de onde eles vêm (vetor médio ponderado pela proximidade).
+  // Luzes de estado em flash nas pontas/colunas da estrutura.
+  // Prioridade: vermelha > amarela > roxa (mesma regra de antes).
   const hostiles = (VIEW?.enemies || []).filter(enemy =>
     !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 16);
   const hostileNear = hostiles.some(enemy =>
     Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
-  // Pulso da wave: durante o aviso (e enquanto ele ainda está nascendo) a
-  // luz amarela já aponta a direção de onde ele vem, mesmo sem hostil
-  // perto — antes ela só acendia a ≤8 tiles, quando já era tarde.
   const pulseComing = VIEW?.pulseAngle != null &&
     (VIEW.pulseWarnT > 0 || VIEW.pulseLeft > 0) &&
     (VIEW.phase === "prep" || VIEW.phase === "combat");
@@ -4850,26 +4917,28 @@ function drawBarge(barge) {
       dirY += dy / dist * weight;
     }
     if (pulseComing && !hostileNear) {
-      // Direção do pulso no mundo, sem hostil pra ponderar.
       dirX = Math.cos(VIEW.pulseAngle); dirY = Math.sin(VIEW.pulseAngle);
     }
-    // Mundo -> tela já com a rotação da câmera deste jogador.
     ({ x: dirX, y: dirY } = worldDirToScreen(dirX, dirY, camRot()));
     const dirLen = Math.hypot(dirX, dirY);
     if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
-    const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
-    spots.forEach(([fx, fy], index) => {
-      const alignment = dirLen > 0 ? Math.max(0, fx * dirX + (fy - 0.45) * dirY) : 0;
-      drawFlash(point.x + (fx + dirX * 0.10) * width,
-        topY + (fy + dirY * 0.08) * (baseY - topY),
-        light, Math.max(6, width * 0.022) * (1 + alignment * 1.6),
-        t + index * 1.7);
+    // Pontas das colunas e cantos das crates, em coordenadas da estrutura.
+    const spots = [[0, -4, 2], [0, 4, 2], [-2, -3, 1], [2, -3, 1], [-2, 3, 1], [2, 3, 1]];
+    spots.forEach(([dx, dy, z], index) => {
+      const spot = ws(barge.x + dx, barge.y + dy, z + 0.6);
+      const alignment = dirLen > 0
+        ? Math.max(0, (spot.x - point.x) / width * dirX + (spot.y - point.y) / width * dirY) : 0;
+      drawFlash(spot.x, spot.y - 90 * zoom, light,
+        Math.max(6, width * 0.022), t + index * 1.7);
     });
   }
 
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  ctx.strokeText("BARCAÇA", point.x, topY - 14);
   ctx.fillText("BARCAÇA", point.x, topY - 14);
   bar(point.x, topY - 8, barge.hp / barge.maxHp, "#38bdf8");
   if ((barge.maxShield || 0) > 0) {
@@ -4910,7 +4979,7 @@ function spriteBox(image, path) {
 
 const NAMEPLATES = []; // nameplates do frame, desenhados em overlay
 function drawMech(player) {
-  const point = ws(player.x, player.y, player.z);
+  const point = ws(player.x, player.y, player.z, player.gz ?? null);
   const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
   const mech = MECHS[type];
   const grown = type === "Islander" && player.grown && mech.sprites.grownFront;
@@ -4954,32 +5023,29 @@ function drawMech(player) {
   const feetY = point.y + ISO.H * zoom * 0.18;
   const topY = feetY - bodyH;
 
-  // Sombra = 90% do footprint: largura da elipse = losango tiles x tiles x 0,9
-  // (antes tiles*0.44 dava 62% — Juggler sombra 2x2 com corpo 3x3).
-  ell(player.x, player.y, Math.max(0.42, tiles / Math.SQRT2) * 0.9, player.color + "44"); // 90% do footprint (Ygor 2026-12-26)
+  // Sombra = 90% do footprint (Ygor 2026-12-26), no nível (gz) do mecha.
+  ell(player.x, player.y, Math.max(0.42, tiles / Math.SQRT2) * 0.9, player.color + "44", 0, player.gz ?? null);
   if (player.aura) {
     const pulse = 0.8 + 0.2 * Math.sin(performance.now() / 180);
-    ell(player.x, player.y, Math.max(0.55, tiles * 0.78), player.aura.hex + "2e");
-    ring(player.x, player.y, Math.max(0.55, tiles * 0.78) * pulse, player.aura.hex, 3);
+    ell(player.x, player.y, Math.max(0.55, tiles * 0.78), player.aura.hex + "2e", 0, player.gz ?? null);
+    ring(player.x, player.y, Math.max(0.55, tiles * 0.78) * pulse, player.aura.hex, 3, false, player.gz ?? null);
   }
-  // Buffs do Opressor visíveis: anel colorido por buff ativo no chão
-  // (calor laranja, frio ciano, recuperação verde), pulsando.
   for (const [i, buff] of (player.buffs || []).entries()) {
     const color = { heat: "#fb923c", cold: "#22d3ee", regen: "#4ade80" }[buff.type];
     if (!color) continue;
     const pulse = 0.9 + 0.1 * Math.sin(performance.now() / 200 + i);
-    ring(player.x, player.y, (Math.max(0.6, tiles * 0.62) + i * 0.22) * pulse, color, 3);
+    ring(player.x, player.y, (Math.max(0.6, tiles * 0.62) + i * 0.22) * pulse, color, 3, false, player.gz ?? null);
   }
   // Arco frontal de defesa: setor âmbar no chão enquanto defende.
   if (player.defending && player.guardArcDeg) {
     const half = player.guardArcDeg * Math.PI / 360;
     const r = tiles * 0.75 + 0.45;
     ctx.beginPath();
-    const c0 = ws(player.x, player.y, player.z);
+    const c0 = ws(player.x, player.y, player.z, player.gz ?? null);
     ctx.moveTo(c0.x, c0.y);
     for (let i = 0; i <= 16; i++) {
       const a = player.aim - half + (2 * half * i) / 16;
-      const q = ws(player.x + Math.cos(a) * r, player.y + Math.sin(a) * r, player.z);
+      const q = ws(player.x + Math.cos(a) * r, player.y + Math.sin(a) * r, player.z, player.gz ?? null);
       ctx.lineTo(q.x, q.y);
     }
     ctx.closePath();
@@ -5001,7 +5067,7 @@ function drawMech(player) {
     diamond(point.x, feetY - bodyH / 2, visibleW, bodyH * 0.6, player.color, "#fff");
   }
   ctx.globalAlpha = 1;
-  const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3);
+  const target = ws(player.x + cx * 1.3, player.y + cy * 1.3, player.z + 0.3, player.gz ?? null);
   ctx.strokeStyle = player.color;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -5058,10 +5124,26 @@ function tintedPilot(image, path, color) {
   const tintCtx = canvas.getContext("2d");
   if (!tintCtx) return image;
   tintCtx.drawImage(image, 0, 0);
-  tintCtx.globalCompositeOperation = "source-atop";
-  tintCtx.globalAlpha = 0.45;
-  tintCtx.fillStyle = color;
-  tintCtx.fillRect(0, 0, canvas.width, canvas.height);
+  // Sprite base é rosa/roxo: tingir por cima deixava rosa. Dessatura
+  // pela luminância e aplica a cor escolhida (neutra = cinza).
+  try {
+    const data = tintCtx.getImageData(0, 0, canvas.width, canvas.height);
+    const [cr, cg, cb] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) || 148);
+    for (let i = 0; i < data.data.length; i += 4) {
+      if (!data.data[i + 3]) continue;
+      const lum = 0.299 * data.data[i] + 0.587 * data.data[i + 1] + 0.114 * data.data[i + 2];
+      const k = lum / 140;
+      data.data[i] = Math.min(255, cr * k);
+      data.data[i + 1] = Math.min(255, cg * k);
+      data.data[i + 2] = Math.min(255, cb * k);
+    }
+    tintCtx.putImageData(data, 0, 0);
+  } catch {
+    tintCtx.globalCompositeOperation = "source-atop";
+    tintCtx.globalAlpha = 0.45;
+    tintCtx.fillStyle = color;
+    tintCtx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   if (PILOT_TINT_CACHE.size > 64) PILOT_TINT_CACHE.clear();
   PILOT_TINT_CACHE.set(key, canvas);
   return canvas;
@@ -5089,10 +5171,13 @@ function drawPilot(player) {
   if (player.respawn > 0) return;
   const pilot = player.pilot;
   const pilotColor = player.pilotColor || player.color;
-  const point = ws(pilot.x, pilot.y, pilot.z || 0);
-  // Anel colorido no chão para identificar o jogador
-  ell(pilot.x, pilot.y, 0.35, pilotColor + "66");
-  if (player.aura) ring(pilot.x, pilot.y, 0.5, player.aura.hex, 3);
+  const point = ws(pilot.x, pilot.y, pilot.z || 0, pilot.gz ?? null);
+  // Piloto a 50% da altura original (Ygor 2026-12-26, corrigindo o
+  // 1/3 da prévia): boneco pequeno perto do mecha, sombra/anel
+  // acompanham. Colisão/velocidade/interação não mudam — só desenho.
+  const PILOT_SCALE = 0.5;
+  ell(pilot.x, pilot.y, 0.35 * PILOT_SCALE + 0.08, pilotColor + "66", 0, pilot.gz ?? null);
+  if (player.aura) ring(pilot.x, pilot.y, 0.5 * PILOT_SCALE + 0.1, player.aura.hex, 3, false, pilot.gz ?? null);
 
   // Direção na tela a partir do ângulo no mundo, já com a câmera girada
   const { dir, flip } = pilotFacing(pilot.ang || 0, camRot());
@@ -5107,16 +5192,17 @@ function drawPilot(player) {
 
   if (!image) {
     ctx.beginPath();
-    ctx.arc(point.x, point.y - ISO.H * zoom * 0.55, Math.max(4, ISO.W * zoom * 0.16), 0, 6.29);
+    ctx.arc(point.x, point.y - ISO.H * zoom * 0.55 * PILOT_SCALE, Math.max(3, ISO.W * zoom * 0.16 * PILOT_SCALE), 0, 6.29);
     ctx.fillStyle = pilotColor;
     ctx.fill();
-    bar(point.x, point.y - ISO.H * zoom * 1.15, pilot.hp / PMAX, "#fbbf24");
+    bar(point.x, point.y - ISO.H * zoom * 1.15 * PILOT_SCALE - 8, pilot.hp / PMAX, "#fbbf24", 32);
     return;
   }
 
-  // Piloto ocupa MEIO bloco de largura visual. O corpo é ~25% da largura
-  // do canvas 256x512 (idle 22%, corrida 29%), pés a ~89% da altura.
-  const w = 0.5 * ISO.W * zoom / 0.25;
+  // Antes: meio bloco de largura visual. Agora metade disso (altura
+  // 50% da original). O corpo é ~25% da largura do canvas 256x512
+  // (idle 22%, corrida 29%), pés a ~89% da altura.
+  const w = 0.5 * ISO.W * zoom / 0.25 * PILOT_SCALE;
   const h = w * 2;
   const feetY = point.y + ISO.H * zoom * 0.18;
   ctx.save();
@@ -5124,7 +5210,7 @@ function drawPilot(player) {
   if (flip) ctx.scale(-1, 1);
   ctx.drawImage(image, -w / 2, -h * 0.89, w, h);
   ctx.restore();
-  bar(point.x, feetY - h * 0.89 + h * 0.60, pilot.hp / PMAX, "#fbbf24");
+  bar(point.x, feetY - h * 0.89 - 8, pilot.hp / PMAX, "#fbbf24", 32);
 }
 
 function drawCarcass(carcass) {
@@ -5167,17 +5253,17 @@ function enemyScreenFlip(enemy) {
 }
 
 function drawEnemy(enemy) {
-  const point = ws(enemy.x, enemy.y);
+  const point = ws(enemy.x, enemy.y, 0, enemy.gz ?? null);
   if (enemy.hop > 0) point.y -= Math.sin(enemy.hop * Math.PI) * 30 * zoom; // arco do pulo sobre o decor
   // Aura do elite: brilho + anel na cor da aura (fria = corpo a corpo,
   // quente = tiro; ícone acima da barra ensina o dano certo). Líder:
   // anel dourado tracejado + coroa — visual distinto da aura.
   if (enemy.aura) {
     const pulse = 0.75 + 0.25 * Math.sin(performance.now() / 180 + enemy.id);
-    ell(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95, enemy.aura + "33");
-    ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95 * pulse, enemy.aura, 3);
+    ell(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95, enemy.aura + "33", 0, enemy.gz ?? null);
+    ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.95 * pulse, enemy.aura, 3, false, enemy.gz ?? null);
   }
-  if (enemy.leader) ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.85, "#fbbf24", 2.5, true);
+  if (enemy.leader) ring(enemy.x, enemy.y, (enemy.w || 0.6) * 0.85, "#fbbf24", 2.5, true, enemy.gz ?? null);
   const inWater = MAP.isDifficult ? MAP.isDifficult(enemy.x, enemy.y) : false;
   const prevAlpha = ctx.globalAlpha;
   if (inWater) ctx.globalAlpha = 0.6;
@@ -5297,7 +5383,7 @@ function render() {
   if (actor) {
     cam.x += (actor.x - cam.x) * 0.12;
     cam.y += (actor.y - cam.y) * 0.12;
-    const actorZ = MAP.gz(actor.x, actor.y)
+    const actorZ = (actor.gz ?? MAP.gz(actor.x, actor.y))
       + (me.mode === "mecha" ? (me.z || 0) : (me.pilot.z || 0));
     cam.z = (cam.z || 0) + (actorZ - (cam.z || 0)) * 0.12;
   }
@@ -5317,13 +5403,68 @@ function render() {
   ground.sort((a, b) => a[0] - b[0]);
   for (const [, tile, x, y] of ground) drawTile(tile, x, y, 0);
 
+  // Caverna (Ygor 2026-12-26): transparência por camada RELATIVA ao
+  // nível do jogador local dentro dela — exemplo do Ygor: Z0 chão,
+  // mecha na Z1 normal, Z2/Z3 acima invisíveis, a camada inteira
+  // (não só o teto). Vale pra caverna dele e pras paredes
+  // ao redor dela; só pra ele, cada jogador/câmera decide pela própria
+  // posição. Colina aberta não muda nada.
+  const actorLevel = actor ? (actor.gz ?? MAP.gz(actor.x, actor.y)) : null;
+  const caveInside = actor && MAP.inCave?.(actor.x, actor.y, actorLevel)
+    ? MAP.caveAt(actor.x, actor.y, actorLevel) : null;
+  let caveCells = null, caveLayerCells = null;
+  if (caveInside) {
+    caveCells = new Set();
+    const seen = new Set(), queue = [[Math.floor(actor.x), Math.floor(actor.y)]];
+    while (queue.length && seen.size < 2400) {
+      const [cx, cy] = queue.pop(), key = cy * MAP.w + cx;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const c = MAP.caveAt(cx + 0.5, cy + 0.5, caveInside.floor);
+      // Piso vizinho (±1, rampa/degrau dentro da caverna) é a mesma
+      // caverna: sem isso o teto sobre essas células continuava visível.
+      if (!c || Math.abs(c.floor - caveInside.floor) > 1) continue;
+      caveCells.add(key);
+      queue.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+    }
+    // Paredes ao redor entram na regra: parede baixa (Z1) normal,
+    // parede alta e teto (Z2/Z3) somem, igual ao exemplo dele.
+    caveLayerCells = new Set(caveCells);
+    for (const key of caveCells) {
+      const cx = key % MAP.w, cy = (key / MAP.w) | 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx >= 0 && ny >= 0 && nx < MAP.w && ny < MAP.h)
+          caveLayerCells.add(ny * MAP.w + nx);
+      }
+    }
+  }
   const list = [];
   for (const tile of MAP.upper) {
     if (!visible(tile.x, tile.y)) continue;
-    // Sem transparência de bloco na frente do mecha (decisão do Ygor):
-    // quem está atrás gira a câmera. Ordem pela profundidade girada.
-    list.push([tileDepthKey(tile.x, tile.y, tile.z, camRot()),
-      () => drawTile(tile.c, tile.x, tile.y, tile.z)]);
+    const alpha = caveLayerCells?.has(tile.y * MAP.w + tile.x)
+      ? caveLayerAlpha(tile.z, caveInside.floor) : 1;
+    if (alpha <= 0) continue; // Z2/Z3 acima do mecha: invisível inteira
+    list.push([tileDepthKey(tile.x, tile.y, tile.z, camRot()), () => {
+      if (alpha >= 1) return drawTile(tile.c, tile.x, tile.y, tile.z);
+      const previousAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = previousAlpha * alpha;
+      drawTile(tile.c, tile.x, tile.y, tile.z);
+      ctx.globalAlpha = previousAlpha;
+    }]);
+  }
+  if (caveInside) {
+    // Chão da caverna escurecido por inteiro, tom um pouco azulado
+    // (Ygor 2026-12-26), sem esconder mob nem loot.
+    for (const key of caveCells) {
+      const cx = key % MAP.w, cy = (key / MAP.w) | 0;
+      if (!visible(cx, cy)) continue;
+      list.push([tileDepthKey(cx, cy, caveInside.floor, camRot()) + 0.005, () => {
+        const point = w2s(cx + 0.5, cy + 0.5, caveInside.floor);
+        diamond(point.x, point.y, ISO.W * zoom, ISO.H * zoom,
+          "rgba(12,26,66,0.42)", null);
+      }]);
+    }
   }
   if (VIEW.fertile) {
     const area = VIEW.fertile;
@@ -5379,16 +5520,23 @@ function render() {
   // profundidade (atrás de quem está ao norte, na frente de quem está ao sul).
   for (const deco of MAP.decor || []) {
     if (!visible(Math.floor(deco.x), Math.floor(deco.y))) continue;
+    // Decor segue a camada da caverna: no teto some junto com ela.
+    const decoAlpha = caveLayerCells?.has(Math.floor(deco.y) * MAP.w + Math.floor(deco.x))
+      ? caveLayerAlpha(deco.z || 0, caveInside.floor) : 1;
+    if (decoAlpha <= 0) continue;
     list.push([depthKey(deco.x, deco.y, camRot()) + (deco.z || 0) * 0.01, () => {
+      const previousAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = previousAlpha * decoAlpha;
       if (decorBroken(deco)) {
         // Quebrada: só o resto no chão (entulho/toco), sem colisão.
         ell(deco.x, deco.y, (deco.size || 1) * 0.32,
           deco.kind === "rocks" ? "rgba(120,113,108,0.55)" : "rgba(101,67,33,0.55)");
+        ctx.globalAlpha = previousAlpha;
         return;
       }
       const point = ws(deco.x, deco.y); // ws já soma a altura do chão
       const image = img(`sprites/tiles/${deco.kind}_${rotatedDirLetter(deco.dir, camRot())}.png`);
-      if (!image) return;
+      if (!image) { ctx.globalAlpha = previousAlpha; return; }
       const size = ISO.W * zoom * (deco.size || (deco.kind === "rocks" ? 1.1 : 1.5)) * (deco.kind === "rocks" ? 1.05 : 1.35);
       const height = size * image.height / image.width;
       const baseY = point.y + ISO.H * zoom / 2;
@@ -5414,12 +5562,17 @@ function render() {
           }
         }
       }
+      ctx.globalAlpha = previousAlpha;
     }]);
   }
-  // Barcaça: profundidade pela borda da frente do footprint 6x8, não pelo
-  // centro — senão os tiles da metade sul desenham depois e cortam o deck.
-  VIEW.barges.forEach(b => list.push(
-    [dk(b.x, b.y) + ((b.w || 6) + (b.d || 8)) / 2 - 0.9, () => drawBarge(b)]));
+  for (const barge of VIEW.barges) {
+    for (const piece of bargePiecesAt(barge)) {
+      if (!visible(Math.floor(piece.x), Math.floor(piece.y))) continue;
+      list.push([depthKey(piece.x, piece.y, camRot()) + piece.z * 0.01,
+        () => drawBargePiece(barge, piece)]);
+    }
+    list.push([dk(barge.x, barge.y), () => NAMEPLATES.push(() => drawBargeOverlay(barge))]);
+  }
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
     const point = ws(p.x, p.y, 0.2);
@@ -5665,7 +5818,7 @@ function render() {
       diamond(point.x, point.y, ISO.W * zoom * width, ISO.H * zoom * width, null, "#0f0");
     });
     VIEW.enemies.forEach(enemy => {
-      const point = ws(enemy.x, enemy.y);
+      const point = ws(enemy.x, enemy.y, 0, enemy.gz ?? null);
       diamond(point.x, point.y, ISO.W * zoom * enemy.w, ISO.H * zoom * enemy.w, null, "#f00");
     });
   }
@@ -5750,7 +5903,7 @@ function drawEnemyTracker() {
   const aliveIds = new Set();
   const enriched = (VIEW.enemies || []).map(enemy => {
     aliveIds.add(enemy.id);
-    const point = ws(enemy.x, enemy.y);
+    const point = ws(enemy.x, enemy.y, 0, enemy.gz ?? null);
     const onScreen = point.x >= margin && point.x <= cv.width - margin &&
       point.y >= margin && point.y <= cv.height - margin;
     if (onScreen) enemyLastSeenAt.set(enemy.id, now);
@@ -5922,6 +6075,11 @@ function updateHUD(dt) {
     if (cfgLetter) chips.push(`Config ${cfgLetter}`);
     if (towCount) chips.push(`🐟 Rebocando ${towCount}`);
     if (view.players.length > 1) chips.push(`👥 ${view.players.length} jogadores`);
+    if (me.mode === "pilot") {
+      const pw = (me.weapons || []).find(w => w.id === me.pilot.weapon);
+      const label = esc(Wep.WEAPONS[me.pilot.weapon || "blaster-a"]?.name || me.pilot.weapon || "blaster-a");
+      chips.push(pw ? (pw.reloading ? `⏳ ${label}: recarregando` : `🔫 ${label} ${pw.ammo}/${pw.maxAmmo}`) : `🔫 ${label}`);
+    }
     for (const buff of me.buffs || []) {
       const label = { heat: "🔥 Calor", cold: "❄️ Frio", regen: "💚 Recuperação" }[buff.type] || buff.type;
       chips.push(`${label} ${Math.ceil(buff.t)}s`);

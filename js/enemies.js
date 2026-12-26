@@ -373,6 +373,11 @@ function approach(e, target, speed) {
 }
 
 function melee(e, p, W) {
+  // Mesma camada: mob dentro da caverna bate em quem está dentro,
+  // não em quem está sobre o teto (e vice-versa).
+  const targetLevel = p.p ? (p.k === "pilot" ? p.p.pilot.tLevel : p.p.tLevel) : null;
+  if (targetLevel != null && e.tLevel != null
+    && Math.abs(targetLevel - e.tLevel) > 1.1) return;
   if (reach(e, p) <= e.T.range && e.cd <= 0) {
     W.damagePlayer(p, e.dmg * (e.leaderBuff ? LEADER_BUFF_DMG : 1), e);
     e.cd = e.T.cd;
@@ -384,7 +389,7 @@ function shoot(e, p, W, extra = {}) {
   const d = dist(e, p) || 1;
 
   W.shots.push({
-    x: e.x, y: e.y,
+    x: e.x, y: e.y, z0: (e.tLevel ?? 0) + 0.5,
     vx: (p.x - e.x) / d * 7,
     vy: (p.y - e.y) / d * 7,
     dmg: e.dmg * (e.leaderBuff ? LEADER_BUFF_DMG : 1),
@@ -580,57 +585,109 @@ function ranged(e, W) {
 // (árvore/pedra) pra um pouso livre — nunca por cima de tile sólido.
 export const PATH_TRIGGER_T = 1.1;   // s sem progresso até planejar rota
 export const PATH_REPLAN_T = 2.5;    // s entre replanejamentos
-export const PATH_MAX_NODES = 1100;  // orçamento do A* por mob
-export const PATH_MAX_DIST = 30;     // tiles: além disso, steering aproxima
+export const PATH_MAX_NODES = 2600;  // orçamento do A* por mob (beco longo precisa)
+export const PATH_MAX_DIST = 42;     // tiles: além disso, steering aproxima
 export const CLIMB_MAX_STEP = 1.01;  // níveis escaláveis de uma vez
 export const HOP_TRIGGER_T = 2.6;    // s preso sem rota até pular o decor
 export const HOP_CD_T = 4;           // s entre pulos
 const PATH_DIRS = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
 
-const groundOf = (W, x, y) => W.groundAt ? W.groundAt(x, y) : 0;
+const groundOf = (W, x, y, fromH = null) => W.groundAt ? W.groundAt(x, y, fromH) : 0;
 // Livre pra pisar vindo de fromH? Com escalada, altura não bloqueia
 // (sólido/decor/barcaça continuam bloqueando via blockedClimb).
 function tileFree(e, W, gx, gy, fromH, climb) {
   const cx = gx + 0.5, cy = gy + 0.5;
   if (climb && W.blockedClimb) return !W.blockedClimb(cx, cy, e.w);
   if (W.blockedFrom) return !W.blockedFrom(cx, cy, e.w, fromH);
-  return !W.blockedAt?.(cx, cy, e.w);
+  return !W.blockedAt?.(cx, cy, e.w, e);
 }
 
 export function findPath(e, W, target) {
   if (!target || !W.blockedAt) return null;
   const sx = Math.floor(e.x), sy = Math.floor(e.y);
   const goalDist = Math.max(1.1, (target.r || 0) + e.w / 2 + 0.25);
-  const key = (x, y) => x + "," + y;
-  const open = [{ x: sx, y: sy, g: 0, f: Math.hypot(target.x - e.x, target.y - e.y), from: null, climb: false }];
-  const best = new Map([[key(sx, sy), open[0]]]);
-  let nodes = 0, found = null;
+  const key = (x, y, h) => x + "," + y + "," + Math.round((h || 0) * 2);
+  const open = [{ x: sx, y: sy, h: e.tLevel ?? groundOf(W, e.x, e.y), g: 0, f: Math.hypot(target.x - e.x, target.y - e.y), from: null, climb: false }];
+  const best = new Map([[key(sx, sy, open[0].h), open[0]]]);
+  let nodes = 0, found = null, bestNode = open[0], bestH = open[0].f;
   while (open.length && nodes < PATH_MAX_NODES) {
     let bi = 0;
     for (let i = 1; i < open.length; i++) if (open[i].f < open[bi].f) bi = i;
     const cur = open.splice(bi, 1)[0];
     nodes++;
-    if (Math.hypot(cur.x + 0.5 - target.x, cur.y + 0.5 - target.y) <= goalDist) { found = cur; break; }
-    const curH = groundOf(W, cur.x + 0.5, cur.y + 0.5);
+    const curHdist = Math.hypot(cur.x + 0.5 - target.x, cur.y + 0.5 - target.y);
+    if (curHdist < bestH) { bestH = curHdist; bestNode = cur; }
+    if (curHdist <= goalDist) { found = cur; break; }
+    const curH = cur.h ?? groundOf(W, cur.x + 0.5, cur.y + 0.5);
     for (const [dx, dy] of PATH_DIRS) {
       const nx = cur.x + dx, ny = cur.y + dy;
       if (Math.hypot(nx - sx, ny - sy) > PATH_MAX_DIST) continue;
-      const nH = groundOf(W, nx + 0.5, ny + 0.5);
+      const nH = groundOf(W, nx + 0.5, ny + 0.5, curH);
       const step = Math.abs(nH - curH);
       const climb = step > 0.6;
       if (step > CLIMB_MAX_STEP) continue;              // paredão: não escala
       if (!tileFree(e, W, nx, ny, curH, climb)) continue;
       if (dx && dy && (!tileFree(e, W, cur.x + dx, cur.y, curH, climb)
                     || !tileFree(e, W, cur.x, cur.y + dy, curH, climb))) continue; // sem cortar canto
-      const cost = Math.hypot(dx, dy) + (climb ? 3 : 0)
+      // Beco sem saída custa caro (Ygor 2026-12-26: mob entrava em
+      // lugar sem saída e ficava perdido): tile com <=1 vizinho livre
+      // (que não é o alvo) é penalizado; tile recém-visitado também,
+      // pra não ficar indo e voltando no mesmo beco.
+      let freeNb = 0;
+      for (const [ox, oy] of PATH_DIRS)
+        if (tileFree(e, W, nx + ox, ny + oy, nH, false)) freeNb++;
+      const nearGoal = Math.hypot(nx + 0.5 - target.x, ny + 0.5 - target.y) <= goalDist + 1;
+      const deadEnd = freeNb <= 2 && !nearGoal ? 2.5 : 0;
+      const recent = e.recentTiles?.get(nx + "," + ny) ? 0.9 : 0;
+      const cost = Math.hypot(dx, dy) + (climb ? 3 : 0) + deadEnd + recent
         + (W.difficultAt?.(nx + 0.5, ny + 0.5) ? 0.6 : 0); // água: atravessa, prefere seco
       const g = cur.g + cost;
-      const old = best.get(key(nx, ny));
+      const old = best.get(key(nx, ny, nH));
       if (old && old.g <= g) continue;
-      const node = { x: nx, y: ny, g, climb,
+      const node = { x: nx, y: ny, h: nH, g, climb,
         f: g + Math.hypot(nx + 0.5 - target.x, ny + 0.5 - target.y), from: cur };
-      best.set(key(nx, ny), node);
+      best.set(key(nx, ny, nH), node);
       open.push(node);
+    }
+  }
+  // Sem rota completa (orçamento/distância): rota parcial até o ponto
+  // mais perto do alvo já é progresso — melhor que ficar preso.
+  if (!found && bestNode && bestH < Math.hypot(target.x - e.x, target.y - e.y) - 2)
+    found = bestNode;
+  if (!found) return null;
+  const path = [];
+  for (let n = found; n && (n.x !== sx || n.y !== sy); n = n.from)
+    path.unshift({ x: n.x + 0.5, y: n.y + 0.5, climb: n.climb });
+  return path.length ? path : null;
+}
+
+// Saída de beco/canto/caverna: BFS até o tile "aberto" mais perto
+// (>=5 vizinhos livres), sem atravessar parede nem escalar paredão.
+export function findEscapePath(e, W) {
+  if (!W.blockedAt) return null;
+  const sx = Math.floor(e.x), sy = Math.floor(e.y);
+  const h0 = e.tLevel ?? groundOf(W, e.x, e.y);
+  const openTile = (x, y, h) => {
+    let free = 0;
+    for (const [ox, oy] of PATH_DIRS)
+      if (tileFree(e, W, x + ox, y + oy, h, false)) free++;
+    return free >= 5;
+  };
+  if (openTile(sx, sy, h0)) return null; // já está em lugar aberto
+  const seen = new Map([[sx + "," + sy, null]]);
+  const queue = [{ x: sx, y: sy, h: h0, from: null }];
+  let found = null;
+  while (queue.length && seen.size < 900) {
+    const cur = queue.shift();
+    if ((cur.x !== sx || cur.y !== sy) && openTile(cur.x, cur.y, cur.h)) { found = cur; break; }
+    for (const [dx, dy] of PATH_DIRS) {
+      const nx = cur.x + dx, ny = cur.y + dy, k = nx + "," + ny;
+      if (seen.has(k) || Math.hypot(nx - sx, ny - sy) > 16) continue;
+      const nH = groundOf(W, nx + 0.5, ny + 0.5, cur.h);
+      if (Math.abs(nH - cur.h) > CLIMB_MAX_STEP) continue;
+      if (!tileFree(e, W, nx, ny, cur.h, Math.abs(nH - cur.h) > 0.6)) continue;
+      const node = { x: nx, y: ny, h: nH, from: cur, climb: Math.abs(nH - cur.h) > 0.6 };
+      seen.set(k, node); queue.push(node);
     }
   }
   if (!found) return null;
@@ -645,8 +702,8 @@ function followPath(e, W, dt) {
   if (!e.path?.length) return false;
   e.pathT = (e.pathT || 0) - dt;
   const target = e.aiTarget;
-  if (e.pathT <= 0 || !target
-      || Math.hypot(target.x - e.pathGoalX, target.y - e.pathGoalY) > 4) {
+  if (!e.escapePath && (e.pathT <= 0 || !target
+      || Math.hypot(target.x - e.pathGoalX, target.y - e.pathGoalY) > 4)) {
     e.path = target ? findPath(e, W, target) : null;
     e.pathT = PATH_REPLAN_T;
     if (target) { e.pathGoalX = target.x; e.pathGoalY = target.y; }
@@ -655,9 +712,9 @@ function followPath(e, W, dt) {
   while (e.path.length && Math.hypot(e.path[0].x - e.x, e.path[0].y - e.y) < 0.42)
     e.path.shift();
   const wp = e.path[0];
-  if (!wp) { e.path = null; return false; }
+  if (!wp) { e.path = null; e.escapePath = false; e.progressD = null; e.noProgressT = 0; return false; }
   const speed = Math.hypot(e.vx, e.vy) || speedOf(e, e.T.spd);
-  e.climbing = !!wp.climb || Math.abs(groundOf(W, wp.x, wp.y) - groundOf(W, e.x, e.y)) > 0.6;
+  e.climbing = !!wp.climb || Math.abs(groundOf(W, wp.x, wp.y, e.tLevel) - (e.tLevel ?? groundOf(W, e.x, e.y))) > 0.6;
   moveTo(e, wp, (e.climbing ? speed * 0.55 : speed) / (e.leaderBuff ? LEADER_BUFF_SPEED : 1));
   return true;
 }
@@ -673,8 +730,8 @@ function tryHop(e, W) {
     for (const r of [1.6, 2.2]) {
       const x = e.x + Math.cos(a) * r, y = e.y + Math.sin(a) * r;
       if (W.solidAt(x, y) || W.solidAt((e.x + x) / 2, (e.y + y) / 2)) continue;
-      if (Math.abs(groundOf(W, x, y) - groundOf(W, e.x, e.y)) > CLIMB_MAX_STEP) continue;
-      if (!tileFree(e, W, Math.floor(x), Math.floor(y), groundOf(W, e.x, e.y), true)) continue;
+      if (Math.abs(groundOf(W, x, y, e.tLevel) - (e.tLevel ?? groundOf(W, e.x, e.y))) > CLIMB_MAX_STEP) continue;
+      if (!tileFree(e, W, Math.floor(x), Math.floor(y), e.tLevel ?? groundOf(W, e.x, e.y), true)) continue;
       const score = target ? -Math.hypot(x - target.x, y - target.y) : r;
       if (score > bestScore) { bestScore = score; best = { x, y }; }
     }
@@ -698,7 +755,7 @@ function steer(e, W) {
   // Sonda em duas distâncias: uma só pula por cima de parede fina
   // (tile sólido/decor pequeno) e o mob trava no canto.
   const probeBlocked = ang => [0.45, 1].some(f =>
-    W.blockedAt(e.x + Math.cos(ang) * look * f, e.y + Math.sin(ang) * look * f, e.w));
+    W.blockedAt(e.x + Math.cos(ang) * look * f, e.y + Math.sin(ang) * look * f, e.w, e));
   // Frente bloqueada: segue a parede pro lado do desvio até achar vão;
   // se o lado escolhido não resolve em ~3s, troca de lado.
   const aheadBlocked = probeBlocked(baseAng);
@@ -873,10 +930,26 @@ export function update(dt, W) {
       if (e.progressD == null || dNow < e.progressD - 0.25) {
         e.progressD = dNow; e.noProgressT = 0;
       } else e.noProgressT = (e.noProgressT || 0) + dt;
+      // Memória curta de tiles visitados: penaliza voltar pro beco.
+      e.recentT = (e.recentT || 0) - dt;
+      if (e.recentT <= 0) {
+        e.recentT = 0.5;
+        e.recentTiles = e.recentTiles || new Map();
+        e.recentTiles.set(Math.floor(e.x) + "," + Math.floor(e.y), 1);
+        if (e.recentTiles.size > 40)
+          e.recentTiles.delete(e.recentTiles.keys().next().value);
+      }
       if (!e.path && e.noProgressT > PATH_TRIGGER_T && dNow > (tgt.r || 0) + 1) {
         e.path = findPath(e, W, tgt);
+        e.escapePath = false;
         e.pathT = PATH_REPLAN_T; e.pathGoalX = tgt.x; e.pathGoalY = tgt.y;
-        if (!e.path && e.noProgressT > HOP_TRIGGER_T) tryHop(e, W);
+        if (!e.path && e.noProgressT > HOP_TRIGGER_T && !tryHop(e, W)) {
+          // Sem rota e sem pulo: sai do beco/canto/caverna até lugar
+          // aberto e tenta de novo de lá (não fica perdido).
+          e.path = findEscapePath(e, W);
+          e.escapePath = !!e.path;
+          if (e.path) { e.pathT = PATH_REPLAN_T * 4; e.noProgressT = 0; }
+        }
       }
     } else { e.noProgressT = 0; e.progressD = null; if (!tgt) e.path = null; }
 
