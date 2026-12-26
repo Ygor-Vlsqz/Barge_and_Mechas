@@ -12,6 +12,7 @@ import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
 import { trackedEnemies, edgePoint, bargeMarker } from "./enemy-tracker.js";
+import { BARGE_W, BARGE_D, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import { waveHeaderModel, barFrac, installFullscreenButton, installWavePanelToggle } from "./hud-header.js";
 import { loadDevState, saveDevState, clearDevState, activeDevFlags } from "./dev-state.js";
 import { applyDecorHp, decorBroken } from "./decor-hp.js";
@@ -295,7 +296,6 @@ cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
 const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/objects/crate-medium.png", wild: "sprites/objects/crate-wide.png" };
 
-const BARGE_SPRITE = "sprites/actors/barge.svg";
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1.5;
@@ -329,7 +329,7 @@ function getGameCtx() {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       preloadPhase(MAP);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
-        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0,
+        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: BARGE_W, d: BARGE_D, novelty: !!G.barges[0]?.novelty, cd: 0,
         shield: G.barges[0]?.shield ?? 1000, maxShield: 1000, shieldCd: G.barges[0]?.shieldCd || 0 }));
       G.players.forEach((player, index) => {
         const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
@@ -1848,6 +1848,7 @@ function renderVault() {
       open.append(label);
       open.onclick = () => openWeaponDetail(mechType, def, entry.copy);
       const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "weapon-remove";
       remove.textContent = "Remover";
       remove.onclick = () => {
         loadouts[index].splice(slot, 1);
@@ -1857,6 +1858,7 @@ function renderVault() {
       card.append(row);
     });
     const select = document.createElement("button");
+    select.type = "button"; select.className = "config-select";
     select.textContent = lockedCfg ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
       : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = lockedCfg || index === vaultConfigIndex;
@@ -1977,6 +1979,7 @@ function renderHangarPanel() {
       const open = document.createElement("button");
       open.type = "button"; open.className = "hangar-slot full";
       open.title = def?.name || entry.id;
+      open.setAttribute("aria-label", `Ver ${def?.name || entry.id}`);
       open.append(weaponIcon(def));
       open.onclick = () => { vaultConfigIndex = index; openWeaponDetail(mechType, def, entry.copy); };
       const name = document.createElement("div");
@@ -1985,6 +1988,7 @@ function renderHangarPanel() {
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "hangar-remove";
       remove.textContent = "Remover";
+      remove.setAttribute("aria-label", `Remover ${def?.name || entry.id} da config ${config.letter}`);
       remove.onclick = () => {
         loadouts[index].splice(slot, 1);
         saveVault(); renderHangarPanel();
@@ -2012,6 +2016,8 @@ function renderHangarPanel() {
       add.type = "button"; add.className = "hangar-slot";
       add.innerHTML = `<span class="hangar-plus">+</span>`;
       add.title = `Equipar arma na config ${config.letter}`;
+      add.setAttribute("aria-label", `Equipar arma na config ${config.letter}`);
+      add.setAttribute("aria-expanded", String(hangarTrayConfig === index));
       add.onclick = () => {
         hangarTrayConfig = hangarTrayConfig === index ? -1 : index;
         renderHangarPanel();
@@ -2053,7 +2059,7 @@ function renderHangarPanel() {
       card.append(tray);
     }
     const select = document.createElement("button");
-    select.type = "button";
+    select.type = "button"; select.className = "config-select";
     select.textContent = locked ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
       : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = locked || index === vaultConfigIndex;
@@ -3101,8 +3107,8 @@ function canUseTerminal() {
   if (!me || me.mode !== "pilot" || me.respawn > 0) return false;
   const barge = VIEW.barges[me.base];
   return !!barge
-    && Math.abs(me.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
-    && Math.abs(me.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
+    && Math.abs(me.pilot.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
+    && Math.abs(me.pilot.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6;
 }
 
 function toggleTerminal() {
@@ -3130,8 +3136,8 @@ function canUseBarge(player) {
   if (!G || player.mode !== "pilot" || player.respawn > 0) return false;
   const barge = G.barges[player.base];
   return !!barge
-    && Math.abs(player.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
-    && Math.abs(player.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
+    && Math.abs(player.pilot.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
+    && Math.abs(player.pilot.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6;
 }
 
 function act(message) {
@@ -3450,7 +3456,7 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null
     if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
   for (const barge of air ? [] : G.barges) {
-    const halfW = (barge.w || 6) / 2, halfD = (barge.d || 8) / 2;
+    const halfW = (barge.w || BARGE_W) / 2, halfD = (barge.d || BARGE_D) / 2;
     if (x + half > barge.x - halfW && x - half < barge.x + halfW
       && y + half > barge.y - halfD && y - half < barge.y + halfD) return true;
   }
@@ -3479,10 +3485,10 @@ function fixPos(object, width, opts = null) {
 }
 
 function pushOut(object, barge) {
-  const halfW = (barge.w || 6) / 2 + 0.8, halfD = (barge.d || 8) / 2 + 0.8;
+  const halfW = (barge.w || BARGE_W) / 2 + 0.8, halfD = (barge.d || BARGE_D) / 2 + 0.8;
   const dx = object.x - barge.x, dy = object.y - barge.y;
   if (Math.abs(dx) >= halfW || Math.abs(dy) >= halfD) return;
-  // Sai pela borda mais perto do retângulo 6x8.
+  // Sai pela borda mais perto do retângulo 5x9.
   if (halfW - Math.abs(dx) < halfD - Math.abs(dy)) {
     object.x = barge.x + Math.sign(dx || 1) * halfW;
   } else {
@@ -4312,34 +4318,54 @@ function drawFlash(x, y, color, radius, phase) {
   ctx.restore();
 }
 
-function drawBarge(barge) {
-  const point = ws(barge.x, barge.y);
-  const bw = barge.w || 6, bd = barge.d || 8;
-  // Largura na tela do losango 6x8; altura pela proporção do sprite.
-  const width = (bw + bd) * ISO.W / 2 * zoom;
-  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom; // canto de baixo do chão
-  const image = img(BARGE_SPRITE);
-  let topY = point.y - ISO.Z * zoom;
-  if (image) {
-    const height = width * image.height / image.width;
-    topY = baseY - height;
-    // Sprite único (sem vistas giradas): nos ângulos ímpares o eixo longo
-    // 6x8 troca de lado na tela, e espelhar é a aproximação mais próxima
-    // com o asset atual. Em 180° não há vista de costas — fica como está.
-    if (camRot() % 2 === 1) {
-      ctx.save();
-      ctx.translate(point.x, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(image, -width / 2, topY, width, height);
-      ctx.restore();
-    } else {
-      ctx.drawImage(image, point.x - width / 2, topY, width, height);
-    }
-  } else {
-    diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
+// Barcaça de blocos (Ygor 2026-12-26): cada peça da estrutura entra na
+// lista de profundidade na sua posição, igual tile do mapa — girar a
+// câmera gira posição e variante de sprite de verdade. Nome/HP/luzes/
+// escudo vão em overlay (NAMEPLATES), sempre inteiros por cima.
+function drawBargePiece(barge, piece) {
+  const groundH = MAP.gz(barge.x, barge.y);
+  const point = w2s(piece.x, piece.y, groundH + piece.z);
+  if (offscreen(point)) return;
+  const image = img(bargePieceSprite(piece, rotatedDirLetter(piece.dir, camRot())));
+  if (!image) {
+    diamond(point.x, point.y, ISO.W * zoom, ISO.H * zoom, "#475569", "#bae6fd");
+    return;
   }
+  // Mesma âncora do Level Editor/drawTile: tamanho natural x zoom
+  // (tile 256x352, objeto 256x512), base no canto de baixo do bloco.
+  const width = image.naturalWidth * zoom, height = image.naturalHeight * zoom;
+  ctx.drawImage(image, point.x - width / 2,
+    point.y + ISO.H * zoom / 2 + ISO.OFF * zoom - height, width, height);
+}
 
-  // Escudo ao redor da barcaça (gráfico existente), opacidade pelo nível.
+function drawBargeOverlay(barge) {
+  const point = ws(barge.x, barge.y);
+  const bw = barge.w || BARGE_W, bd = barge.d || BARGE_D;
+  const width = (bw + bd) * ISO.W / 2 * zoom;
+  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom;
+  // Topo visual: peça mais alta (coluna camada 2, sprite de objeto).
+  const topPoint = ws(barge.x, barge.y - 4, 2);
+  const topY = Math.min(point.y - BARGE_TOP_Z * ISO.Z * zoom,
+    topPoint.y + ISO.H * zoom / 2 + ISO.OFF * zoom - 512 * zoom);
+
+  // Marcador do terminal: bloco interativo central, anel ciano pulsando.
+  const term = bargeTerminalAt(barge);
+  const termPoint = ws(term.x, term.y, 1);
+  const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 220);
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.strokeStyle = "#22d3ee";
+  ctx.lineWidth = Math.max(1.5, 3 * zoom);
+  ctx.beginPath();
+  ctx.ellipse(termPoint.x, termPoint.y - 40 * zoom, 26 * zoom, 13 * zoom, 0, 0, 6.29);
+  ctx.stroke();
+  ctx.fillStyle = "#a5f3fc";
+  ctx.font = `bold ${Math.max(11, 22 * zoom)}px sans-serif`;
+  ctx.textAlign = "center";
+  ctx.fillText("⌨", termPoint.x, termPoint.y - 52 * zoom);
+  ctx.restore();
+
+  // Escudo ao redor da estrutura, opacidade pelo nível.
   const shieldFrac = Math.max(0, Math.min(1,
     (barge.shield || 0) / (barge.maxShield || 1000)));
   if (shieldFrac > 0) {
@@ -4347,24 +4373,20 @@ function drawBarge(barge) {
     if (shieldImage) {
       ctx.save();
       ctx.globalAlpha = 0.18 + 0.5 * shieldFrac;
-      const shieldW = width * 1.12;
-      const shieldH = (baseY - topY) * 1.05;
+      const shieldW = width * 1.05;
+      const shieldH = (baseY - topY) * 1.02;
       ctx.drawImage(shieldImage, point.x - shieldW / 2,
         baseY - shieldH, shieldW, shieldH);
       ctx.restore();
     }
   }
 
-  // Luzes de estado em flash. Prioridade: vermelha > amarela > roxa.
-  // Com hostis por perto, os flashes brilham mais fortes deslocados na
-  // direção de onde eles vêm (vetor médio ponderado pela proximidade).
+  // Luzes de estado em flash nas pontas/colunas da estrutura.
+  // Prioridade: vermelha > amarela > roxa (mesma regra de antes).
   const hostiles = (VIEW?.enemies || []).filter(enemy =>
     !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 16);
   const hostileNear = hostiles.some(enemy =>
     Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
-  // Pulso da wave: durante o aviso (e enquanto ele ainda está nascendo) a
-  // luz amarela já aponta a direção de onde ele vem, mesmo sem hostil
-  // perto — antes ela só acendia a ≤8 tiles, quando já era tarde.
   const pulseComing = VIEW?.pulseAngle != null &&
     (VIEW.pulseWarnT > 0 || VIEW.pulseLeft > 0) &&
     (VIEW.phase === "prep" || VIEW.phase === "combat");
@@ -4382,26 +4404,28 @@ function drawBarge(barge) {
       dirY += dy / dist * weight;
     }
     if (pulseComing && !hostileNear) {
-      // Direção do pulso no mundo, sem hostil pra ponderar.
       dirX = Math.cos(VIEW.pulseAngle); dirY = Math.sin(VIEW.pulseAngle);
     }
-    // Mundo -> tela já com a rotação da câmera deste jogador.
     ({ x: dirX, y: dirY } = worldDirToScreen(dirX, dirY, camRot()));
     const dirLen = Math.hypot(dirX, dirY);
     if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
-    const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
-    spots.forEach(([fx, fy], index) => {
-      const alignment = dirLen > 0 ? Math.max(0, fx * dirX + (fy - 0.45) * dirY) : 0;
-      drawFlash(point.x + (fx + dirX * 0.10) * width,
-        topY + (fy + dirY * 0.08) * (baseY - topY),
-        light, Math.max(6, width * 0.022) * (1 + alignment * 1.6),
-        t + index * 1.7);
+    // Pontas das colunas e cantos das crates, em coordenadas da estrutura.
+    const spots = [[0, -4, 2], [0, 4, 2], [-2, -3, 1], [2, -3, 1], [-2, 3, 1], [2, 3, 1]];
+    spots.forEach(([dx, dy, z], index) => {
+      const spot = ws(barge.x + dx, barge.y + dy, z + 0.6);
+      const alignment = dirLen > 0
+        ? Math.max(0, (spot.x - point.x) / width * dirX + (spot.y - point.y) / width * dirY) : 0;
+      drawFlash(spot.x, spot.y - 90 * zoom, light,
+        Math.max(6, width * 0.022) * (1 + alignment * 1.6), t + index * 1.7);
     });
   }
 
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  ctx.strokeText("BARCAÇA", point.x, topY - 14);
   ctx.fillText("BARCAÇA", point.x, topY - 14);
   bar(point.x, topY - 8, barge.hp / barge.maxHp, "#38bdf8");
   if ((barge.maxShield || 0) > 0) {
@@ -4935,7 +4959,14 @@ function render() {
       }
     }]);
   }
-  VIEW.barges.forEach(b => list.push([dk(b.x, b.y), () => drawBarge(b)]));
+  for (const barge of VIEW.barges) {
+    for (const piece of bargePiecesAt(barge)) {
+      if (!visible(Math.floor(piece.x), Math.floor(piece.y))) continue;
+      list.push([depthKey(piece.x, piece.y, camRot()) + piece.z * 0.01,
+        () => drawBargePiece(barge, piece)]);
+    }
+    list.push([dk(barge.x, barge.y), () => NAMEPLATES.push(() => drawBargeOverlay(barge))]);
+  }
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
     const point = ws(p.x, p.y, 0.2);
@@ -5329,7 +5360,7 @@ function drawBargeArrow() {
   const barge = VIEW.barges[me?.base ?? 0] || VIEW.barges[0];
   if (!barge) return;
   const actor = me && actorV(me);
-  const hw = (barge.w || 6) / 2, hd = (barge.d || 8) / 2;
+  const hw = (barge.w || BARGE_W) / 2, hd = (barge.d || BARGE_D) / 2;
   const marker = bargeMarker({
     point: ws(barge.x, barge.y),
     corners: [
@@ -5456,8 +5487,8 @@ function updateHUD(dt) {
       promptText = `${K().interact} Colher cultivo`;
     } else if (view.fertile && ["feeding", "grace", "maturing"].includes(view.fertile.state)) {
       promptText = `🌱 Cultivo: ${view.fertile.timer}s`;
-    } else if (Math.abs(active.x - barge.x) < (barge.w || 6) / 2 + 1.6
-      && Math.abs(active.y - barge.y) < (barge.d || 8) / 2 + 1.6) {
+    } else if (Math.abs(active.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
+      && Math.abs(active.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6) {
       promptText = me.mode === "pilot"
         ? `${K().interact} Terminal da barcaça`
         : `${K().toggle} Sair do mecha para usar a barcaça`;
@@ -5666,12 +5697,14 @@ function renderTerminalWeapons() {
       label.textContent = `${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "weapon-remove";
       remove.textContent = "Remover";
       remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
       row.append(remove);
       card.append(row);
     });
     const select = document.createElement("button");
+    select.type = "button"; select.className = "config-select";
     select.textContent = index === termConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = index === termConfigIndex;
     select.onclick = () => { termConfigIndex = index; termWeaponsSignature = ""; renderTerminalWeapons(); };

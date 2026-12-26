@@ -2,6 +2,7 @@ import { UPG } from "./config.js";
 import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
 import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
+import { BARGE_W, BARGE_D } from "./barge-structure.js";
 
 // ===== Pacote B (regras de movimento e carcaças) =====
 // Valores assumidos, ajustáveis aqui num lugar só (aguardando o Ygor):
@@ -136,7 +137,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: 6, d: 8, novelty: false, cd: 0,
+    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: BARGE_W, d: BARGE_D, novelty: false, cd: 0,
     shield: 1000, maxShield: 1000, shieldCd: 0
   }));
 
@@ -291,12 +292,12 @@ export function currentWeaponKindOf(ctx, player) {
   return player.mode === "mecha" ? "ranged" : "melee";
 }
 
-// Altura do convés da barcaça: quem pula e pousa sobre o footprint 6x8
+// Altura do convés da barcaça: quem pula e pousa sobre o footprint 5x9
 // fica em cima dela (z = DECK_Z) e pode andar pelo convés e descer.
 export const DECK_Z = 1.1;
 export function overBargeDeck(barge, actor) {
-  return Math.abs(actor.x - barge.x) < (barge.w || 6) / 2
-    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2;
+  return Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2
+    && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2;
 }
 
 // ============== Atualização do mundo ==============
@@ -694,8 +695,8 @@ function updatePlayer(ctx, player, dt) {
   {
     const barge = G.barges[player.base];
     const actor = inMecha ? player : player.pilot;
-    if (barge && Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + 3
-      && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + 3
+    if (barge && Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2 + 3
+      && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2 + 3
       && ((barge.shieldCd || 0) <= 0 || barge.shield >= barge.maxShield)) {
       player.energy = Math.min(player.maxEnergy || 150, (player.energy || 0) + 20 * dt);
     }
@@ -2010,7 +2011,7 @@ function L(ctx, id) {
 function updateBarges(ctx, dt) {
   const { G, MAP } = ctx;
   G.barges.forEach((barge, index) => {
-    barge.w = 6; barge.d = 8; // tamanho fixo 6x8, sem crescer por jogadores
+    barge.w = BARGE_W; barge.d = BARGE_D; // footprint da estrutura de blocos 5x9, sem crescer por jogadores
     barge.maxHp = 5000 + 500 * L(ctx, "barge");
     barge.hp = Math.min(barge.hp, barge.maxHp);
     // Escudo da barcaça: regenera após 2s sem tomar dano.
@@ -2042,8 +2043,8 @@ function updateBarges(ctx, dt) {
 
 function nearBarge(ctx, actor, extra) {
   return ctx.G.barges.find(barge =>
-    Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + extra
-    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + extra);
+    Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2 + extra
+    && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2 + extra);
 }
 
 function nearestEnemy(ctx, actor, radius) {
@@ -2587,9 +2588,9 @@ function updateLoot(ctx, dt) {
       }
     }
     for (const barge of G.barges) {
-      // Distância até a borda do retângulo 6x8 (0 dentro do casco).
-      const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || 6) / 2, 0);
-      const rectDy = Math.max(Math.abs(carcass.y - barge.y) - (barge.d || 8) / 2, 0);
+      // Distância até a borda do retângulo 5x9 (0 dentro do casco).
+      const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || BARGE_W) / 2, 0);
+      const rectDy = Math.max(Math.abs(carcass.y - barge.y) - (barge.d || BARGE_D) / 2, 0);
       const distance = Math.hypot(rectDx, rectDy);
       const centerDistance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       if (distance < (carcass.by ? 1.4 : 0.9)) {
@@ -4373,7 +4374,7 @@ export function pack(ctx) {
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp,
       shield: Math.round(b.shield || 0), maxShield: b.maxShield || 1000,
-      w: b.w || 6, d: b.d || 8, novelty: !!b.novelty })),
+      w: b.w || BARGE_W, d: b.d || BARGE_D, novelty: !!b.novelty })),
 
     splats: (G.splats || []).map(s => ({
       x: r2(s.x),

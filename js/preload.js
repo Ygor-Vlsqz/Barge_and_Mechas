@@ -1,3 +1,5 @@
+import { bargeSpritePaths } from "./barge-structure.js";
+
 // Pré-carregamento de assets: lobby e fase.
 // Objetivo: nada pipocar carregando na tela. As listas são derivadas das
 // definições reais (MECHS, WEAPONS, mapa gerado), nunca de uma lista solta
@@ -20,7 +22,7 @@ export function lobbyPreloadPaths({ mechs, weapons }) {
   }
   for (const weapon of Object.values(weapons || {})) critical.push(weapon.sprite);
   critical.push(
-    "sprites/actors/barge.svg",
+    ...bargeSpritePaths(),
     "sprites/objects/crate-small.png",
     "sprites/objects/crate-medium.png",
     "sprites/objects/crate-wide.png",
@@ -71,7 +73,7 @@ export function phasePreloadPaths({ map, weapons, fishPrefix = "sprites/actors/e
     actors.push(`${fishPrefix}${color}.png`, `${fishPrefix}${color}_outline.png`,
       `${fishPrefix}${color}_skeleton.png`, `${fishPrefix}${color}_skeleton_outline.png`);
   }
-  actors.push(`${fishPrefix}grey.png`, "sprites/actors/barge.svg");
+  actors.push(`${fishPrefix}grey.png`, ...bargeSpritePaths());
 
   const effects = [];
   for (const weapon of Object.values(weapons || {})) effects.push(weapon.bulletSprite);
