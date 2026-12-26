@@ -29,8 +29,6 @@ canvas {
 
 button {
   user-select: none;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .hide {
@@ -187,19 +185,19 @@ button:disabled {
   font-weight: 700;
 }
 #mech-paint .paint-region .color-swatch {
-  width: 48px;
-  height: 48px;
-  flex: 0 0 48px;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
 }
 /* Quadrado colorido + dropdown na mesma linha; os dois abrem as opções. */
 #mech-paint .paint-region button[data-paint-pick] {
   flex: 1;
   min-width: 90px;
-  min-height: 48px;
+  min-height: 42px;
 }
 #mech-paint .paint-region button[data-paint-buy] {
   flex: 1 0 100%;
-  min-height: 48px;
+  min-height: 42px;
 }
 #mech-paint button[data-pack-buy].owned {
   border-color: #22c55e;
@@ -246,7 +244,7 @@ button:disabled {
 .color-swatch {
   display: inline-block;
   width: 64px;
-  height: 48px;
+  height: 44px;
   flex: 0 0 64px;
   padding: 0;
   border: 2px solid #e2e8f0;
@@ -305,16 +303,42 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 }
 .weapon-stats { display: flex; flex-direction: column; gap: 1px; margin: 4px 0; }
 .arsenal-card { display: flex; flex-direction: column; gap: 6px; }
-.arsenal-card button { min-height: 48px; }
+.weapon-blueprint { background:
+  linear-gradient(#10306e 1px, transparent 1px),
+  linear-gradient(90deg, #10306e 1px, transparent 1px), #081f56;
+  background-size: 28px 28px; border: 2px solid #dbeafe; border-radius: 6px;
+  padding: 10px; text-align: center; color: #fff; cursor: pointer; }
+.weapon-blueprint-name { font-size: clamp(20px, 6vw, 34px); font-weight: 900;
+  letter-spacing: 2px; text-align: center; }
+.weapon-blueprint-type { font-weight: 800; letter-spacing: 3px; text-align: left; }
+.weapon-3d-stage { height: 180px; display: flex; align-items: center;
+  justify-content: center; }
+.weapon-3d-stage .weapon-icon { width: 96px; height: 96px; }
+.weapon-3d-canvas { width: 100%; height: 100%; display: block; }
+.weapon-3d-spin { cursor: pointer; }
+.crystal-slots { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+.weapon-blueprint .crystal-slots { justify-content: center; }
+.crystal-slot { width: 18px; height: 18px; transform: rotate(45deg);
+  border: 2px dashed rgba(219,234,254,.75); border-radius: 3px;
+  background: transparent; display: inline-block; }
+.crystal-slot.filled { border-style: solid; border-color: #fff;
+  box-shadow: 0 0 8px rgba(255,255,255,.55); }
+.gland-slot { width: 18px; height: 18px; border-radius: 50%;
+  border: 2px dashed rgba(187,247,208,.8); background: transparent;
+  display: inline-block; margin-left: 6px; }
+.gland-slot.filled { border-style: solid; border-color: #fff;
+  background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,.7); }
+
+.arsenal-card button { min-height: 40px; }
 .crystal-picks { display: flex; flex-wrap: wrap; gap: 6px; }
-.crystal-picks select { flex: 1 1 30%; min-height: 48px; min-width: 0; }
+.crystal-picks select { flex: 1 1 30%; min-height: 40px; min-width: 0; }
 details.crystal-picks { display: block; }
-details.crystal-picks summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; color: #bae6fd; }
+details.crystal-picks summary { cursor: pointer; min-height: 40px; padding: 8px 0; font-weight: 700; color: #bae6fd; }
 /* Lista individual de cristais: busca, organizar e cada peça. */
 .crystal-browser { display: grid; gap: 6px; margin: 6px 0; }
 .crystal-controls { display: flex; flex-wrap: wrap; gap: 6px; }
-.crystal-controls input[type="search"] { flex: 2 1 180px; min-height: 48px; min-width: 0; }
-.crystal-controls select { flex: 1 1 140px; min-height: 48px; min-width: 0; }
+.crystal-controls input[type="search"] { flex: 2 1 180px; min-height: 40px; min-width: 0; }
+.crystal-controls select { flex: 1 1 140px; min-height: 40px; min-width: 0; }
 .crystal-browser-head { font-weight: 700; color: #bae6fd; }
 .crystal-list { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
 .crystal-row {
@@ -329,7 +353,7 @@ button.crystal-row { cursor: pointer; }
 .crystal-main { flex: 1; min-width: 0; }
 .crystal-main .copy-sub { display: block; color: #93c5fd; font-size: 13px; }
 .crystal-check { color: #4ade80; font-weight: 900; font-size: 20px; min-width: 22px; text-align: center; }
-.crystal-name-input { min-height: 48px; max-width: 180px; }
+.crystal-name-input { min-height: 38px; max-width: 180px; }
 /* Partes de mob: cada uma no seu quadrinho, grade compacta. */
 .parts-title { margin-top: 8px; font-weight: 700; color: #bae6fd; }
 .parts-grid {
@@ -370,37 +394,25 @@ button.crystal-row { cursor: pointer; }
 }
 .mech-stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
 .bonus-up { color: #4ade80; font-weight: 800; }
-#vault-upgrades button { margin: 0 8px 8px 0; min-height: 48px; padding: 10px 14px; }
+#vault-upgrades button { margin: 0 6px 6px 0; min-height: 40px; }
 /* Cópias únicas de arma: cada uma clicável, com os cristais dela. */
 .copy-list { display: grid; gap: 6px; }
 .weapon-copy {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  text-align: left; min-height: 60px; cursor: pointer; padding: 8px 10px;
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  text-align: left; min-height: 48px; cursor: pointer;
 }
-.weapon-copy:active, .weapon-row .weapon-open:active { border-color: #fbbf24; background: #172554; transform: scale(.99); }
 .weapon-copy .weapon-icon { width: 36px; height: 36px; flex: 0 0 36px; }
 .weapon-copy .copy-main { flex: 1; min-width: 0; }
 .weapon-copy .copy-sub { display: block; color: #93c5fd; font-size: 13px; }
 .weapon-row { display: flex; align-items: center; gap: 8px; }
 .weapon-row .weapon-open {
-  flex: 1; display: flex; align-items: center; gap: 10px;
-  text-align: left; min-height: 60px; cursor: pointer; min-width: 0; padding: 8px 10px;
+  flex: 1; display: flex; align-items: center; gap: 8px;
+  text-align: left; min-height: 44px; cursor: pointer; min-width: 0;
 }
-.weapon-row .weapon-remove {
-  flex: 0 0 auto; min-width: 104px; min-height: 56px; padding: 10px 14px;
-  font-size: 15px; font-weight: 800; cursor: pointer;
-  border-color: #b91c1c; background: #450a0a; color: #fecaca;
-}
-.weapon-row .weapon-remove:active { background: #7f1d1d; border-color: #f87171; transform: scale(.97); }
-.config-select { width: 100%; min-height: 52px; margin-top: 8px; padding: 12px;
-  font-size: 15px; font-weight: 800; cursor: pointer; }
-.config-select:active:not(:disabled) { border-color: #fbbf24; color: #fde68a; transform: scale(.99); }
 .weapon-row .weapon-icon { width: 36px; height: 36px; flex: 0 0 36px; }
 #weapon-detail { z-index: 45; }
 #weapon-detail .box { width: min(480px, 94vw); }
 #weapon-detail h2 { margin: 0; font-size: 19px; }
-#weapon-detail button { min-height: 52px; padding: 12px 14px; font-size: 15px; font-weight: 700; cursor: pointer; }
-#weapon-detail button:active:not(:disabled) { border-color: #fbbf24; transform: scale(.99); }
 #mech-paint-status {
   margin: 0;
   color: #cbd5e1;
@@ -433,19 +445,21 @@ button.crystal-row { cursor: pointer; }
   box-shadow: 0 6px 22px rgba(0,0,0,.5), inset 0 0 18px rgba(56,189,248,.08);
   backdrop-filter: blur(5px);
 }
-/* Onda: painel lateral esquerdo, centro vertical (Ygor, 2026-12-25) —
-   fora da barra de cima, longe dos sticks (embaixo) e da config (topo). */
-#h-wave { position: fixed; left: calc(max(0px, env(safe-area-inset-left, 0px)) + 38px); top: 50%;
-  transform: translateY(-50%); width: min(196px, 40vw); z-index: 40; pointer-events: none;
+/* Onda: canto SUPERIOR DIREITO (Ygor, 2026-12-26), abaixo do botão de
+   tela cheia — longe dos sticks (embaixo) e da config (centro do topo). */
+#h-wave { position: fixed; right: calc(max(0px, env(safe-area-inset-right, 0px)) + 8px);
+  top: calc(max(8px, env(safe-area-inset-top, 0px)) + 56px);
+  width: min(196px, 40vw); z-index: 40; pointer-events: none;
   display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left;
   transition: transform .28s ease, opacity .28s ease, visibility 0s; }
-#h-wave.collapsed { transform: translate(calc(-100% - 48px), -50%); opacity: 0;
+#h-wave.collapsed { transform: translate(calc(100% + 48px), 0); opacity: 0;
   visibility: hidden; transition: transform .28s ease, opacity .28s ease, visibility 0s .28s; }
-/* Aba do painel da onda: sempre visível na borda esquerda, centro vertical,
-   longe do stick esquerdo (embaixo). Clicar recolhe, clicar de novo volta. */
-#b-wave-toggle { position: fixed; left: max(0px, env(safe-area-inset-left, 0px)); top: 50%;
-  transform: translateY(-50%); width: 32px; height: 64px; z-index: 41; pointer-events: auto;
-  border-radius: 0 12px 12px 0; border: 1px solid rgba(56,189,248,.55); border-left: none;
+/* Aba do painel da onda: borda direita, abaixo do tela cheia.
+   Clicar recolhe, clicar de novo volta. */
+#b-wave-toggle { position: fixed; right: max(0px, env(safe-area-inset-right, 0px));
+  top: calc(max(8px, env(safe-area-inset-top, 0px)) + 56px);
+  width: 32px; height: 64px; z-index: 41; pointer-events: auto;
+  border-radius: 12px 0 0 12px; border: 1px solid rgba(56,189,248,.55); border-right: none;
   background: linear-gradient(160deg, rgba(16,28,52,.9), rgba(6,10,22,.85));
   color: #bae6fd; font-size: 24px; line-height: 1; cursor: pointer; padding: 0;
   box-shadow: 4px 4px 16px rgba(0,0,0,.45); touch-action: manipulation;
@@ -478,10 +492,11 @@ button.crystal-row { cursor: pointer; }
 #h-loot:empty, #h-me:empty { display: none; }
 #h-loot .res-chip { background: rgba(6,10,22,.55); padding: 2px 8px; font-size: 13px; }
 #h-loot .res-chip b { font-size: 15px; }
-.hm-row { display: flex; align-items: center; gap: 8px; margin: 3px 0; font-size: 12px; font-weight: 700; color: #dbeafe; }
-.hm-row .hm-name { flex: 0 0 86px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hm-row { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; font-size: 12px; font-weight: 700; color: #dbeafe; }
+.hm-head { display: flex; justify-content: space-between; align-items: baseline; }
+.hm-row .hm-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hm-row .hm-val { flex: 0 0 auto; color: #fff; }
-.hm-bar { flex: 1; height: 9px; border-radius: 999px; background: rgba(255,255,255,.13); overflow: hidden; }
+.hm-bar { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,.13); overflow: hidden; }
 .hm-bar i { display: block; height: 100%; border-radius: 999px; transition: width .25s ease; }
 .hm-bar.hp i { background: linear-gradient(90deg, #16a34a, #4ade80); }
 .hm-bar.hp.low i { background: linear-gradient(90deg, #b91c1c, #ef4444); }
@@ -498,13 +513,14 @@ button.crystal-row { cursor: pointer; }
   .hud-plate { padding: 6px 9px; border-radius: 12px; }
   .hw-num b { font-size: 27px; }
   .hw-main { font-size: 16px; }
-  .hm-row .hm-name { flex-basis: 70px; }
 }
 @media (max-width: 640px) { #h-wave { width: min(158px, 42vw); } }
-@media (max-height: 500px) { /* celular deitado: header baixinho */
+@media (max-height: 500px) { /* celular deitado: header baixinho, ZERO sobreposição */
   #h-wave { width: min(168px, 30vw); gap: 3px; padding: 6px 9px; }
   #h-wave .hw-num b { font-size: 24px; }
-  #hud { width: min(300px, calc(100vw - 76px)); }
+  #hud { width: min(232px, calc(100vw - 76px)); }
+  #h-me { display: grid; grid-template-columns: 1fr 1fr; column-gap: 10px; }
+  #h-me .hm-chips, #h-me .hm-respawn { grid-column: 1 / -1; }
   .hw-num b { font-size: 24px; }
   .hm-row { margin: 2px 0; }
   .hm-bar { height: 7px; }
@@ -560,7 +576,7 @@ button.crystal-row { cursor: pointer; }
 #lobby > .box.hangar-box { width: min(980px, 96vw); max-height: 96vh; }
 #hangar-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 #hangar-top h1 { margin: 0; font-size: 26px; letter-spacing: .04em; }
-#hangar-top #in-name { flex: 1 1 160px; min-height: 48px; }
+#hangar-top #in-name { flex: 1 1 160px; min-height: 40px; }
 #hangar-res { margin-left: auto; }
 #hangar-main { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 12px; align-items: stretch; }
 #hangar-stage { position: relative; text-align: center; border: 1px solid #2b3a5c; border-radius: 18px;
@@ -570,9 +586,9 @@ button.crystal-row { cursor: pointer; }
 #hangar-stage #mech-paint-preview canvas { max-width: min(460px, 62vw); }
 #hangar-stage #mech-info { font-weight: 700; color: #dbeafe; margin: 4px 0 8px; }
 .hangar-mech-label { display: block; color: #93c5fd; font-weight: 700; margin-bottom: 4px; }
-#hangar-stage #sel-mech { width: min(320px, 100%); min-height: 52px; font-size: 16px; }
+#hangar-stage #sel-mech { width: min(320px, 100%); min-height: 44px; font-size: 16px; }
 .hangar-arrow { position: absolute; top: 42%; transform: translateY(-50%); z-index: 2;
-  width: 52px; height: 52px; border-radius: 50%; border: 1px solid #475569;
+  width: 46px; height: 46px; border-radius: 50%; border: 1px solid #475569;
   background: #0f172acc; color: #e2e8f0; font-size: 26px; cursor: pointer; }
 #hangar-prev { left: 6px; } #hangar-next { right: 6px; }
 #hangar-dots { display: flex; gap: 7px; justify-content: center; margin-top: 10px; }
@@ -580,42 +596,36 @@ button.crystal-row { cursor: pointer; }
 .hangar-dot.on { background: #fbbf24; box-shadow: 0 0 10px #fbbf24; }
 .hangar-dot.locked { opacity: .35; }
 #hangar-rail { display: flex; flex-direction: column; gap: 10px; }
-#hangar-rail button { flex: 1; min-height: 64px; border-radius: 16px; border: 1px solid #475569; background: #0f172ad9;
+#hangar-rail button { flex: 1; border-radius: 16px; border: 1px solid #475569; background: #0f172ad9;
   color: #e2e8f0; font-size: 12px; font-weight: 800; cursor: pointer; padding: 10px 4px; }
 #hangar-rail button:active, #hangar-rail button:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; color: #fde68a; }
 #hangar-rail .rail-ico { display: block; font-size: 26px; margin-bottom: 4px; }
 #hangar-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
   background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
   padding: 18px 16px 24px; overflow-y: auto; box-shadow: -30px 0 60px #000a; }
-#hangar-panel-close { position: absolute; top: 10px; right: 10px; width: 52px; height: 52px; border-radius: 50%;
+#hangar-panel-close { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%;
   border: 1px solid #475569; background: #1e293b; color: #fff; font-size: 17px; cursor: pointer; }
-#hangar-panel h2 { margin: 0 58px 4px 0; font-size: 22px; }
+#hangar-panel h2 { margin: 0 44px 4px 0; font-size: 22px; }
 .hangar-panel-sub { color: #93c5fd; margin: 0 0 14px; font-size: 14px; }
 .hangar-config { margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
 .hangar-config.sel { border: 1px solid #fbbf24; box-shadow: 0 0 18px #fbbf2444; }
-.hangar-slots { display: flex; gap: 14px 12px; flex-wrap: wrap; }
-.hangar-slot-col { display: flex; flex-direction: column; align-items: stretch; width: 78px; }
-.hangar-slot { width: 78px; height: 80px; border-radius: 14px; border: 2px dashed #475569; background: #0a1122;
+.hangar-slots { display: flex; gap: 10px; flex-wrap: wrap; }
+.hangar-slot-col { display: flex; flex-direction: column; align-items: center; width: 76px; }
+.hangar-slot { width: 68px; height: 68px; border-radius: 14px; border: 2px dashed #475569; background: #0a1122;
   display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 4px; }
-.hangar-slot:active { border-color: #fbbf24; background: #172554; transform: scale(.96); }
-.hangar-slot:focus-visible, .hangar-remove:focus-visible, .hangar-tray-item:focus-visible {
-  outline: 3px solid #fbbf24; outline-offset: 2px; }
 .hangar-slot.full { border-style: solid; border-color: #64748b; }
 .hangar-slot .weapon-icon { width: 52px; height: 52px; object-fit: contain; image-rendering: pixelated; font-size: 34px; }
 .hangar-plus { font-size: 30px; color: #94a3b8; }
-.hangar-slot-name { font-size: 12px; min-height: 30px; color: #cbd5e1; text-align: center; margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
-.hangar-remove { width: 100%; min-height: 52px; margin-top: 8px; padding: 12px 6px;
-  font-size: 15px; font-weight: 800; cursor: pointer; border-radius: 12px;
-  border-color: #b91c1c; background: #450a0a; color: #fecaca; }
-.hangar-remove:active { background: #7f1d1d; border-color: #f87171; transform: scale(.96); }
-.hangar-tray { display: flex; flex-direction: column; gap: 10px; }
+.hangar-slot-name { font-size: 11px; color: #cbd5e1; text-align: center; margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.hangar-remove { font-size: 11px; padding: 3px 8px; margin-top: 3px; }
+.hangar-tray { display: flex; flex-direction: column; gap: 8px; }
 .hangar-tray-title { color: #93c5fd; font-size: 13px; font-weight: 700; }
-.hangar-tray-item { display: flex; align-items: center; gap: 12px; text-align: left; border-radius: 12px;
-  border: 1px solid #334155; background: #0f1a30; color: #e2e8f0; padding: 12px; cursor: pointer; min-height: 68px; font-size: 15px; }
-.hangar-tray-item:active { border-color: #fbbf24; background: #172554; transform: scale(.99); }
-.hangar-tray-item .weapon-icon { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; font-size: 28px; }
+.hangar-tray-item { display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 12px;
+  border: 1px solid #334155; background: #0f1a30; color: #e2e8f0; padding: 8px; cursor: pointer; min-height: 56px; }
+.hangar-tray-item:active { border-color: #fbbf24; }
+.hangar-tray-item .weapon-icon { width: 42px; height: 42px; object-fit: contain; image-rendering: pixelated; font-size: 28px; }
 .hangar-tray-item .copy-sub { display: block; color: #93c5fd; font-size: 12px; }
-.hangar-big { width: 100%; min-height: 56px; padding: 14px; border: none; border-radius: 14px; font-size: 16px; font-weight: 800;
+.hangar-big { width: 100%; padding: 14px; border: none; border-radius: 14px; font-size: 16px; font-weight: 800;
   background: linear-gradient(180deg, #fbbf24, #d97706); color: #1c1005; cursor: pointer; }
 #hangar-looks { border: 1px solid #2b3a5c; border-radius: 16px; padding: 12px; }
 #hangar-looks #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
@@ -624,9 +634,9 @@ button.crystal-row { cursor: pointer; }
   background: linear-gradient(180deg, #4ade80, #16a34a); color: #04150a; cursor: pointer; box-shadow: 0 10px 30px #16a34a55; }
 #hangar-play #b-host { flex: 1; padding: 18px; border-radius: 20px; font-size: 17px; font-weight: 800;
   background: #1e3a5f; color: #dbeafe; border: 1px solid #3b82f6; cursor: pointer; }
-#hangar-join input { flex: 1; min-height: 52px; text-transform: uppercase; }
-#hangar-join button { min-height: 52px; padding: 0 20px; }
-#hangar-settings summary { cursor: pointer; color: #93c5fd; font-weight: 700; min-height: 48px; display: flex; align-items: center; padding: 10px 0; }
+#hangar-join input { flex: 1; min-height: 44px; text-transform: uppercase; }
+#hangar-join button { min-height: 44px; padding: 0 18px; }
+#hangar-settings summary { cursor: pointer; color: #93c5fd; font-weight: 700; padding: 6px 0; }
 #hangar-settings { display: flex; flex-direction: column; gap: 8px; }
 .hangar-spark { position: fixed; z-index: 60; pointer-events: none; font-size: 18px; animation: hangarSparkFly .8s ease-out forwards; }
 @keyframes hangarSparkFly { to { transform: translate(var(--dx), var(--dy)) scale(.3) rotate(160deg); opacity: 0; } }
@@ -681,6 +691,7 @@ button.crystal-row { cursor: pointer; }
   </fieldset>
 </template>
 
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script type="module" src="js/game.js"></script>
 </body>

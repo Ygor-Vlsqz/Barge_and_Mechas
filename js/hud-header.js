@@ -17,6 +17,24 @@ export function waveHeaderModel(view = {}) {
       pulseIndex, pulseCount
     };
   }
+  if (view.phase === "boarding") {
+    const waiting = view.travel?.waiting || [];
+    return {
+      wave, phase: "boarding", phaseLabel: "Embarque",
+      main: waiting.length ? `Falta${waiting.length > 1 ? "m" : ""}: ${waiting.join(", ")}` : "Todos a bordo",
+      sub: "vão andando até a barcaça",
+      frac: 0, tone: "vote", enemies: null,
+      pulseIndex, pulseCount
+    };
+  }
+  if (view.phase === "travel") {
+    return {
+      wave, phase: "travel", phaseLabel: "Viagem",
+      main: "A caminho", sub: "fiquem no convés",
+      frac: 0, tone: "prep", enemies: null,
+      pulseIndex, pulseCount
+    };
+  }
   if (view.phase === "vote") {
     return {
       wave, phase: "vote", phaseLabel: "Votação",
@@ -55,6 +73,12 @@ export function installWavePanelToggle(doc = globalThis.document, storage) {
   if (!panel || !btn || btn.dataset?.wired) return null;
   if (storage === undefined) { try { storage = globalThis.localStorage; } catch { storage = null; } }
   let collapsed = wavePanelCollapsed(storage);
+  // Celular deitado (tela baixa): sem preferência salva, começa recolhido
+  // pra NADA sobrepor os botões de skill (regra do Ygor 2026-12-26).
+  try {
+    if (storage?.getItem(WAVE_PANEL_KEY) == null
+        && (globalThis.innerHeight || 999) <= 500) collapsed = true;
+  } catch { /* segue o padrão */ }
   const apply = () => {
     panel.classList.toggle("collapsed", collapsed);
     panel.setAttribute("aria-hidden", collapsed ? "true" : "false");

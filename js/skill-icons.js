@@ -62,3 +62,13 @@ export function skillIconUrl(mechType, n, buffType = null) {
 }
 
 export const SKILL_ICON_AUTHORS = [...new Set(Object.values(SKILL_ICONS).map(i => i.author))];
+
+// Ícones utilitários do HUD (game-icons.net, CC BY 3.0, autores acima):
+// Q = pegar (mão "Grab" do Lorc), E = soltar (a mesma mão invertida,
+// como quem abre e deixa cair). R/T reusam a seta que estava no E,
+// girada/flipada — ver pc-hud/mobile-hud.
+export const HUD_ICONS = {
+  grab: SKILL_ICONS.grab,
+  drop: SKILL_ICONS.grab
+};
+export function hudIconUrl(name) { return HUD_ICONS[name]?.url || null; }

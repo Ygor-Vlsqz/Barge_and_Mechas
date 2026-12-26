@@ -12,7 +12,6 @@ import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
 import { trackedEnemies, edgePoint, bargeMarker } from "./enemy-tracker.js";
-import { BARGE_W, BARGE_D, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import { waveHeaderModel, barFrac, installFullscreenButton, installWavePanelToggle } from "./hud-header.js";
 import { loadDevState, saveDevState, clearDevState, activeDevFlags } from "./dev-state.js";
 import { applyDecorHp, decorBroken } from "./decor-hp.js";
@@ -20,6 +19,8 @@ import { checkerTile, FOLIAGE_SHEET } from "./checkerboard.js";
 import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
+import { spriteUrl } from "./svg-sprites.js";
+import { hasWeapon3D, mountWeapon3D, unmountWeapon3D } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
 import {
   normalizeCamRot, rotatedDirLetter, worldToScreen, screenToWorld,
@@ -60,9 +61,14 @@ import {
 } from "./config.js";
 import {
   createGameState, updateWorld, pack, rockPassableForMech,
-  spawnEnemy, buy, onBlueprint,
-  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, accelerateCraft, startWave
+  spawnEnemy, buy, onBlueprint, collectAllLoot,
+  handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, cancelTravel, accelerateCraft, startWave
 } from "./world.js";
+import {
+  VISITED_WORLDS_KEY, generateWorldChoices, normalizeWorld, worldForBiome,
+  parseVisitedWorlds, upsertVisitedWorld, shouldSaveWorld,
+  mergeBiomeMat, biomeMatTotal, biomeMatEntries
+} from "./worlds.js";
 
 
 // Câmera e zoom precisam ser acessíveis ao input manager
@@ -92,7 +98,7 @@ const PAINT_CACHE = new Map();
 const PAINT_MISSING_WARNED = new Set();
 
 const S = {
-  myId: "host", online: false, isHost: true, code: null, roster: [],
+  myId: "host", online: false, isHost: true, code: null, roster: [], world: null,
   device: "pc", inputMode: "keyboard", selectedMech: "Watcher", paused: false,
   dev: { on: false, freeze: false, god: false, oneshot: false, nums: false, hitbox: false, fps: false,
     allowClients: false, allowedByHost: false }
@@ -120,6 +126,8 @@ vault.diag = Number(vault.diag) || 0;
 vault.wildDiag = Number(vault.wildDiag) || 0;
 vault.diagFragments = { S: 0, M: 0, L: 0, X: 0, ...(vault.diagFragments || {}) };
 vault.mobParts = vault.mobParts || {};
+vault.biomeMat = mergeBiomeMat({}, vault.biomeMat); // material por bioma (30% da coleta)
+delete vault.worlds; // mundo visitado NÃO fica no cofre (registro separado)
 vault.unlockedWeapons = Array.isArray(vault.unlockedWeapons) ? vault.unlockedWeapons : [];
 vault.arsenal = vault.arsenal && typeof vault.arsenal === "object" ? vault.arsenal : {};
 if (!vault.arsenal["blaster-a"]) vault.arsenal["blaster-a"] = 1;
@@ -188,9 +196,25 @@ function persistSelectedMech() {
   saveVault();
 }
 const saveVault = () => localStorage.setItem(ACTIVE_SAVE_KEY, JSON.stringify(vault));
+// Mundos visitados ("Revisitar mundo"): registro local SEPARADO do
+// cofre (Ygor 2026-12-26). Entra ao extrair com 12+ ondas.
+const VISITED_KEY = TEST_MODE ? VISITED_WORLDS_KEY + "_testes" : VISITED_WORLDS_KEY;
+const loadVisitedWorlds = () => {
+  try { return parseVisitedWorlds(localStorage.getItem(VISITED_KEY)); }
+  catch { return []; }
+};
+function recordVisitedWorld(world, wave) {
+  const before = loadVisitedWorlds();
+  const after = upsertVisitedWorld(before, world, wave);
+  if (after.length !== before.length || after[0]?.code !== before[0]?.code) {
+    try { localStorage.setItem(VISITED_KEY, JSON.stringify(after)); } catch {}
+    return normalizeWorld(world);
+  }
+  return null;
+}
 saveVault(); // persiste a migração dos cristais (cor sorteada uma vez só)
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
-  mat: vault.mat, diag: vault.diag, wildDiag: vault.wildDiag,
+  mat: vault.mat, biomeMat: vault.biomeMat, diag: vault.diag, wildDiag: vault.wildDiag,
   diagFragments: vault.diagFragments, mobParts: vault.mobParts,
   unlockedWeapons: vault.unlockedWeapons
 }));
@@ -242,6 +266,7 @@ function saveInventory(inventory, craftedWeapons = [], defeat = false, pendingDi
   if (!inventory) return;
   if (!defeat) {
     vault.mat += Number(inventory.mat) || 0;
+    mergeBiomeMat(vault.biomeMat, inventory.biomeMat);
     vault.diag += Number(inventory.diag) || 0;
     for (const [key, value] of Object.entries(inventory.mobParts || {})) {
       vault.mobParts[key] = (vault.mobParts[key] || 0) + (Number(value) || 0);
@@ -296,6 +321,7 @@ cv.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY
 const WEAPON_SIZE_COSTS = { small: 2, medium: 3, large: 4, giant: 5 };
 const DIAGRAM_SPRITES = { upgrade: "sprites/objects/crate-small.png", weapon: "sprites/objects/crate-medium.png", wild: "sprites/objects/crate-wide.png" };
 
+const BARGE_SPRITE = "sprites/actors/barge.svg";
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1.5;
@@ -324,12 +350,20 @@ function getGameCtx() {
     blocked, fixPos, pushOut, move,
     mechWidth,
     fx, say, extracted, showEnd, saveInventory,
+    genRoomCode: length => genCode(length),
+    // Subgrupo que extraiu sai do roster da sala; grupo inteiro
+    // (mode "all") mantém sala/roster pra voltar junto pro lobby.
+    onExtractionGroup: (leavingIds, stayingIds, mode) => {
+      if (mode !== "subset") return;
+      S.roster = S.roster.filter(item => !leavingIds.includes(item.id));
+      syncRoster();
+    },
     leafBurst: (deco, broke) => spawnLeaves(FALLING_LEAVES, deco, { broke }),
     onNewMap: (seed, biome, travel) => {
       MAP = generateMap(BASE, G.players.length, seed, biome);
       preloadPhase(MAP);
       G.barges = MAP.bases.map(base => ({ x: base.barge.x, y: base.barge.y,
-        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: BARGE_W, d: BARGE_D, novelty: !!G.barges[0]?.novelty, cd: 0,
+        hp: Math.min(G.barges[0]?.hp ?? 5000, 5000 + 500 * (G.lvl.barge || 0)), maxHp: 5000 + 500 * (G.lvl.barge || 0), w: 6, d: 8, novelty: !!G.barges[0]?.novelty, cd: 0,
         shield: G.barges[0]?.shield ?? 1000, maxShield: 1000, shieldCd: G.barges[0]?.shieldCd || 0 }));
       G.players.forEach((player, index) => {
         const spawn = MAP.bases[Math.floor(index / 4) % MAP.bases.length].spawns[index % 4];
@@ -348,7 +382,7 @@ const IMG = new Map();
 function img(file) {
   if (!IMG.has(file)) {
     const image = new Image();
-    image.src = encodeURI(file);
+    image.src = encodeURI(spriteUrl(file));
     IMG.set(file, image);
   }
   const image = IMG.get(file);
@@ -968,6 +1002,78 @@ function weaponIconBox(def, owned, equipped) {
   box.append(badge);
   return box;
 }
+// Blueprint 3D (fabricação): folha azul, nome grande no centro em
+// cima, arma de lado em linhas brancas, tipo embaixo. Só a arma
+// selecionada monta o canvas 3D (um renderer reaproveitado).
+const weaponTypeLabel = def => def.kind === "melee" ? "CORPO A CORPO"
+  : { P: "PISTOLA", S: "PISTOLA", M: "ARMA MÉDIA", L: "ARMA GRANDE", X: "ARMA EXALTADA" }[def.size] || "ARMA";
+
+// Slots de cristal da arma: 3 encaixes de cristal + 1 de glândula.
+// Vazio = contorno tracejado; ocupado = preenchido na cor do cristal
+// (hoje a cor vem da qualidade; cristal com cor própria usa ela).
+const CRYSTAL_SLOT_COLORS = {
+  vermelho: "#e11d48", azul: "#2563eb", amarelo: "#eab308",
+  verde: "#16a34a", roxo: "#9333ea", laranja: "#ea580c",
+  opala: "#f0abfc", obsidiana: "#232733", opaco: "#6b7280", agata: "#d97706",
+  aspero: "#9aa3b2", perfeito: "#38bdf8", rutilado: "#a855f7"
+};
+const CRYSTAL_SLOT_LABEL = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
+function crystalSlotsEl(crystals = [], glands = []) {
+  const row = document.createElement("div");
+  row.className = "crystal-slots";
+  row.title = "Slots de cristal (3) e glândula (1)";
+  const update = (nextCrystals = [], nextGlands = []) => {
+    row.replaceChildren();
+    for (let i = 0; i < 3; i++) {
+      const slot = document.createElement("span");
+      const crystal = nextCrystals[i];
+      const quality = typeof crystal === "string" ? crystal : crystal?.quality;
+      const color = typeof crystal === "object" ? crystal?.color : null;
+      slot.className = "crystal-slot" + (crystal ? " filled" : "");
+      if (crystal) {
+        slot.style.background = CRYSTAL_SLOT_COLORS[color]
+          || CRYSTAL_SLOT_COLORS[quality] || "#38bdf8";
+        slot.title = `Cristal ${CRYSTAL_SLOT_LABEL[quality] || quality || ""}${color ? " " + color : ""}`;
+      } else slot.title = "Slot de cristal vazio";
+      row.append(slot);
+    }
+    const gland = document.createElement("span");
+    gland.className = "gland-slot" + (nextGlands[0] ? " filled" : "");
+    gland.title = nextGlands[0] ? `Glândula ${nextGlands[0]}` : "Slot de glândula vazio";
+    row.append(gland);
+  };
+  update(crystals, glands);
+  return { row, update };
+}
+function blueprintEl(def) {
+  const sheet = document.createElement("div");
+  sheet.className = "weapon-blueprint";
+  const name = document.createElement("div");
+  name.className = "weapon-blueprint-name";
+  name.textContent = def.name.toUpperCase();
+  const stage = document.createElement("div");
+  stage.className = "weapon-3d-stage";
+  stage.append(weaponIcon(def)); // sprite até selecionar / se o 3D falhar
+  const type = document.createElement("div");
+  type.className = "weapon-blueprint-type";
+  type.textContent = weaponTypeLabel(def);
+  const slots = crystalSlotsEl();
+  sheet.append(name, stage, type, slots.row);
+  sheet.title = "Toque pra ver o blueprint";
+  sheet.onclick = () => mountWeapon3D(stage, def, "blueprint",
+    () => stage.replaceChildren(weaponIcon(def)));
+  return { sheet, stage, slots };
+}
+function spinStageEl(def) {
+  const stage = document.createElement("div");
+  stage.className = "weapon-3d-stage weapon-3d-spin";
+  stage.append(weaponIcon(def));
+  stage.title = "Toque pra girar em 3D";
+  stage.onclick = () => mountWeapon3D(stage, def, "spin",
+    () => stage.replaceChildren(weaponIcon(def)));
+  return stage;
+}
+
 // Recurso legível: ícone próprio + número grande.
 const resChip = (icon, label, value) =>
   `<span class="res-chip" title="${label}">${icon} <b>${value}</b> ${label}</span>`;
@@ -1508,6 +1614,16 @@ function renderCraft() {
       saveVault(); renderCraft(); refreshLobbyMechs();
     };
     row.append(acc);
+    if (job.kind === "weapon")
+      row.append(crystalSlotsEl(job.crystals || [], job.glands || []).row);
+    const jobDef = job.kind === "weapon" ? Wep.WEAPONS[job.targetId] : null;
+    if (hasWeapon3D(jobDef)) {
+      const stage = spinStageEl(jobDef);
+      row.append(stage);
+      if (!queue.querySelector(".weapon-3d-canvas"))
+        queueMicrotask(() => mountWeapon3D(stage, jobDef, "spin",
+          () => stage.replaceChildren(weaponIcon(jobDef))));
+    }
     queue.append(row);
   });
   weapons.replaceChildren();
@@ -1544,7 +1660,22 @@ function renderCraft() {
           startedAt: Date.now(), readyAt: Date.now() + Wep.craftHours(def) * 3600000 });
         saveVault(); renderCraft();
       };
-      card.append(weaponIcon(def), title, weaponStatsEl(def), line, picks, btn);
+      if (hasWeapon3D(def)) {
+        const { sheet, stage, slots } = blueprintEl(def);
+        const refreshSlots = () => slots.update(
+          selects.map(sel => sel.value).filter(Boolean));
+        selects.forEach(sel => sel.addEventListener("change", refreshSlots));
+        card.append(sheet, title, weaponStatsEl(def), line, picks, btn);
+        if (!weapons.querySelector(".weapon-blueprint .weapon-3d-canvas"))
+          queueMicrotask(() => mountWeapon3D(stage, def, "blueprint",
+            () => stage.replaceChildren(weaponIcon(def))));
+      } else {
+        const slots = crystalSlotsEl();
+        const refreshSlots = () => slots.update(
+          selects.map(sel => sel.value).filter(Boolean));
+        selects.forEach(sel => sel.addEventListener("change", refreshSlots));
+        card.append(weaponIcon(def), title, weaponStatsEl(def), line, slots.row, picks, btn);
+      }
       weapons.append(card);
     });
   mechs.replaceChildren();
@@ -1817,6 +1948,10 @@ function renderVault() {
     + resChip(RESOURCE_ICONS.fragment, "fragmentos", fragmentsText(vault.diagFragments, vault.wildDiag))
     + (vault.diag > 0 ? resChip(RESOURCE_ICONS.relic, "Diag antigos", vault.diag) : "")
     + `</span>`
+    + (biomeMatEntries(vault.biomeMat).length
+      ? `<div>🪨 Material de bioma: ${biomeMatEntries(vault.biomeMat)
+          .map(entry => `${entry.name} <b>${entry.amount}</b>`).join(" • ")}</div>`
+      : "")
     + partsBlockHtml(vault.mobParts)
     + planetaryText();
   $("vault-crystals")?.append(createCrystalBrowser({ rename: true }).el);
@@ -1848,7 +1983,6 @@ function renderVault() {
       open.append(label);
       open.onclick = () => openWeaponDetail(mechType, def, entry.copy);
       const remove = document.createElement("button");
-      remove.type = "button"; remove.className = "weapon-remove";
       remove.textContent = "Remover";
       remove.onclick = () => {
         loadouts[index].splice(slot, 1);
@@ -1858,7 +1992,6 @@ function renderVault() {
       card.append(row);
     });
     const select = document.createElement("button");
-    select.type = "button"; select.className = "config-select";
     select.textContent = lockedCfg ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
       : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = lockedCfg || index === vaultConfigIndex;
@@ -1915,8 +2048,20 @@ function renderVault() {
         button.onclick = () => openWeaponDetail(mechType, def, copy.uid);
         copyList.append(button);
       });
-      card.append(weaponIconBox(def, owned, equipped), title,
-        weaponStatsEl(def), info, copyList);
+      const lastCopy = copies[copies.length - 1];
+      const slots = crystalSlotsEl(lastCopy?.crystals || [], lastCopy?.glands || []);
+      if (hasWeapon3D(def) && owned > 0) {
+        const stage = spinStageEl(def);
+        card.append(stage, weaponIconBox(def, owned, equipped), title, slots.row,
+          weaponStatsEl(def), info, copyList);
+        const spin = () => mountWeapon3D(stage, def, "spin",
+          () => stage.replaceChildren(weaponIcon(def)));
+        card.addEventListener("click", spin);
+        if (!list.querySelector(".weapon-3d-canvas")) queueMicrotask(spin);
+      } else {
+        card.append(weaponIconBox(def, owned, equipped), title, slots.row,
+          weaponStatsEl(def), info, copyList);
+      }
       list.append(card);
     });
   if (!list.children.length)
@@ -1979,7 +2124,6 @@ function renderHangarPanel() {
       const open = document.createElement("button");
       open.type = "button"; open.className = "hangar-slot full";
       open.title = def?.name || entry.id;
-      open.setAttribute("aria-label", `Ver ${def?.name || entry.id}`);
       open.append(weaponIcon(def));
       open.onclick = () => { vaultConfigIndex = index; openWeaponDetail(mechType, def, entry.copy); };
       const name = document.createElement("div");
@@ -1988,7 +2132,6 @@ function renderHangarPanel() {
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "hangar-remove";
       remove.textContent = "Remover";
-      remove.setAttribute("aria-label", `Remover ${def?.name || entry.id} da config ${config.letter}`);
       remove.onclick = () => {
         loadouts[index].splice(slot, 1);
         saveVault(); renderHangarPanel();
@@ -2016,8 +2159,6 @@ function renderHangarPanel() {
       add.type = "button"; add.className = "hangar-slot";
       add.innerHTML = `<span class="hangar-plus">+</span>`;
       add.title = `Equipar arma na config ${config.letter}`;
-      add.setAttribute("aria-label", `Equipar arma na config ${config.letter}`);
-      add.setAttribute("aria-expanded", String(hangarTrayConfig === index));
       add.onclick = () => {
         hangarTrayConfig = hangarTrayConfig === index ? -1 : index;
         renderHangarPanel();
@@ -2059,7 +2200,7 @@ function renderHangarPanel() {
       card.append(tray);
     }
     const select = document.createElement("button");
-    select.type = "button"; select.className = "config-select";
+    select.type = "button";
     select.textContent = locked ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
       : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = locked || index === vaultConfigIndex;
@@ -2581,6 +2722,40 @@ function buildUI() {
     document.head.appendChild(style);
   }
 
+  if (!document.getElementById("worlds-css")) {
+    const style = document.createElement("style");
+    style.id = "worlds-css";
+    style.textContent = `
+#world-select { z-index: 35; }
+#world-select .box { width: min(880px, 96vw); }
+#world-select h2 { margin: 0; font-size: 22px; }
+#world-select .world-sub { margin: 0; color: #93c5fd; }
+.world-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.world-card { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px;
+  border-radius: 16px; border: 1px solid #334155; background: linear-gradient(170deg, #16213d, #0a0f1e);
+  color: #e2e8f0; cursor: pointer; min-height: 44px; }
+.world-card:active, .world-card:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; }
+.world-planet { position: relative; width: 104px; height: 104px; margin: 2px auto; border-radius: 50%;
+  overflow: hidden; background: radial-gradient(circle at 35% 32%, #38bdf8, #1e3a5f 62%, #060911);
+  box-shadow: 0 10px 26px #000a, inset -18px -12px 34px #000c; }
+.world-planet img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.world-planet .wp-light { mix-blend-mode: screen; opacity: .85; }
+.world-planet .wp-sphere { mix-blend-mode: overlay; opacity: .7; }
+.world-code { font-size: 22px; font-weight: 900; text-align: center; letter-spacing: .06em; }
+.world-biomes { color: #bae6fd; font-weight: 700; text-align: center; }
+.world-stats { display: grid; gap: 2px; font-size: 13px; color: #cbd5e1; }
+.world-stats b { color: #fff; }
+#travel-boarding { position: fixed; left: 50%; bottom: max(96px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%); z-index: 45; max-width: min(92vw, 560px); text-align: center;
+  background: linear-gradient(160deg, rgba(16,28,52,.94), rgba(6,10,22,.9));
+  border: 1px solid rgba(251,191,36,.65); border-radius: 14px; padding: 10px 14px;
+  box-shadow: 0 8px 26px rgba(0,0,0,.55); font-weight: 700; }
+#travel-boarding button { margin-left: 8px; min-height: 40px; }
+#vote-info { white-space: pre-line; }
+`;
+    document.head.appendChild(style);
+  }
+
   document.body.insertAdjacentHTML("beforeend", `
 <div id="lobby" class="ov"><div class="box hangar-box">
   <div id="hangar-top">
@@ -2632,7 +2807,7 @@ function buildUI() {
     <button id="b-host">👥 Criar Sala</button>
   </div>
   <div class="row" id="hangar-join">
-    <input id="in-code" maxlength="4" placeholder="CÓDIGO">
+    <input id="in-code" maxlength="6" placeholder="CÓDIGO">
     <button id="b-join">Entrar em time</button>
   </div>
   <div id="room"></div>
@@ -2654,6 +2829,16 @@ function buildUI() {
   </details>
   <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
 </div></div>
+<div id="world-select" class="ov hide"><div class="box">
+  <h2>🪐 Escolher mundo</h2>
+  <p class="world-sub" id="world-select-sub">A escolha do host vale pro grupo inteiro.</p>
+  <div class="world-grid" id="world-choices"></div>
+  <h3 style="margin:8px 0 0">↩️ Revisitar mundo</h3>
+  <p class="world-sub">Mundos já visitados (extraiu com 12+ ondas). Mesmo código e biomas, terreno novo.</p>
+  <div class="world-grid" id="world-visited"></div>
+  <button id="b-world-cancel">Voltar</button>
+</div></div>
+<div id="travel-boarding" class="hide"><span id="travel-boarding-text"></span><button id="b-travel-cancel" class="hide">Cancelar viagem</button></div>
 <div id="about" class="ov hide"><div class="box" style="width:min(560px,92vw);font-size:15px;line-height:1.5">
   <h2 style="margin:0">ℹ️ Sobre o Mecha Barge</h2>
   <p style="margin:0">Jogo isométrico de mechas: defenda a barcaça em ondas, colete carcaças,
@@ -2759,7 +2944,7 @@ function buildUI() {
 <div id="end" class="ov hide"><div class="box">
   <h2 id="end-t"></h2>
   <p id="end-d"></p>
-  <button onclick="location.reload()">Voltar ao lobby</button>
+  <button id="b-end-lobby">Voltar ao lobby</button>
 </div></div>
 <div id="devp" class="hide"></div>`);
 
@@ -2841,14 +3026,19 @@ function buildUI() {
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-solo").onclick = () => {
+    clearPendingGroupJoin();
     readLobbySelection();
     S.online = false;
     S.isHost = true;
+    S.myId = "host";
+    S.code = null;
     S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) }];
-    startAsHost();
+    openWorldSelect();
   };
   $("b-host").onclick = () => {
+    clearPendingGroupJoin();
     readLobbySelection();
+    S.myId = "host";
     S.online = true;
     S.isHost = true;
     S.code = genCode();
@@ -2858,8 +3048,9 @@ function buildUI() {
     renderRoom();
   };
   $("b-join").onclick = () => {
+    clearPendingGroupJoin();
     const code = $("in-code").value.trim().toUpperCase();
-    if (code.length !== 4) return alert("Código inválido");
+    if (code.length < 4 || code.length > 6) return alert("Código inválido");
     readLobbySelection();
     S.online = true;
     S.isHost = false;
@@ -2868,7 +3059,12 @@ function buildUI() {
     $("room").textContent = "Conectando...";
     setTimeout(sendMechChoice, 600);
   };
-  $("b-start").onclick = startAsHost;
+  $("b-start").onclick = () => { readLobbySelection(); openWorldSelect(); };
+  $("b-world-cancel").onclick = () => $("world-select").classList.add("hide");
+  $("world-choices").onclick = event => pickWorldCard(event, pendingWorldChoices);
+  $("world-visited").onclick = event => pickWorldCard(event, pendingVisitedChoices);
+  $("b-end-lobby").onclick = () => returnToLobby();
+  $("b-travel-cancel").onclick = () => act({ t: "travelCancel" });
   $("chk-dev").onchange = e => {
     if (!e.target.checked) {
       // Desmarcar de propósito desliga e apaga a persistência.
@@ -2916,7 +3112,7 @@ function buildUI() {
   $("b-about-close").onclick = closeAbout;
   closeOnOutside($("about"), closeAbout);
   const closeCraft = () => {
-    $("craft").classList.add("hide"); refreshLobbyMechs();
+    $("craft").classList.add("hide"); unmountWeapon3D(); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); };
@@ -2944,7 +3140,7 @@ function buildUI() {
     $("vault").classList.remove("hide");
   };
   const closeVault = () => {
-    $("vault").classList.add("hide");
+    $("vault").classList.add("hide"); unmountWeapon3D();
     $("v-mat").textContent = vault.mat;
     if (S.online && !S.isHost) sendMechChoice();
   };
@@ -2977,7 +3173,7 @@ function buildUI() {
     if (S.isHost) hostEnd(getGameCtx());
     else {
       Net.peer?.destroy();
-      showEnd("Você saiu", "Saiu no meio da onda: loot perdido.");
+      showEnd("Você saiu", "Saiu no meio da onda: loot perdido.", { role: "solo" });
     }
   };
 }
@@ -3003,9 +3199,9 @@ function sendMechChoice() {
 
 const myName = () => ($("in-name").value.trim() || "Piloto").slice(0, 12);
 
-function genCode() {
+function genCode(length = 4) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  return Array.from({ length: 4 }, () => chars[Math.random() * chars.length | 0]).join("");
+  return Array.from({ length }, () => chars[Math.random() * chars.length | 0]).join("");
 }
 
 function renderRoom() {
@@ -3072,25 +3268,187 @@ function say(message, color) {
   if (S.online && S.isHost) Net.broadcast({ t: "log", m: message, c: color });
 }
 
-function showEnd(title, description) {
+// Grupo de retorno pendente (tela final -> lobby, sem reload):
+// { role: "stay" } mesma sala · { role: "host"|"join", code } sala nova
+// do subgrupo que extraiu · { role: "solo" } lobby sozinho.
+let pendingReturnGroup = { role: "solo" };
+let pendingGroupJoin = null; // { code, tries, timer } entrada automática
+let pendingWorldChoices = [];
+let pendingVisitedChoices = [];
+
+function showEnd(title, description, group = null) {
   if (!ended) {
     if (/destruída|saiu|perdida/i.test(title)) playLose();
     else if (/extração/i.test(title)) playTwoTone(0.4);
   }
   ended = true;
+  if (group) pendingReturnGroup = group;
   mobileHud.disable();
   pcHud.disable();
   $("end-t").textContent = title;
   $("end-d").textContent = description;
   $("end").classList.remove("hide");
+  // Expedição acabou nesta tela: limpa o estado pra lobby poder
+  // receber gente e iniciar outra sem reload (conexão fica de pé).
+  G = null;
+  VIEW = null;
+  MAP = null;
 }
 
 function extracted(data) {
+  const wave = Number(data?.wave) || 0;
+  const world = normalizeWorld(data?.world) || S.world;
   saveInventory(data?.inventory, data?.craftedWeapons, false, data?.pendingDiagrams, data?.progression);
+  // 12+ ondas: o mundo entra em "Revisitar mundo" (registro separado
+  // do cofre), pro host e pros clientes que extraíram.
+  const savedWorld = recordVisitedWorld(world, wave);
+  const biomeGained = biomeMatTotal(data?.inventory?.biomeMat);
   showEnd("🚀 Extração concluída!",
-    `Cofre salvo: ${vault.mat} Mat • Ondas: ${VIEW?.wave || 0}`
-    + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""));
+    `Cofre salvo: ${vault.mat} Mat`
+    + (biomeGained ? ` • +${biomeGained} material de bioma` : "")
+    + ` • Ondas: ${wave}`
+    + (world ? ` • Mundo ${world.code}` : "")
+    + (savedWorld ? ` • ${savedWorld.code} entrou em Revisitar mundo` : "")
+    + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""),
+    data?.group || { role: S.online ? "stay" : "solo" });
   refreshLobbyMechs();
+}
+
+function clearPendingGroupJoin() {
+  if (pendingGroupJoin?.timer) clearTimeout(pendingGroupJoin.timer);
+  pendingGroupJoin = null;
+}
+
+// Entrada automática na sala nova do subgrupo: o novo host pode ainda
+// não ter clicado "Voltar ao lobby", então tenta de novo por ~60s
+// (sem teleporte de sala: quem não entrar vê o erro e entra pelo código).
+function joinGroupRoom(code, tries = 0) {
+  pendingGroupJoin = { code, tries, timer: null };
+  S.online = true;
+  S.isHost = false;
+  S.code = code;
+  Net.join(code, myName());
+  $("room").textContent = `Voltando pro lobby do grupo (sala ${code})...`;
+}
+
+function retryGroupJoin() {
+  if (!pendingGroupJoin) return false;
+  const { code, tries } = pendingGroupJoin;
+  if (tries >= 40) { clearPendingGroupJoin(); return false; }
+  pendingGroupJoin.timer = setTimeout(() => joinGroupRoom(code, tries + 1), 1500);
+  return true;
+}
+
+// Volta pro lobby SEM reload, preservando o grupo conforme a extração.
+function returnToLobby() {
+  const group = pendingReturnGroup || { role: "solo" };
+  pendingReturnGroup = { role: "solo" };
+  ended = false;
+  S.paused = false;
+  G = null;
+  VIEW = null;
+  MAP = null;
+  for (const id of ["end", "hud", "vote", "travel-vote", "travel-boarding", "term", "pause", "world-select"])
+    $(id)?.classList.add("hide");
+  mobileHud.disable();
+  pcHud.disable();
+  $("lobby").classList.remove("hide");
+  completeCraftQueue();
+  refreshLobbyMechs();
+  showCrystalReveal();
+
+  if (group.role === "host" && group.code) {
+    // Primeiro do subgrupo que extraiu: host da sala nova; os demais
+    // entram automaticamente pelo mesmo código. Sem retry de código
+    // (retries=0): trocar o código quebraria a entrada dos outros.
+    S.online = true;
+    S.isHost = true;
+    S.myId = "host";
+    S.code = group.code;
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech }];
+    Net.host(group.code, 0);
+    $("b-start").classList.remove("hide");
+    renderRoom();
+    log(`👥 Sala nova do grupo: ${group.code} — os outros entram automaticamente.`, "#7dd3fc");
+    return;
+  }
+  if (group.role === "join" && group.code) {
+    $("b-start").classList.add("hide");
+    joinGroupRoom(group.code);
+    return;
+  }
+  if (group.role === "stay" && S.online) {
+    // Mesma sala/grupo: conexão e roster preservados, host continua
+    // host. Cliente reenvia a escolha (cofre/loadout atualizados).
+    $("b-start").classList.toggle("hide", !S.isHost);
+    renderRoom();
+    if (S.isHost) syncRoster();
+    else sendMechChoice();
+    return;
+  }
+  // Solo (ou conexão perdida): lobby sozinho, pronto pra outra.
+  clearPendingGroupJoin();
+  S.online = false;
+  S.isHost = true;
+  S.myId = "host";
+  S.code = null;
+  S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech }];
+  $("b-start").classList.add("hide");
+  renderRoom();
+}
+
+// ===== Seleção de mundo (tela intermediária após o lobby) =====
+function worldCardHtml(world, index, visited) {
+  const esc = text => String(text).replace(/[&<>"]/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const [main, ...others] = world.biomes;
+  const planet = world.planet;
+  return `<button type="button" class="world-card" data-world-index="${index}">
+    <span class="world-planet" aria-hidden="true">
+      <img src="sprites/planets/noise${String(planet.noise).padStart(2, "0")}.png" alt=""
+        style="filter:hue-rotate(${planet.hue}deg) saturate(1.25)">
+      <img class="wp-sphere" src="sprites/planets/sphere${planet.sphere}.png" alt="">
+      <img class="wp-light" src="sprites/planets/light${planet.light}.png" alt="">
+    </span>
+    <span class="world-code">${visited ? "↩️ " : "🪐 "}${esc(world.code)}</span>
+    <span class="world-biomes">${esc(BIOMES[main]?.nome || main)}${others.length
+      ? ` <small>+ ${others.map(id => esc(BIOMES[id]?.nome || id)).join(", ")}</small>` : ""}</span>
+    <span class="world-stats">
+      <span>👹 Dificuldade dos monstros: <b>${world.difficultyLabel} (${world.difficulty}/5)</b></span>
+      <span>🎁 Recompensas: <b>${world.rewardLabel}</b></span>
+      <span>🌱 Chance de cultivo: <b>${world.cultivoChance}%</b></span>
+      <span>📡 Anomalia comum: <b>${esc(world.anomalyName)}</b></span>
+    </span>
+  </button>`;
+}
+
+function openWorldSelect() {
+  // Área de testes com bioma escolhido: entra direto naquele bioma.
+  if (TEST_MODE && pendingTestBiome) {
+    startAsHost(worldForBiome(pendingTestBiome));
+    return;
+  }
+  const visited = loadVisitedWorlds();
+  pendingVisitedChoices = visited;
+  pendingWorldChoices = generateWorldChoices(3, Math.random,
+    visited.map(world => world.code));
+  $("world-choices").innerHTML =
+    pendingWorldChoices.map((world, i) => worldCardHtml(world, i, false)).join("");
+  $("world-visited").innerHTML = visited.length
+    ? visited.map((world, i) => worldCardHtml(world, i, true)).join("")
+    : `<p class="world-sub">Nenhum mundo visitado ainda — extraia com 12+ ondas pra um mundo entrar aqui.</p>`;
+  $("world-select-sub").textContent = S.online
+    ? "A escolha do host vale pro grupo inteiro."
+    : "Escolha o planeta da expedição.";
+  $("world-select").classList.remove("hide");
+}
+
+function pickWorldCard(event, choices) {
+  const card = event.target.closest?.("[data-world-index]");
+  const world = choices[Number(card?.dataset?.worldIndex)];
+  if (!world) return;
+  $("world-select").classList.add("hide");
+  startAsHost(world);
 }
 
 function togglePause() {
@@ -3107,8 +3465,8 @@ function canUseTerminal() {
   if (!me || me.mode !== "pilot" || me.respawn > 0) return false;
   const barge = VIEW.barges[me.base];
   return !!barge
-    && Math.abs(me.pilot.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
-    && Math.abs(me.pilot.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6;
+    && Math.abs(me.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
+    && Math.abs(me.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
 }
 
 function toggleTerminal() {
@@ -3136,8 +3494,8 @@ function canUseBarge(player) {
   if (!G || player.mode !== "pilot" || player.respawn > 0) return false;
   const barge = G.barges[player.base];
   return !!barge
-    && Math.abs(player.pilot.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
-    && Math.abs(player.pilot.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6;
+    && Math.abs(player.pilot.x - barge.x) < (barge.w || 6) / 2 + 1.6
+    && Math.abs(player.pilot.y - barge.y) < (barge.d || 8) / 2 + 1.6;
 }
 
 function act(message) {
@@ -3146,7 +3504,8 @@ function act(message) {
 }
 
 function vote(choice) {
-  if (VIEW?.phase === "vote" && !VIEW.votes[S.myId]) act({ t: "vote", c: choice });
+  // Votos coletados na pausa: dá pra trocar até a resolução.
+  if (VIEW?.phase === "vote") act({ t: "vote", c: choice });
 }
 
 // ===================== REDE =====================
@@ -3268,6 +3627,9 @@ function hostEvent(data) {
     case "travelVote":
       travelVote(getGameCtx(), data.id, data.c);
       break;
+    case "travelCancel":
+      cancelTravel(getGameCtx(), data.id);
+      break;
     case "repair": {
       if (!G) break;
       const player = G.players.find(item => item.id === data.id);
@@ -3290,6 +3652,8 @@ function hostEvent(data) {
 function clientEvent(data) {
   switch (data.t) {
     case "joined":
+      clearPendingGroupJoin();
+      if (Net.myId) S.myId = Net.myId;
       sendMechChoice();
       break;
     case "roster":
@@ -3298,7 +3662,7 @@ function clientEvent(data) {
       break;
     case "start":
       S.myId = Net.myId;
-      beginGame(data.seed, data.roster);
+      beginGame(data.seed, data.roster, data.world);
       break;
     case "newMap":
       MAP = generateMap(BASE, S.roster.length, data.seed, data.biome);
@@ -3312,12 +3676,15 @@ function clientEvent(data) {
       log("⚠️ O host vai encerrar a partida em 5s! Seu loot será salvo.", "#fbbf24");
       break;
     case "extracted":
+      // Sem destruir a conexão: o grupo volta junto pro lobby
+      // (mesma sala, ou sala nova do subgrupo — ver returnToLobby).
       extracted(data);
-      Net.peer?.destroy();
       break;
     case "end":
       saveInventory(data.inventory, data.craftedWeapons, data.defeat, data.pendingDiagrams, data.progression);
-      showEnd(data.title, data.desc + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""));
+      showEnd(data.title, data.desc + (lastReveal.length ? ` • ${lastReveal.join(" • ")}` : ""),
+        data.group || { role: "stay" });
+      refreshLobbyMechs();
       break;
     case "devPermission": {
       S.dev.allowedByHost = !!data.allowed;
@@ -3341,21 +3708,30 @@ function clientEvent(data) {
       break;
     }
     case "hostLeft":
-      if (!ended) showEnd("📡 Conexão perdida", "O host saiu da partida.");
+      if (!ended) showEnd("📡 Conexão perdida", "O host saiu da partida.", { role: "solo" });
       break;
     case "full":
     case "busy":
       alert("Sala cheia ou partida já em andamento.");
       break;
     case "error":
+      // Entrada automática na sala do grupo: o novo host pode ainda
+      // não ter voltado ao lobby — tenta de novo antes de desistir.
+      if (pendingGroupJoin && retryGroupJoin()) {
+        $("room").textContent = `Voltando pro lobby do grupo (sala ${pendingGroupJoin.code})...`;
+        break;
+      }
       $("room").textContent = "⚠️ " + data.msg + " Toque em Entrar em time pra tentar de novo.";
       break;
   }
 }
 
 // ===================== INÍCIO DA PARTIDA =====================
-function startAsHost() {
+function startAsHost(world = null) {
   readLobbySelection();
+  const chosenWorld = normalizeWorld(world)
+    || (TEST_MODE && pendingTestBiome ? worldForBiome(pendingTestBiome) : null)
+    || generateWorldChoices(1)[0];
   const host = S.roster.find(item => item.id === S.myId);
   if (host) {
     host.mechType = S.selectedMech;
@@ -3367,17 +3743,25 @@ function startAsHost() {
     host.progression = progressionOf(S.selectedMech);
   }
   const seed = Math.random() * 1e9 | 0;
-  Net.broadcast({ t: "start", seed, roster: S.roster });
+  // Escolha do host vale pro grupo: mundo vai no start e cada cliente
+  // gera o mesmo mapa (seed) no bioma principal do planeta.
+  Net.broadcast({ t: "start", seed, roster: S.roster, world: chosenWorld });
   Net.broadcast({ t: "devPermission", allowed: S.dev.allowClients });
-  beginGame(seed, S.roster);
+  beginGame(seed, S.roster, chosenWorld);
 }
 
-function beginGame(seed, roster) {
+function beginGame(seed, roster, world = null) {
+  S.world = normalizeWorld(world)
+    || (TEST_MODE && pendingTestBiome ? worldForBiome(pendingTestBiome) : null);
+  S.roster = roster;
+  ended = false;
   MAP = generateMap(BASE, roster.length, seed,
-    TEST_MODE ? (pendingTestBiome || undefined) : undefined);
+    S.world?.mainBiome || (TEST_MODE ? (pendingTestBiome || undefined) : undefined));
+  if (!S.world) S.world = worldForBiome(MAP.biome);
   preloadPhase(MAP);
   matchPaint = new Map(roster.map(entry => [entry.id, normalizePaintColors(entry.paint)]));
-  $("lobby").classList.add("hide");
+  for (const id of ["lobby", "end", "world-select", "vote", "travel-vote", "travel-boarding", "pause"])
+    $(id)?.classList.add("hide");
   $("hud").classList.remove("hide");
   mobileHud.disable();
   pcHud.disable();
@@ -3393,11 +3777,11 @@ function beginGame(seed, roster) {
   cam.z = 0;
   window.__mbarge_camRot = 0; // partida nova começa no ângulo padrão
 
-  log(`🗺️ Bioma: ${MAP.biomeName}`, "#7dd3fc");
+  log(`🪐 Mundo ${S.world.code} — ${MAP.biomeName}`, "#7dd3fc");
   $("b-stay").textContent = S.device === "mobile" ? "✅ Ficar" : `✅ Ficar (${K().stay})`;
   $("b-leave").textContent = S.device === "mobile" ? "🚀 Extrair" : `🚀 Extrair (${K().leave})`;
   if (S.isHost) {
-    G = createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX });
+    G = createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX }, S.world);
     VIEW = pack(getGameCtx());
   }
 }
@@ -3456,7 +3840,7 @@ function blocked(x, y, width, air, fromHeight, ignoreHeight = false, opts = null
     if (block.hp > 0 && Math.abs(x - block.x) < half + 0.5 && Math.abs(y - block.y) < half + 0.5) return true;
   }
   for (const barge of air ? [] : G.barges) {
-    const halfW = (barge.w || BARGE_W) / 2, halfD = (barge.d || BARGE_D) / 2;
+    const halfW = (barge.w || 6) / 2, halfD = (barge.d || 8) / 2;
     if (x + half > barge.x - halfW && x - half < barge.x + halfW
       && y + half > barge.y - halfD && y - half < barge.y + halfD) return true;
   }
@@ -3485,10 +3869,10 @@ function fixPos(object, width, opts = null) {
 }
 
 function pushOut(object, barge) {
-  const halfW = (barge.w || BARGE_W) / 2 + 0.8, halfD = (barge.d || BARGE_D) / 2 + 0.8;
+  const halfW = (barge.w || 6) / 2 + 0.8, halfD = (barge.d || 8) / 2 + 0.8;
   const dx = object.x - barge.x, dy = object.y - barge.y;
   if (Math.abs(dx) >= halfW || Math.abs(dy) >= halfD) return;
-  // Sai pela borda mais perto do retângulo 5x9.
+  // Sai pela borda mais perto do retângulo 6x8.
   if (halfW - Math.abs(dx) < halfD - Math.abs(dy)) {
     object.x = barge.x + Math.sign(dx || 1) * halfW;
   } else {
@@ -3698,6 +4082,7 @@ function buildDev() {
         { id: "unlock_wep", label: "🔓 Todas Armas", type: "button" },
         { id: "refill_ammo", label: "🔄 Recarregar Pente", type: "button" },
         { id: "spawn_carcass", label: "🥩 Spawn Carcaça", type: "button" },
+        { id: "collect_all", label: "🧲 Recolher Tudo do Mapa", type: "button" },
         { id: "unlock_upg", label: "⬆️ Máx Upgrades", type: "button" }
       ]
     },
@@ -3932,6 +4317,10 @@ function devAction(data) {
       say("🥩 DEV: Carcaça gerada no mouse", "#6ee7b7");
     },
 
+    collect_all: () => {
+      const r = collectAllLoot(getGameCtx(), player);
+      say(`🧲 DEV: recolhido tudo — ${r.carcasses} carcaças (+${r.mat} Mat), ${r.diagrams} diagramas${r.auras ? `, ${r.auras} aura(s)` : ""}`, "#6ee7b7");
+    },
     diag_bronze: () => {
       G.pickups.push({ id: G.nid++, x: data.x, y: data.y, kind: "upgrade" });
       say("🥉 DEV: Diagrama Bronze (Upgrades) no cursor", "#d97706");
@@ -4038,6 +4427,79 @@ function ell(x, y, radius, fill, z = 0) {
   ctx.ellipse(point.x, point.y, radius * ISO.W / 2 * zoom * 1.41, radius * ISO.H / 2 * zoom * 1.41, 0, 0, 6.29);
   ctx.fillStyle = fill;
   ctx.fill();
+}
+
+
+// Flash da área do golpe corpo a corpo (Ygor 2026-12-26): setor no
+// chão na forma real do golpe (arco/linha/triângulo/círculo) +
+// sprite slash_03 varrendo na direção, desvanecendo com o progresso.
+// Vem do pack (VIEW.meleeSwings), então vale pro dono e pros outros.
+function drawMeleeSwing(swing) {
+  const p = Math.max(0, Math.min(1, swing.progress || 0));
+  const alpha = Math.sin(Math.PI * Math.min(1, p * 1.12));
+  if (alpha <= 0.02) return;
+  const dir = (swing.aim || 0) + (swing.rotDeg || 0) * Math.PI / 180;
+  const reach = swing.reach || 2.2;
+  const sign = swing.sweep === "ccw" ? -1 : 1;
+  const pt = (dx, dy) => ws(swing.x + dx, swing.y + dy, 0.06);
+  const along = (dist, side = 0) => pt(
+    Math.cos(dir) * dist - Math.sin(dir) * side,
+    Math.sin(dir) * dist + Math.cos(dir) * side);
+  // Contorno da área em pontos do mundo -> tela (projeção iso real).
+  let pts = [];
+  if (swing.shape === "line") {
+    const w = (swing.width || 1) / 2;
+    pts = [along(0, -w), along(reach, -w), along(reach, w), along(0, w)];
+  } else if (swing.shape === "triangle") {
+    const w = (swing.width || 1) / 2;
+    pts = [along(0), along(reach, -w), along(reach, w)];
+  } else if (swing.shape === "circleNear" || swing.shape === "circleFar") {
+    for (let i = 0; i <= 24; i++) {
+      const a = i / 24 * Math.PI * 2;
+      pts.push(pt(Math.cos(dir) * (swing.centerDist || 0) + Math.cos(a) * (swing.radius || 1),
+                  Math.sin(dir) * (swing.centerDist || 0) + Math.sin(a) * (swing.radius || 1)));
+    }
+  } else {
+    const arc = Math.min(swing.arcDeg || 90, 360) * Math.PI / 180;
+    const start = dir - sign * arc / 2;
+    pts = [pt(0, 0)];
+    const steps = Math.max(8, Math.round(arc * 14));
+    for (let i = 0; i <= steps; i++) {
+      const a = start + sign * arc * i / steps;
+      pts.push(pt(Math.cos(a) * reach, Math.sin(a) * reach));
+    }
+  }
+  ctx.save();
+  ctx.beginPath();
+  pts.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y));
+  ctx.closePath();
+  ctx.fillStyle = swing.heavy
+    ? `rgba(251,146,60,${(0.30 * alpha).toFixed(3)})`
+    : `rgba(251,191,36,${(0.24 * alpha).toFixed(3)})`;
+  ctx.fill();
+  ctx.strokeStyle = `rgba(255,240,200,${(0.75 * alpha).toFixed(3)})`;
+  ctx.lineWidth = Math.max(1.5, 2.5 * zoom);
+  ctx.stroke();
+  // Slash varrendo: ângulo atual da varredura (arco) ou direção do
+  // golpe (outras formas), sprite existente girado pra tela.
+  const arcDeg = Math.min(swing.arcDeg || 90, 360);
+  const cur = swing.shape === "arc" || !swing.shape
+    ? dir + sign * (arcDeg * p - arcDeg / 2) * Math.PI / 180 : dir;
+  const dist = (swing.shape === "circleNear" || swing.shape === "circleFar")
+    ? (swing.centerDist || 0) : reach * 0.62;
+  const center = pt(Math.cos(cur) * dist, Math.sin(cur) * dist);
+  const image = img("sprites/effects/slash_03.png");
+  if (image) {
+    const ds = worldDirToScreen(Math.cos(cur), Math.sin(cur), camRot());
+    const ang = Math.atan2(ds.y * ISO.H, ds.x * ISO.W / 2);
+    const size = Math.max(48, reach * ISO.W * zoom * 0.85);
+    ctx.globalAlpha = 0.9 * alpha;
+    ctx.translate(center.x, center.y - 18 * zoom);
+    ctx.rotate(ang);
+    if (sign < 0) ctx.scale(1, -1);
+    ctx.drawImage(image, -size / 2, -size / 2, size, size);
+  }
+  ctx.restore();
 }
 
 // Anel no chão (aura de elite/jogador, líder): elipse iso só contorno.
@@ -4318,54 +4780,34 @@ function drawFlash(x, y, color, radius, phase) {
   ctx.restore();
 }
 
-// Barcaça de blocos (Ygor 2026-12-26): cada peça da estrutura entra na
-// lista de profundidade na sua posição, igual tile do mapa — girar a
-// câmera gira posição e variante de sprite de verdade. Nome/HP/luzes/
-// escudo vão em overlay (NAMEPLATES), sempre inteiros por cima.
-function drawBargePiece(barge, piece) {
-  const groundH = MAP.gz(barge.x, barge.y);
-  const point = w2s(piece.x, piece.y, groundH + piece.z);
-  if (offscreen(point)) return;
-  const image = img(bargePieceSprite(piece, rotatedDirLetter(piece.dir, camRot())));
-  if (!image) {
-    diamond(point.x, point.y, ISO.W * zoom, ISO.H * zoom, "#475569", "#bae6fd");
-    return;
-  }
-  // Mesma âncora do Level Editor/drawTile: tamanho natural x zoom
-  // (tile 256x352, objeto 256x512), base no canto de baixo do bloco.
-  const width = image.naturalWidth * zoom, height = image.naturalHeight * zoom;
-  ctx.drawImage(image, point.x - width / 2,
-    point.y + ISO.H * zoom / 2 + ISO.OFF * zoom - height, width, height);
-}
-
-function drawBargeOverlay(barge) {
+function drawBarge(barge) {
   const point = ws(barge.x, barge.y);
-  const bw = barge.w || BARGE_W, bd = barge.d || BARGE_D;
+  const bw = barge.w || 6, bd = barge.d || 8;
+  // Largura na tela do losango 6x8; altura pela proporção do sprite.
   const width = (bw + bd) * ISO.W / 2 * zoom;
-  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom;
-  // Topo visual: peça mais alta (coluna camada 2, sprite de objeto).
-  const topPoint = ws(barge.x, barge.y - 4, 2);
-  const topY = Math.min(point.y - BARGE_TOP_Z * ISO.Z * zoom,
-    topPoint.y + ISO.H * zoom / 2 + ISO.OFF * zoom - 512 * zoom);
+  const baseY = point.y + (bw + bd) * ISO.H / 4 * zoom; // canto de baixo do chão
+  const image = img(BARGE_SPRITE);
+  let topY = point.y - ISO.Z * zoom;
+  if (image) {
+    const height = width * image.height / image.width;
+    topY = baseY - height;
+    // Sprite único (sem vistas giradas): nos ângulos ímpares o eixo longo
+    // 6x8 troca de lado na tela, e espelhar é a aproximação mais próxima
+    // com o asset atual. Em 180° não há vista de costas — fica como está.
+    if (camRot() % 2 === 1) {
+      ctx.save();
+      ctx.translate(point.x, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(image, -width / 2, topY, width, height);
+      ctx.restore();
+    } else {
+      ctx.drawImage(image, point.x - width / 2, topY, width, height);
+    }
+  } else {
+    diamond(point.x, point.y, width, (bw + bd) * ISO.H / 2 * zoom, "#475569", "#bae6fd");
+  }
 
-  // Marcador do terminal: bloco interativo central, anel ciano pulsando.
-  const term = bargeTerminalAt(barge);
-  const termPoint = ws(term.x, term.y, 1);
-  const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 220);
-  ctx.save();
-  ctx.globalAlpha = pulse;
-  ctx.strokeStyle = "#22d3ee";
-  ctx.lineWidth = Math.max(1.5, 3 * zoom);
-  ctx.beginPath();
-  ctx.ellipse(termPoint.x, termPoint.y - 40 * zoom, 26 * zoom, 13 * zoom, 0, 0, 6.29);
-  ctx.stroke();
-  ctx.fillStyle = "#a5f3fc";
-  ctx.font = `bold ${Math.max(11, 22 * zoom)}px sans-serif`;
-  ctx.textAlign = "center";
-  ctx.fillText("⌨", termPoint.x, termPoint.y - 52 * zoom);
-  ctx.restore();
-
-  // Escudo ao redor da estrutura, opacidade pelo nível.
+  // Escudo ao redor da barcaça (gráfico existente), opacidade pelo nível.
   const shieldFrac = Math.max(0, Math.min(1,
     (barge.shield || 0) / (barge.maxShield || 1000)));
   if (shieldFrac > 0) {
@@ -4373,20 +4815,24 @@ function drawBargeOverlay(barge) {
     if (shieldImage) {
       ctx.save();
       ctx.globalAlpha = 0.18 + 0.5 * shieldFrac;
-      const shieldW = width * 1.05;
-      const shieldH = (baseY - topY) * 1.02;
+      const shieldW = width * 1.12;
+      const shieldH = (baseY - topY) * 1.05;
       ctx.drawImage(shieldImage, point.x - shieldW / 2,
         baseY - shieldH, shieldW, shieldH);
       ctx.restore();
     }
   }
 
-  // Luzes de estado em flash nas pontas/colunas da estrutura.
-  // Prioridade: vermelha > amarela > roxa (mesma regra de antes).
+  // Luzes de estado em flash. Prioridade: vermelha > amarela > roxa.
+  // Com hostis por perto, os flashes brilham mais fortes deslocados na
+  // direção de onde eles vêm (vetor médio ponderado pela proximidade).
   const hostiles = (VIEW?.enemies || []).filter(enemy =>
     !enemy.pacified && Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 16);
   const hostileNear = hostiles.some(enemy =>
     Math.hypot(enemy.x - barge.x, enemy.y - barge.y) <= 8);
+  // Pulso da wave: durante o aviso (e enquanto ele ainda está nascendo) a
+  // luz amarela já aponta a direção de onde ele vem, mesmo sem hostil
+  // perto — antes ela só acendia a ≤8 tiles, quando já era tarde.
   const pulseComing = VIEW?.pulseAngle != null &&
     (VIEW.pulseWarnT > 0 || VIEW.pulseLeft > 0) &&
     (VIEW.phase === "prep" || VIEW.phase === "combat");
@@ -4404,28 +4850,26 @@ function drawBargeOverlay(barge) {
       dirY += dy / dist * weight;
     }
     if (pulseComing && !hostileNear) {
+      // Direção do pulso no mundo, sem hostil pra ponderar.
       dirX = Math.cos(VIEW.pulseAngle); dirY = Math.sin(VIEW.pulseAngle);
     }
+    // Mundo -> tela já com a rotação da câmera deste jogador.
     ({ x: dirX, y: dirY } = worldDirToScreen(dirX, dirY, camRot()));
     const dirLen = Math.hypot(dirX, dirY);
     if (dirLen > 0) { dirX /= dirLen; dirY /= dirLen; }
-    // Pontas das colunas e cantos das crates, em coordenadas da estrutura.
-    const spots = [[0, -4, 2], [0, 4, 2], [-2, -3, 1], [2, -3, 1], [-2, 3, 1], [2, 3, 1]];
-    spots.forEach(([dx, dy, z], index) => {
-      const spot = ws(barge.x + dx, barge.y + dy, z + 0.6);
-      const alignment = dirLen > 0
-        ? Math.max(0, (spot.x - point.x) / width * dirX + (spot.y - point.y) / width * dirY) : 0;
-      drawFlash(spot.x, spot.y - 90 * zoom, light,
-        Math.max(6, width * 0.022) * (1 + alignment * 1.6), t + index * 1.7);
+    const spots = [[-0.38, 0.62], [-0.18, 0.42], [0.05, 0.2], [0.3, 0.3], [0.42, 0.55], [0.12, 0.72]];
+    spots.forEach(([fx, fy], index) => {
+      const alignment = dirLen > 0 ? Math.max(0, fx * dirX + (fy - 0.45) * dirY) : 0;
+      drawFlash(point.x + (fx + dirX * 0.10) * width,
+        topY + (fy + dirY * 0.08) * (baseY - topY),
+        light, Math.max(6, width * 0.022) * (1 + alignment * 1.6),
+        t + index * 1.7);
     });
   }
 
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.max(10, 16 * zoom * 2)}px sans-serif`;
   ctx.textAlign = "center";
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "rgba(0,0,0,0.65)";
-  ctx.strokeText("BARCAÇA", point.x, topY - 14);
   ctx.fillText("BARCAÇA", point.x, topY - 14);
   bar(point.x, topY - 8, barge.hp / barge.maxHp, "#38bdf8");
   if ((barge.maxShield || 0) > 0) {
@@ -4510,11 +4954,21 @@ function drawMech(player) {
   const feetY = point.y + ISO.H * zoom * 0.18;
   const topY = feetY - bodyH;
 
-  ell(player.x, player.y, Math.max(0.42, tiles * 0.44), player.color + "44");
+  // Sombra = footprint: largura da elipse = losango tiles x tiles
+  // (antes tiles*0.44 dava 62% — Juggler sombra 2x2 com corpo 3x3).
+  ell(player.x, player.y, Math.max(0.42, tiles / Math.SQRT2), player.color + "44");
   if (player.aura) {
     const pulse = 0.8 + 0.2 * Math.sin(performance.now() / 180);
-    ell(player.x, player.y, Math.max(0.55, tiles * 0.55), player.aura.hex + "2e");
-    ring(player.x, player.y, Math.max(0.55, tiles * 0.55) * pulse, player.aura.hex, 3);
+    ell(player.x, player.y, Math.max(0.55, tiles * 0.78), player.aura.hex + "2e");
+    ring(player.x, player.y, Math.max(0.55, tiles * 0.78) * pulse, player.aura.hex, 3);
+  }
+  // Buffs do Opressor visíveis: anel colorido por buff ativo no chão
+  // (calor laranja, frio ciano, recuperação verde), pulsando.
+  for (const [i, buff] of (player.buffs || []).entries()) {
+    const color = { heat: "#fb923c", cold: "#22d3ee", regen: "#4ade80" }[buff.type];
+    if (!color) continue;
+    const pulse = 0.9 + 0.1 * Math.sin(performance.now() / 200 + i);
+    ring(player.x, player.y, (Math.max(0.6, tiles * 0.62) + i * 0.22) * pulse, color, 3);
   }
   // Arco frontal de defesa: setor âmbar no chão enquanto defende.
   if (player.defending && player.guardArcDeg) {
@@ -4570,7 +5024,10 @@ function drawMech(player) {
     ctx.textAlign = "center";
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(0,0,0,0.65)";
+    const buffIcons = (player.buffs || []).map(buff =>
+      ({ heat: "🔥", cold: "❄️", regen: "💚" }[buff.type] || "")).join("");
     const label = (player.name ? `${player.name} • ${type}` : type)
+      + (buffIcons ? ` ${buffIcons}` : "")
       + (player.passiveCharges ? ` ✖4×${player.passiveCharges}` : "");
     ctx.strokeText(label, point.x, topY - 14 - shieldBars * 7);
     ctx.fillText(label, point.x, topY - 14 - shieldBars * 7);
@@ -4959,14 +5416,10 @@ function render() {
       }
     }]);
   }
-  for (const barge of VIEW.barges) {
-    for (const piece of bargePiecesAt(barge)) {
-      if (!visible(Math.floor(piece.x), Math.floor(piece.y))) continue;
-      list.push([depthKey(piece.x, piece.y, camRot()) + piece.z * 0.01,
-        () => drawBargePiece(barge, piece)]);
-    }
-    list.push([dk(barge.x, barge.y), () => NAMEPLATES.push(() => drawBargeOverlay(barge))]);
-  }
+  // Barcaça: profundidade pela borda da frente do footprint 6x8, não pelo
+  // centro — senão os tiles da metade sul desenham depois e cortam o deck.
+  VIEW.barges.forEach(b => list.push(
+    [dk(b.x, b.y) + ((b.w || 6) + (b.d || 8)) / 2 - 0.9, () => drawBarge(b)]));
   VIEW.carcasses.forEach(c => list.push([dk(c.x, c.y), () => drawCarcass(c)]));
   VIEW.pickups.forEach(p => list.push([dk(p.x, p.y), () => {
     const point = ws(p.x, p.y, 0.2);
@@ -5043,6 +5496,21 @@ function render() {
     else ell(m.x, m.y, 0.25, "#fb923c");
   }]));
   VIEW.enemies.forEach(e => list.push([entityDepth(e.x, e.y, e.w), () => drawEnemy(e)]));
+  (VIEW.bubbles || []).forEach(bubble => list.push([dk(bubble.x, bubble.y) + 0.4, () => {
+    // Bolha magnética do Juggler (skill 3): círculo 5x5 pulsante com
+    // contagem de presos e dano acumulado — o jogador VÊ a skill agindo.
+    const pulse = 0.92 + 0.08 * Math.sin(performance.now() / 160);
+    ell(bubble.x, bubble.y, 2.5 * pulse, "rgba(56,189,248,0.16)");
+    ring(bubble.x, bubble.y, 2.5 * pulse, "#38bdf8", 3);
+    ring(bubble.x, bubble.y, 1.6 * pulse, "rgba(125,211,252,0.6)", 2, true);
+    const point = ws(bubble.x, bubble.y, 1.2);
+    ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.65)";
+    const label = `🧲 ${bubble.trapped} · ${Math.round(bubble.stored)}`;
+    ctx.strokeText(label, point.x, point.y);
+    ctx.fillStyle = "#bae6fd"; ctx.fillText(label, point.x, point.y);
+    ctx.lineWidth = 1;
+  }]));
   (VIEW.pills || []).forEach(pill => list.push([dk(pill.x, pill.y), () => {
     const image = img(`sprites/effects/pill_${pill.type === "heat" ? "red" : pill.type === "cold" ? "blue" : "green"}.png`);
     const point = ws(pill.x, pill.y);
@@ -5060,6 +5528,7 @@ function render() {
   }]));
   (VIEW.slaves || []).forEach(slave => list.push([dk(slave.x, slave.y), () =>
     ell(slave.x, slave.y, 0.55, "#6b7280")]));
+  (VIEW.meleeSwings || []).forEach(swing => list.push([dk(swing.x, swing.y) + 0.01, () => drawMeleeSwing(swing)]));
   (VIEW.thrownMelee || []).forEach(item => list.push([dk(item.x, item.y), () => {
     const point = ws(item.x, item.y, item.state === "dropped" ? 0 : 0.4);
     if (item.state === "dropped") {
@@ -5360,7 +5829,7 @@ function drawBargeArrow() {
   const barge = VIEW.barges[me?.base ?? 0] || VIEW.barges[0];
   if (!barge) return;
   const actor = me && actorV(me);
-  const hw = (barge.w || BARGE_W) / 2, hd = (barge.d || BARGE_D) / 2;
+  const hw = (barge.w || 6) / 2, hd = (barge.d || 8) / 2;
   const marker = bargeMarker({
     point: ws(barge.x, barge.y),
     corners: [
@@ -5420,8 +5889,10 @@ function updateHUD(dt) {
   if (myInventory) {
     const parts = Object.values(myInventory.mobParts || {}).reduce((a, b) => a + b, 0);
     const planetary = Object.values(myInventory.planetary || {}).reduce((a, b) => a + b, 0);
+    const biomeMat = biomeMatTotal(myInventory.biomeMat);
     $("h-loot").innerHTML = `<span class="res-bar">`
       + resChip(RESOURCE_ICONS.mat, "Mat", myInventory.mat)
+      + (biomeMat ? resChip("🪨", "mat. de bioma", biomeMat) : "")
       + resChip(RESOURCE_ICONS.part, "partes", parts)
       + (myInventory.pendingDiag
           ? resChip(RESOURCE_ICONS.fragment, "diagramas", myInventory.pendingDiag) : "")
@@ -5438,14 +5909,22 @@ function updateHUD(dt) {
 
     const esc = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
     const bar = (cls, name, val, max, extra = "") =>
-      `<div class="hm-row"><span class="hm-name">${name}</span>`
+      `<div class="hm-row"><span class="hm-head"><span class="hm-name">${name}</span>`
+      + `<span class="hm-val">${Math.ceil(val)}/${max}${extra}</span></span>`
       + `<span class="hm-bar ${cls}${barFrac(val, max) <= 0.25 && cls === "hp" ? " low" : ""}">`
-      + `<i style="width:${Math.round(barFrac(val, max) * 100)}%"></i></span>`
-      + `<span class="hm-val">${Math.ceil(val)}/${max}${extra}</span></div>`;
-    const chips = [`Nv.${me.level ?? 10}`];
-    for (const w of me.weapons || []) {
-      const label = esc(Wep.WEAPONS[w.id]?.name || w.id);
-      chips.push(w.reloading ? `⏳ ${label}: recarregando` : `🔫 ${label} ${w.ammo}/${w.maxAmmo}`);
+      + `<i style="width:${Math.round(barFrac(val, max) * 100)}%"></i></span></div>`;
+    // Sem linhas de nível/arma/munição (Ygor 2026-12-26): nível vai junto
+    // do nome do mecha e a munição já aparece nos botões das armas.
+    const chips = [];
+    // Info rápida sem poluir (Ygor 2026-12-26): config ativa, carcaças
+    // rebocadas e tamanho do time — o resto já está nas barras/botões.
+    const cfgLetter = MECHS[mechName]?.configs[me.weaponConfigIndex || 0]?.letter;
+    if (cfgLetter) chips.push(`Config ${cfgLetter}`);
+    if (towCount) chips.push(`🐟 Rebocando ${towCount}`);
+    if (view.players.length > 1) chips.push(`👥 ${view.players.length} jogadores`);
+    for (const buff of me.buffs || []) {
+      const label = { heat: "🔥 Calor", cold: "❄️ Frio", regen: "💚 Recuperação" }[buff.type] || buff.type;
+      chips.push(`${label} ${Math.ceil(buff.t)}s`);
     }
     if (me.chainStacks) chips.push(`⚡ Corrente ×${me.chainStacks}`);
     if (me.aura) chips.push(`✨ Aura ${esc(me.aura.name)} (${esc(me.aura.bonus)}) ${Math.ceil(me.aura.t)}s`);
@@ -5454,13 +5933,24 @@ function updateHUD(dt) {
       + (me.guardPct != null ? ` (${me.guardPct}%${me.guardArcDeg ? `/${me.guardArcDeg}°` : ""}${me.guardReflectPct ? ` ↩️${me.guardReflectPct}%` : ""})` : ""));
     $("h-me").innerHTML = me.respawn > 0
       ? `<div class="hm-respawn">Renascendo em ${Math.ceil(me.respawn)}s</div>`
-      : bar("hp", esc(mechName), me.hp, me.maxHp)
-        + bar("pilot", "Traje", me.pilot.hp, PMAX)
-        + bar("barge", "Barcaça", barge.hp, barge.maxHp)
+      // Ordem do Ygor (2026-12-26): Barcaça no topo, mecha com nível,
+      // Escudo, Energia. Traje só quando o piloto está sendo usado.
+      : bar("barge", "Barcaça", barge.hp, barge.maxHp)
+        + bar("hp", `${esc(mechName)} Nv.${me.level ?? 10}`, me.hp, me.maxHp)
+        + (me.mode === "pilot" ? bar("pilot", "Traje", me.pilot.hp, PMAX) : "")
         + bar("shield", "🛡️ Escudo", barge.shield || 0, barge.maxShield || 1000)
         + bar("energy", "🔋 Energia", me.energy ?? 0, me.maxEnergy ?? 150)
         + `<div class="hm-chips">${chips.map(c => `<span class="hm-chip">${c}</span>`).join("")}</div>`;
 
+    const boarding = view.travel?.state === "boarding";
+    $("travel-boarding").classList.toggle("hide", !boarding);
+    if (boarding) {
+      const waiting = view.travel.waiting || [];
+      $("travel-boarding-text").textContent =
+        `🚢 Aguardando na barcaça: ${waiting.join(", ") || "ninguém"}`
+        + ` — vão andando até ela e pulem pro convés. A viagem só começa com todos a bordo.`;
+      $("b-travel-cancel").classList.toggle("hide", !S.isHost);
+    }
     const travelState = view.travel?.state;
     if (travelState === "found" || travelState === "anomaly") {
       $("travel-vote-title").textContent = travelState === "found"
@@ -5487,8 +5977,8 @@ function updateHUD(dt) {
       promptText = `${K().interact} Colher cultivo`;
     } else if (view.fertile && ["feeding", "grace", "maturing"].includes(view.fertile.state)) {
       promptText = `🌱 Cultivo: ${view.fertile.timer}s`;
-    } else if (Math.abs(active.x - barge.x) < (barge.w || BARGE_W) / 2 + 1.6
-      && Math.abs(active.y - barge.y) < (barge.d || BARGE_D) / 2 + 1.6) {
+    } else if (Math.abs(active.x - barge.x) < (barge.w || 6) / 2 + 1.6
+      && Math.abs(active.y - barge.y) < (barge.d || 8) / 2 + 1.6) {
       promptText = me.mode === "pilot"
         ? `${K().interact} Terminal da barcaça`
         : `${K().toggle} Sair do mecha para usar a barcaça`;
@@ -5533,12 +6023,20 @@ function updateHUD(dt) {
     hud.setCooldown("fire", fireCd);
   }
 
-  const showVote = view.phase === "vote" && !view.votes[S.myId] && !ended;
+  const showVote = view.phase === "vote" && !ended;
   $("vote").classList.toggle("hide", !showVote);
   if (showVote) {
+    const names = choice => view.players
+      .filter(player => view.votes[player.id] === choice)
+      .map(player => player.name).join(", ");
+    const waitingVote = view.players
+      .filter(player => !view.votes[player.id])
+      .map(player => player.name).join(", ");
     $("vote-info").textContent =
-      `Ondas sobrevividas: ${view.wave}. Quem extrair leva sua parte do loot. Tempo: ${Math.ceil(view.timer)}s`
-      + (S.isHost ? " — Você é o host: se extrair, a partida acaba para todos." : "");
+      `Ondas sobrevividas: ${view.wave}. Os votos são coletados: quem concordar em extrair volta junto pro lobby (sem reload), quem ficar continua. Tempo: ${Math.ceil(view.timer)}s`
+      + `\n🚀 Extrair: ${names("leave") || "—"} · ✅ Ficar: ${names("stay") || "—"}`
+      + (waitingVote ? ` · ⏳ Falta votar: ${waitingVote}` : "")
+      + (S.isHost ? "\nVocê é o host: se votar extrair, todo mundo extrai junto pra mesma sala." : "");
   }
   const termOpen = !$("term").classList.contains("hide");
   if (termOpen) {
@@ -5697,14 +6195,12 @@ function renderTerminalWeapons() {
       label.textContent = `${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
-      remove.type = "button"; remove.className = "weapon-remove";
       remove.textContent = "Remover";
       remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
       row.append(remove);
       card.append(row);
     });
     const select = document.createElement("button");
-    select.type = "button"; select.className = "config-select";
     select.textContent = index === termConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = index === termConfigIndex;
     select.onclick = () => { termConfigIndex = index; termWeaponsSignature = ""; renderTerminalWeapons(); };
@@ -5739,7 +6235,10 @@ function renderTerminal() {
   renderTerminalWeapons();
   const mat = myP()?.inventory?.mat || 0;
   const info = $("term-info");
-  const summary = `Seu cofre: ${mat} Mat • Bioma: ${MAP?.biomeName || "—"}`;
+  const biomeMat = biomeMatTotal(myP()?.inventory?.biomeMat);
+  const summary = `Seu cofre: ${mat} Mat`
+    + (biomeMat ? ` • ${biomeMat} material de bioma` : "")
+    + ` • Mundo ${S.world?.code || VIEW?.world?.code || "—"} • Bioma: ${MAP?.biomeName || "—"}`;
   if (info.textContent !== summary) info.textContent = summary;
   $("b-repair").disabled = mat < 20;
 
@@ -5930,7 +6429,7 @@ function setupTestPanel() {
       if (G) return log("🧪 Já está em partida. Volte ao lobby pra recomeçar.", "#fbbf24");
       $("b-solo").click();
     },
-    backToLobby: () => location.reload()
+    backToLobby: () => { pendingReturnGroup = { role: "solo" }; returnToLobby(); }
   }));
   log("🧪 Área de testes ativa — cofre separado, multiplayer desligado.", "#7dd3fc");
 }

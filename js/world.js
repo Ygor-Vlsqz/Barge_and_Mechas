@@ -2,7 +2,15 @@ import { UPG } from "./config.js";
 import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, xpForNextLevel } from "./mechs.js";
 import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
-import { BARGE_W, BARGE_D } from "./barge-structure.js";
+import { addMatToInventory, boardingStatus, extractionPlan, normalizeWorld } from "./worlds.js";
+
+// Coleta de Mat (Ygor 2026-12-26): 30% vira material do bioma atual
+// (inventory.biomeMat), o resto é Mat genérico. Vale pra toda coleta
+// que rende Mat pra todos; gasto continua só do Mat genérico.
+export function grantMat(ctx, amount, players = ctx.G.players) {
+  for (const player of players)
+    addMatToInventory(player.inventory, amount, ctx.MAP?.biome);
+}
 
 // ===== Pacote B (regras de movimento e carcaças) =====
 // Valores assumidos, ajustáveis aqui num lugar só (aguardando o Ygor):
@@ -44,7 +52,7 @@ export function damageDecor(ctx, deco, amount) {
   }
   if (isRock(deco)) {
     const mat = rockMatReward(deco);
-    for (const player of ctx.G.players) player.inventory.mat += mat;
+    grantMat(ctx, mat);
     ctx.fx(deco.x, deco.y, `🪨 +${mat} Mat`, "#6ee7b7", { important: true });
     ctx.say(`🪨 Pedra quebrada +${mat} Mat`, "#6ee7b7");
   } else {
@@ -111,7 +119,7 @@ function sanitizeInventory(raw, Wep) {
   // A expedição começa sem recursos: o cofre fica seguro no lobby.
   // Só os modelos já liberados vêm junto (para poder fabricar em campo).
   return {
-    mat: 0, diag: 0, wildDiag: 0,
+    mat: 0, biomeMat: {}, diag: 0, wildDiag: 0,
     diagFragments: { S: 0, M: 0, L: 0, X: 0 },
     mobParts: {},
     planetary: { rude: 0, normal: 0, special: 0 },
@@ -120,7 +128,7 @@ function sanitizeInventory(raw, Wep) {
   };
 }
 
-export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX }) {
+export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX }, world = null) {
   Fish.enemies.length = 0;
 
   const game = {
@@ -132,12 +140,15 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX })
     enemies: Fish.enemies, enemyMechs: [], shots: [], carcasses: [], pickups: [], blocks: [], mines: [], fx: [],
     impacts: [], drones: [], clones: [],
     splats: [],
-    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null, pills: [], chakrams: [], slaves: [], thrownMelee: [], meleeSwings: [],
+    fertile: { nextWave: 4, area: null }, travel: { state: 'idle', votes: {} }, anomaly: null,
+    // Planeta da expedição (código/biomas); vai no pack e nos dados da
+    // extração pra salvar em "Revisitar mundo" com 12+ ondas.
+    world: normalizeWorld(world), pills: [], chakrams: [], slaves: [], bubbles: [], thrownMelee: [], meleeSwings: [],
     nid: 1, _t: []
   };
 
   game.barges = MAP.bases.map(base => ({
-    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: BARGE_W, d: BARGE_D, novelty: false, cd: 0,
+    x: base.barge.x, y: base.barge.y, hp: 5000, maxHp: 5000, w: 6, d: 8, novelty: false, cd: 0,
     shield: 1000, maxShield: 1000, shieldCd: 0
   }));
 
@@ -292,12 +303,12 @@ export function currentWeaponKindOf(ctx, player) {
   return player.mode === "mecha" ? "ranged" : "melee";
 }
 
-// Altura do convés da barcaça: quem pula e pousa sobre o footprint 5x9
+// Altura do convés da barcaça: quem pula e pousa sobre o footprint 6x8
 // fica em cima dela (z = DECK_Z) e pode andar pelo convés e descer.
 export const DECK_Z = 1.1;
 export function overBargeDeck(barge, actor) {
-  return Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2
-    && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2;
+  return Math.abs(actor.x - barge.x) < (barge.w || 6) / 2
+    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2;
 }
 
 // ============== Atualização do mundo ==============
@@ -409,6 +420,7 @@ export function updateWorld(ctx, dt) {
   updateLoot(ctx, dt);
   updateCrop(ctx, dt);
   updateOpressor(ctx, dt);
+  updateBubbles(ctx, dt);
   updateTravel(ctx, dt);
   updateAnomaly(ctx, dt);
   updateEnemyMechs(ctx, dt);
@@ -648,6 +660,16 @@ function updatePlayer(ctx, player, dt) {
   const skillEdge = n => !!input["special" + n] && !player.prevSkill[n];
   if (inMecha && mechType === "Opressor") opressorSkill1(ctx, player, input, dt);
   else if (inMecha && skillEdge(1) && tryUseSkill(ctx, player, 1)) useSpecial1(ctx, player, input);
+  if (inMecha && mechType === "Juggler" && skillEdge(3) && tryUseSkill(ctx, player, 3)) {
+    // Magnet Blast (design do Ygor): bolha 5x5 no alvo junta inimigos;
+    // tiro nela acerta todos os presos; ao acabar explode repetindo o
+    // dano total causado neles durante a skill.
+    const target = getTargetPoint(player, input);
+    G.bubbles = (G.bubbles || []).filter(b => b.owner !== player.id);
+    G.bubbles.push({ id: G.nid++, owner: player.id, x: target.x, y: target.y,
+      r: 2.5, t: 6, stored: 0, trappedIds: new Set() });
+    ctx.fx(target.x, target.y, "🧲 BOLHA MAGNÉTICA", "#38bdf8");
+  }
   if (inMecha && mechType === "Opressor" && skillEdge(3) && player.deathSpin <= 0 && tryUseSkill(ctx, player, 3)) {
     player.special3Cd = 0;
     player.vz = 8;
@@ -695,8 +717,8 @@ function updatePlayer(ctx, player, dt) {
   {
     const barge = G.barges[player.base];
     const actor = inMecha ? player : player.pilot;
-    if (barge && Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2 + 3
-      && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2 + 3
+    if (barge && Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + 3
+      && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + 3
       && ((barge.shieldCd || 0) <= 0 || barge.shield >= barge.maxShield)) {
       player.energy = Math.min(player.maxEnergy || 150, (player.energy || 0) + 20 * dt);
     }
@@ -916,8 +938,12 @@ function updatePlayer(ctx, player, dt) {
           damageDecor(ctx, deco, 35);
           recoverGuard(player, 35);
         }
-        fx(player.x + Math.cos(player.aim) * 1.4, player.y + Math.sin(player.aim) * 1.4,
-          "⚔️", "#fbbf24");
+        // Flash da área do golpe básico (só visual; dano já aplicado
+        // acima, updateMeleeSwings ignora visualOnly).
+        (G.meleeSwings ||= []).push({ id: G.nid++, owner: player.id,
+          def: null, key: "base", heavy: false, visualOnly: true,
+          x: player.x, y: player.y, aim: player.aim, t: 0, duration: 0.28,
+          step: { shape: "arc", arcDeg: 92, reach: 2.2, sweep: "cw", rotDeg: 0 } });
       }
     } else if (input.fire && inMecha && mechType === "Opressor" && player.weaponConfigIndex === 2) {
       const mine = G.chakrams.filter(disc => disc.owner === player.id);
@@ -1366,11 +1392,8 @@ function swingMelee(ctx, player, inst, def, bonus, aimAngle, heavy = false) {
     eliteDmg: crystalFx.eliteDmg || 0
   };
   (G.meleeSwings ||= []).push(swing);
-  const fxDir = stepRotRad(step, aimAngle);
-  const fxDist = (step.shape === "circleNear" || step.shape === "circleFar")
-    ? (step.centerDist || 0) : (step.reach || 0) * 0.6;
-  fx(player.x + Math.cos(fxDir) * fxDist, player.y + Math.sin(fxDir) * fxDist,
-    heavy ? "🔨" : "⚔️", "#fbbf24");
+  // Feedback visual: flash da área desenhado a partir do swing
+  // (game.js drawMeleeSwing), sincronizado pelo pack.
   return duration;
 }
 // Aplica o acerto de um alvo (inimigo ou mecha inimigo) no momento certo.
@@ -1412,6 +1435,7 @@ export function updateMeleeSwings(ctx, dt) {
     const progress = swing.duration > 0
       ? Math.min(1, swing.t / swing.duration) : 1;
     const done = swing.t >= swing.duration;
+    if (swing.visualOnly) { if (done) swing.dead = true; continue; }
     // totalEnd: nada antes do fim; progressive: acerta ao longo do tempo.
     if (swing.step.sweepStyle !== "totalEnd" || done) {
       const check = (target, radius, isMech) => {
@@ -1790,6 +1814,20 @@ function useSpecial1(ctx, player, input) {
       G.blocks.push({ id: G.nid++, x: bx, y: by, hp: 3, life: 20, age: 0 });
       player.specialCd = 5;
       fx(bx, by, "BLOCO", "#a3e635");
+      // Bloco erguido dentro da bolha CHUTA a bolha ~5 quadrinhos pra
+      // direção oposta, levando quem está preso junto (design do Ygor).
+      for (const bubble of G.bubbles || []) {
+        if (Math.hypot(bubble.x - bx, bubble.y - by) > bubble.r) continue;
+        const ang = Math.atan2(bubble.y - player.y, bubble.x - player.x);
+        const dx = Math.cos(ang) * 5, dy = Math.sin(ang) * 5;
+        for (const enemy of G.enemies) {
+          if (enemy.hp > 0 && Math.hypot(enemy.x - bubble.x, enemy.y - bubble.y) <= bubble.r + 1) {
+            enemy.x += dx; enemy.y += dy;
+          }
+        }
+        bubble.x += dx; bubble.y += dy;
+        fx(bubble.x, bubble.y, "🧲 BOLHA CHUTADA", "#38bdf8");
+      }
       return;
     }
     case "Roamer": {
@@ -1909,6 +1947,10 @@ function useSpecial2(ctx, player, input) {
     }
     case "Opressor": {
       player.special2Cd = 20;
+      if (!(player.buffs || []).length) {
+        fx(player.x, player.y, "SEM BUFFS — use a skill 1 antes", "#f0abfc");
+        return;
+      }
       for (const buff of player.buffs || []) buff.t *= 2;
       const types = new Set((player.buffs || []).map(buff => buff.type));
       if (types.size === 3 && player.weaponConfigIndex === 2) {
@@ -2011,7 +2053,7 @@ function L(ctx, id) {
 function updateBarges(ctx, dt) {
   const { G, MAP } = ctx;
   G.barges.forEach((barge, index) => {
-    barge.w = BARGE_W; barge.d = BARGE_D; // footprint da estrutura de blocos 5x9, sem crescer por jogadores
+    barge.w = 6; barge.d = 8; // tamanho fixo 6x8, sem crescer por jogadores
     barge.maxHp = 5000 + 500 * L(ctx, "barge");
     barge.hp = Math.min(barge.hp, barge.maxHp);
     // Escudo da barcaça: regenera após 2s sem tomar dano.
@@ -2043,8 +2085,8 @@ function updateBarges(ctx, dt) {
 
 function nearBarge(ctx, actor, extra) {
   return ctx.G.barges.find(barge =>
-    Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2 + extra
-    && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2 + extra);
+    Math.abs(actor.x - barge.x) < (barge.w || 6) / 2 + extra
+    && Math.abs(actor.y - barge.y) < (barge.d || 8) / 2 + extra);
 }
 
 function nearestEnemy(ctx, actor, radius) {
@@ -2155,6 +2197,40 @@ function updateClones(ctx, dt) {
   }
 }
 
+// Bolha magnética do Juggler (skill 3): puxa quem está dentro ou a até
+// 1 bloco da borda pro centro e segura; tiros que cruzam a bolha são
+// interceptados em updateShots. No fim, explode repetindo o dano total.
+function updateBubbles(ctx, dt) {
+  const { G, fx } = ctx;
+  G.bubbles = (G.bubbles || []).filter(bubble => {
+    bubble.t -= dt;
+    for (const enemy of G.enemies) {
+      if (enemy.hp <= 0 || enemy.capturedBy) continue;
+      const dx = bubble.x - enemy.x, dy = bubble.y - enemy.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= bubble.r + 1) {
+        bubble.trappedIds.add(enemy.id);
+        if (dist > 0.4) {
+          const pull = Math.min(dist, 6 * dt);
+          enemy.x += dx / dist * pull;
+          enemy.y += dy / dist * pull;
+        }
+        enemy.kx = 0; enemy.ky = 0;
+      }
+    }
+    if (bubble.t > 0) return true;
+    // Explosão final: repete o dano total em cada inimigo ainda preso.
+    const trapped = G.enemies.filter(e => e.hp > 0
+      && Math.hypot(e.x - bubble.x, e.y - bubble.y) <= bubble.r + 1);
+    fx(bubble.x, bubble.y, `💥 MAGNET BLAST ${Math.round(bubble.stored)}`, "#38bdf8");
+    if (bubble.stored > 0) {
+      for (const enemy of trapped)
+        damageEnemy(ctx, enemy, bubble.stored, "#38bdf8", bubble.owner, 0, "other");
+    }
+    return false;
+  });
+}
+
 function updateShots(ctx, dt) {
   const { G, MAP } = ctx;
   G.shots = G.shots.filter(shot => {
@@ -2212,6 +2288,25 @@ function updateShots(ctx, dt) {
         return false;
       }
       return true;
+    }
+
+    // Bolha do Juggler: tiro que cruza a bolha acerta TODOS os presos
+    // (dano cheio em cada um) e alimenta a explosão final. Tiro inimigo
+    // também: fere quem está dentro e não sai do outro lado.
+    const bubbleHit = (G.bubbles || []).find(b =>
+      Math.hypot(b.x - shot.x, b.y - shot.y) <= b.r);
+    if (bubbleHit && (shot.f === "p" || shot.f === "e")) {
+      const trapped = G.enemies.filter(e => e.hp > 0 && !e.capturedBy
+        && Math.hypot(e.x - bubbleHit.x, e.y - bubbleHit.y) <= bubbleHit.r + 1);
+      if (trapped.length) {
+        bubbleHit.stored += (shot.dmg || 0) * trapped.length;
+        for (const enemy of trapped)
+          damageEnemy(ctx, enemy, shot.dmg || 0, "#7dd3fc",
+            shot.f === "p" ? shot.by : bubbleHit.owner, 0, "ranged");
+        spawnShotImpact(ctx, shot.x, shot.y, shot.z0 ?? 0);
+        return false;
+      }
+      if (shot.f === "e") return false; // tiro inimigo não atravessa a bolha
     }
 
     if (shot.f === "p") {
@@ -2588,15 +2683,15 @@ function updateLoot(ctx, dt) {
       }
     }
     for (const barge of G.barges) {
-      // Distância até a borda do retângulo 5x9 (0 dentro do casco).
-      const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || BARGE_W) / 2, 0);
-      const rectDy = Math.max(Math.abs(carcass.y - barge.y) - (barge.d || BARGE_D) / 2, 0);
+      // Distância até a borda do retângulo 6x8 (0 dentro do casco).
+      const rectDx = Math.max(Math.abs(carcass.x - barge.x) - (barge.w || 6) / 2, 0);
+      const rectDy = Math.max(Math.abs(carcass.y - barge.y) - (barge.d || 8) / 2, 0);
       const distance = Math.hypot(rectDx, rectDy);
       const centerDistance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       if (distance < (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
         awardXp(ctx, carcass.by, value);
-        for (const player of G.players) player.inventory.mat += value;
+        grantMat(ctx, value);
         rollMobParts(ctx, carcass);
         for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
         say(`📦 Carcaça processada +${value} Mat`, "#6ee7b7");
@@ -2609,6 +2704,36 @@ function updateLoot(ctx, dt) {
     }
     return true;
   });
+}
+
+
+// DEV: recolhe tudo do mapa de uma vez — carcaças processadas como se
+// entregues na barcaça (Mat pra todos, XP de quem rebocava, rolagem de
+// partes) e pickups coletados (diagrama pela regra normal, aura em quem
+// apertou o botão). Sem duplicar: limpa as listas depois de creditar.
+export function collectAllLoot(ctx, collector = ctx.G.players[0]) {
+  const { G } = ctx;
+  const quiet = { ...ctx, say: () => {} };
+  let mat = 0;
+  const carcasses = G.carcasses.length;
+  for (const carcass of G.carcasses) {
+    const value = carcass.mat || 10;
+    mat += value;
+    awardXp(quiet, carcass.by || collector?.id, value);
+    for (const player of G.players) player.inventory.mat += value;
+    rollMobParts(quiet, carcass);
+  }
+  G.carcasses = [];
+  for (const player of G.players) player.tow = [];
+  let diagrams = 0, auras = 0;
+  for (const pickup of G.pickups) {
+    if (pickup.kind === "aura") {
+      const def = ctx.Fish.auraById(pickup.aura);
+      if (def && collector) { setPlayerAura(quiet, collector, def, pickup.pct); auras++; }
+    } else { onBlueprint(quiet, pickup.kind || "upgrade", pickup.size); diagrams++; }
+  }
+  G.pickups = [];
+  return { carcasses, mat, diagrams, auras };
 }
 
 export function rollMobParts(ctx, carcass) {
@@ -2647,7 +2772,7 @@ export function onBlueprint(ctx, kind = "upgrade", size = "S") {
   }
   const pool = UPG.filter(upgrade => !G.lvl[upgrade.id]);
   if (!pool.length) {
-    for (const player of G.players) player.inventory.mat += 25;
+    grantMat(ctx, 25);
     say("📘 Diagrama convertido em 25 Mat para todos");
     return;
   }
@@ -3213,7 +3338,7 @@ export function travelVote(ctx, playerId, choice) {
   let accepted = yes > no;
   if (yes === no) accepted = travel.votes[S.myId] === "yes"; // empate: host decide
   if (travel.state === "found") {
-    if (accepted) startTravel(ctx);
+    if (accepted) beginBoarding(ctx);
     else { G.travel = { state: "idle", votes: {} }; requestTravelSearch(ctx); }
   } else {
     travel.state = "traveling";
@@ -3222,7 +3347,33 @@ export function travelVote(ctx, playerId, choice) {
     else { travel.anomalyT = 18; say("🧭 Anomalia ignorada.", "#94a3b8"); }
   }
 }
-function startTravel(ctx) {
+// Viagem aceita (Ygor 2026-12-26): NADA de teleporte. Cada jogador vai
+// andando até a barcaça por si só (dá tempo de coletar mais alguma
+// coisa); a viagem só começa quando TODOS estiverem embarcados no
+// convés da própria barcaça. Espera indefinida, sem teleporte forçado:
+// o host pode cancelar a viagem (cancelTravel) e o jogo volta pra
+// preparação da próxima onda. Aceitar a viagem encerra o combate da
+// onda atual (inimigos somem), como já era ao partir.
+export function beginBoarding(ctx) {
+  const { G, say } = ctx;
+  G.travel.state = "boarding";
+  G.travel.votes = {};
+  G.phase = "boarding";
+  G.enemies.length = 0; G.toSpawn = 0; clearPulse(G);
+  const { waiting } = boardingStatus(G.players, G.barges);
+  say(`🚢 Viagem aceita! Vão andando até a barcaça e pulem pro convés. Aguardando na barcaça: ${waiting.map(p => p.name).join(", ") || "ninguém"}`, "#7dd3fc");
+}
+
+export function cancelTravel(ctx, playerId) {
+  const { G, say, S } = ctx;
+  if (!G || G.travel.state !== "boarding" || playerId !== S.myId) return false;
+  G.travel = { state: "idle", votes: {} };
+  G.phase = "prep"; G.timer = 6;
+  say("🧭 Viagem cancelada pelo host. Preparando a próxima onda.", "#fbbf24");
+  return true;
+}
+
+function departTravel(ctx) {
   const { G, say } = ctx;
   G.travel.state = "departing";
   G.travel.timer = 60;
@@ -3273,14 +3424,25 @@ function finishTravel(ctx) {
   ctx.onNewMap?.(seed, biome);
   say("⚓ Chegamos ao novo local!", "#6ee7b7");
 }
-function updateTravel(ctx, dt) {
+export function updateTravel(ctx, dt) {
   const { G, MAP, say } = ctx;
   const travel = G.travel;
   if (travel.state === "searching" && G.wave >= travel.foundAtWave && G.phase === "combat") {
     travel.state = "found";
-    travel.biome = BIOME_KEYS[Math.random() * BIOME_KEYS.length | 0];
+    // Destino dentro do planeta: outro bioma dele, se houver; senão,
+    // qualquer um dos 13 (planeta de um bioma só / sem mundo).
+    const planetBiomes = (G.world?.biomes || []).filter(biome => biome !== MAP.biome);
+    travel.biome = planetBiomes.length
+      ? planetBiomes[Math.random() * planetBiomes.length | 0]
+      : BIOME_KEYS[Math.random() * BIOME_KEYS.length | 0];
     travel.votes = {};
     say(`🧭 Novo local encontrado: ${travel.biome}! Aceitar a viagem?`, "#fbbf24");
+    return;
+  }
+  if (travel.state === "boarding") {
+    // Só parte com todo mundo no convés; quem falta aparece no pack
+    // (travel.waiting) pra tela de todos. Sem timer, sem teleporte.
+    if (boardingStatus(G.players, G.barges).allBoarded) departTravel(ctx);
     return;
   }
   if (travel.state === "departing") {
@@ -3453,7 +3615,7 @@ function updateAnomaly(ctx, dt) {
         anomaly.specimen.y += (Math.random() - 0.5) * 14;
         say(`📡 Rastro ${anomaly.tracks}/${anomaly.needTracks} do espécime!`, "#67e8f9");
         if (anomaly.tracks >= anomaly.needTracks) {
-          for (const item of G.players) item.inventory.mat += 150;
+          grantMat(ctx, 150);
           return endAnomaly(ctx, "🏆 Espécime raro catalogado! +150 Mat para todos.");
         }
       }
@@ -3470,7 +3632,7 @@ function updateAnomaly(ctx, dt) {
           hp: ctx.MECHS[mechType].hp * (1 + upgrades), maxHp: ctx.MECHS[mechType].hp * (1 + upgrades),
           aim: 0, cd: 0, pilotId: null };
         for (const item of G.players) {
-          item.inventory.mat += 100;
+          grantMat(ctx, 100, [item]);
           const key = "escama:pink";
           item.inventory.mobParts[key] = (item.inventory.mobParts[key] || 0) + 5;
         }
@@ -4021,26 +4183,74 @@ export function unequipWeapon(ctx, player, configIndex, slotIndex) {
   return true;
 }
 
+// Dados da saída de um jogador: inventário + onda/mundo da expedição
+// (wave/world decidem o "Revisitar mundo" no cliente) + grupo de retorno.
+function extractionData(ctx, player, group) {
+  return {
+    inventory: player?.inventory,
+    craftedWeapons: player?.craftedWeapons,
+    pendingDiagrams: player?.pendingDiagrams || [],
+    progression: player ? { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } : null,
+    wave: ctx.G.wave,
+    world: ctx.G.world || null,
+    group
+  };
+}
+
+// Votos de extrair são COLETADOS na pausa (Ygor 2026-12-26): ninguém
+// sai na hora. Dá pra trocar o voto até todo mundo votar ou o tempo
+// acabar; aí quem concordou sair volta JUNTO pra um lobby, sem reload:
+// - todos (ou o host encerrando): mesma sala/grupo, host continua host;
+// - subgrupo de clientes (host fica): o primeiro que sai vira host de
+//   uma sala nova e os demais entram automaticamente pelo código;
+// - quem fica continua a expedição (próxima onda).
 export function handleVote(ctx, id, choice) {
-  const { G, Net, say } = ctx;
+  const { G } = ctx;
   if (!G || G.phase !== "vote") return;
-  if (choice === "leave") {
-    if (id === ctx.S.myId) return hostEnd(ctx);
-    const player = G.players.find(item => item.id === id);
-    if (!player) return;
-    dropTow(ctx, player);
-    G.players = G.players.filter(item => item !== player);
-    Net.sendTo(id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons, pendingDiagrams: player.pendingDiagrams || [], progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
-    say(`🚀 ${player.name} extraiu`, "#fbbf24");
-  } else G.votes[id] = "stay";
+  if (!G.players.some(player => player.id === id)) return;
+  G.votes[id] = choice === "leave" ? "leave" : "stay";
   if (G.players.every(player => G.votes[player.id])) endVote(ctx);
 }
 
 export function endVote(ctx) {
-  const { G, say } = ctx;
+  const { G, Net, say, S } = ctx;
+  if (!G || G.phase !== "vote") return;
+  const plan = extractionPlan(G.players, G.votes, S.myId);
+  G.votes = {};
+  if (plan.mode === "none") {
+    G.phase = "prep";
+    G.timer = 4;
+    say("Todos ficaram. Próxima onda!", "#7dd3fc");
+    return;
+  }
+  const leaving = G.players.filter(player => plan.leaving.includes(player.id));
+  if (plan.mode === "all") {
+    // Grupo inteiro volta junto pra mesma sala (host continua host).
+    G.over = true;
+    const group = { role: "stay", names: leaving.map(player => player.name) };
+    for (const player of leaving)
+      if (player.id !== S.myId)
+        Net.sendTo(player.id, { t: "extracted", ...extractionData(ctx, player, group) });
+    ctx.onExtractionGroup?.(plan.leaving, plan.staying, plan.mode);
+    const host = leaving.find(player => player.id === S.myId);
+    say("🚀 Extração do grupo inteiro — voltando juntos pro lobby.", "#fbbf24");
+    ctx.extracted(extractionData(ctx, host, group));
+    return;
+  }
+  // Subgrupo sai junto pra uma sala nova; o host e quem ficou seguem.
+  const code = ctx.genRoomCode ? ctx.genRoomCode(6) : "EXTRAI";
+  const names = leaving.map(player => player.name);
+  leaving.forEach((player, index) => {
+    dropTow(ctx, player);
+    Net.sendTo(player.id, { t: "extracted",
+      ...extractionData(ctx, player,
+        { role: index === 0 ? "host" : "join", code, names }) });
+  });
+  G.players = G.players.filter(player => !plan.leaving.includes(player.id));
+  ctx.onExtractionGroup?.(plan.leaving, plan.staying, plan.mode);
   G.phase = "prep";
   G.timer = 4;
-  say("Todos ficaram. Próxima onda!", "#7dd3fc");
+  say(`🚀 ${names.join(", ")} extraiu(ram) junto(s) e voltou(aram) pro lobby. Próxima onda!`, "#fbbf24");
 }
 
 export function hostEnd(ctx) {
@@ -4051,14 +4261,17 @@ export function hostEnd(ctx) {
   Net.broadcast({ t: "hostEnding" });
 
   setTimeout(() => {
+    if (G.over) return;
+    G.over = true;
+    const group = { role: "stay", names: G.players.map(player => player.name) };
     G.players.forEach(player => {
       if (player.id !== S.myId) {
-        Net.sendTo(player.id, { t: "extracted", inventory: player.inventory, craftedWeapons: player.craftedWeapons, pendingDiagrams: player.pendingDiagrams || [], progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
+        Net.sendTo(player.id, { t: "extracted", ...extractionData(ctx, player, group) });
       }
     });
-    G.over = true;
+    ctx.onExtractionGroup?.(G.players.map(player => player.id), [], "all");
     const host = G.players.find(player => player.id === S.myId);
-    extracted({ inventory: host?.inventory, craftedWeapons: host?.craftedWeapons, pendingDiagrams: host?.pendingDiagrams || [], progression: host ? { mechType: host.mechType, level: levelOf(host), xp: host.xp || 0 } : null });
+    extracted(extractionData(ctx, host, group));
   }, S.online ? 5000 : 0);
 }
 
@@ -4067,18 +4280,18 @@ export function gameOver(ctx) {
   if (G.over) return;
   G.over = true;
   const message = { t: "end", title: "💀 Barcaça destruída", desc: `Loot da expedição perdido. Ondas: ${G.wave}` };
-  // Derrota: diagramas e armas fabricadas vêm junto; Mat e partes se perdem.
+  // Derrota: diagramas e armas fabricadas vêm junto; Mat, material de
+  // bioma e partes se perdem. O grupo volta junto pra mesma sala.
+  const group = { role: "stay", names: G.players.map(player => player.name) };
   G.players.forEach(player => {
     if (player.id !== ctx.S.myId) {
-      Net.sendTo(player.id, { ...message, inventory: player.inventory,
-        craftedWeapons: player.craftedWeapons, defeat: true,
-        pendingDiagrams: player.pendingDiagrams || [],
-        progression: { mechType: player.mechType, level: levelOf(player), xp: player.xp || 0 } });
+      Net.sendTo(player.id, { ...message, ...extractionData(ctx, player, group), defeat: true });
     }
   });
+  ctx.onExtractionGroup?.(G.players.map(player => player.id), [], "all");
   const host = G.players.find(player => player.id === ctx.S.myId);
   if (host) ctx.saveInventory?.(host.inventory, host.craftedWeapons, true, host.pendingDiagrams || [], { mechType: host.mechType, level: levelOf(host), xp: host.xp || 0 });
-  showEnd(message.title, message.desc);
+  showEnd(message.title, message.desc, group);
 }
 
 // ============== Utilidades internas ==============
@@ -4236,6 +4449,7 @@ export function pack(ctx) {
         pct: player.aura.pct ?? null, tier: player.aura.tier || null,
         t: r2(Math.max(0, player.aura.t)) } : null,
       passiveCharges: passiveChargesOf(ctx, player),
+      buffs: (player.buffs || []).map(buff => ({ type: buff.type, t: r2(Math.max(0, buff.t)) })),
       buffSel: player.buffSel || 0, skillSeq: player.skillSeq || 0, lastSkill: player.lastSkill || 0,
       dryClickSeq: player.dryClickSeq || 0,
       guard: Math.round(player.guard || 0), guardMax: player.guardMax || 0,
@@ -4289,13 +4503,24 @@ export function pack(ctx) {
     })),
 
     pills: (G.pills || []).map(pill => ({ x: r2(pill.x), y: r2(pill.y), type: pill.type })),
+    bubbles: (G.bubbles || []).map(b => ({ x: r2(b.x), y: r2(b.y), r: b.r,
+      stored: Math.round(b.stored),
+      trapped: G.enemies.filter(e => e.hp > 0
+        && Math.hypot(e.x - b.x, e.y - b.y) <= b.r + 1).length })),
     chakrams: (G.chakrams || []).map(disc => ({ id: disc.id, owner: disc.owner, x: r2(disc.x), y: r2(disc.y), state: disc.state })),
     thrownMelee: (G.thrownMelee || []).map(item => ({ id: item.id, owner: item.owner, weaponId: item.weaponId, x: r2(item.x), y: r2(item.y), state: item.state })),
     // Swing melee pendente: só o mínimo pra desenhar no cliente
     // (dano é autoritativo no host; cliente não recalcula acerto).
     meleeSwings: (G.meleeSwings || []).map(swing => ({ id: swing.id, owner: swing.owner,
-      weaponId: swing.def.id, x: r2(swing.x), y: r2(swing.y), aim: r2(swing.aim),
+      weaponId: swing.def?.id || null, x: r2(swing.x), y: r2(swing.y), aim: r2(swing.aim),
       key: swing.key, heavy: !!swing.heavy,
+      // Forma do golpe pro cliente desenhar o flash da área (Ygor
+      // 2026-12-26): setor/alcance reais, sem recalcular acerto.
+      shape: swing.step?.shape || "arc", reach: r2(swing.step?.reach || 2.2),
+      arcDeg: Math.round(swing.step?.arcDeg || 90), width: r2(swing.step?.width || 1),
+      radius: r2(swing.step?.radius || 0), centerDist: r2(swing.step?.centerDist || 0),
+      rotDeg: Math.round(swing.step?.rotDeg ?? swing.step?.dirDeg ?? 0),
+      sweep: swing.step?.sweep || "cw",
       progress: r2(swing.duration > 0 ? Math.min(1, swing.t / swing.duration) : 1) })),
     slaves: (G.slaves || []).map(slave => ({ x: r2(slave.x), y: r2(slave.y), type: slave.type })),
     alliedMech: G.alliedMech ? { mechType: G.alliedMech.mechType, x: r2(G.alliedMech.x),
@@ -4356,8 +4581,15 @@ export function pack(ctx) {
       life: p.kind === "aura" ? r2(Math.max(0, p.life || 0)) : null
     })),
 
+    world: G.world || null,
+    biome: MAP.biome || null,
     travel: { state: G.travel.state, biome: G.travel.biome || null,
-      timer: Math.ceil(G.travel.timer || 0), anomalyType: G.travel.anomalyType || null },
+      timer: Math.ceil(G.travel.timer || 0), anomalyType: G.travel.anomalyType || null,
+      ...(G.travel.state === "boarding"
+        ? (() => { const st = boardingStatus(G.players, G.barges);
+            return { waiting: st.waiting.map(p => p.name),
+              boarded: st.boarded.map(p => p.name) }; })()
+        : { waiting: [], boarded: [] }) },
     anomaly: G.anomaly ? { type: G.anomaly.type, x: G.anomaly.x, y: G.anomaly.y,
       timer: Math.ceil(G.anomaly.timer || 0), tracks: G.anomaly.tracks || 0,
       specimen: G.anomaly.specimen ? { x: r2(G.anomaly.specimen.x), y: r2(G.anomaly.specimen.y) } : null } : null,
@@ -4374,7 +4606,7 @@ export function pack(ctx) {
     mines: G.mines.map(m => ({ x: m.x, y: m.y, life: m.life })),
     barges: G.barges.map(b => ({ x: b.x, y: b.y, hp: Math.round(b.hp), maxHp: b.maxHp,
       shield: Math.round(b.shield || 0), maxShield: b.maxShield || 1000,
-      w: b.w || BARGE_W, d: b.d || BARGE_D, novelty: !!b.novelty })),
+      w: b.w || 6, d: b.d || 8, novelty: !!b.novelty })),
 
     splats: (G.splats || []).map(s => ({
       x: r2(s.x),

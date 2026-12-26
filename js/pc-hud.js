@@ -2,7 +2,8 @@
 // Usa os mesmos sprites separados em: sprites/hud/*.png
 // API compatível com mobileHud para alternar facilmente no game.js.
 
-import { skillIconUrl } from "./skill-icons.js";
+import { skillIconUrl, hudIconUrl } from "./skill-icons.js";
+import { spriteUrl } from "./svg-sprites.js";
 
 const SPRITE_DIR = "sprites/hud/";
 
@@ -36,8 +37,8 @@ const CFG = {
     special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2"],           hold: true,  group: "combat" },
     special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3"],           hold: true,  group: "combat" },
     jump:     { shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide",    icon: "icon_jump",           key: "Espaço", codes: ["Space"],            hold: false, group: "move" },
-    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_curved",   key: "Q",      codes: ["KeyQ"],             hold: true,  group: "util" }, // segurar = coletar em sequência
-    drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         icon: "icon_arrow_rotate",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
+    pickup:   { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         iconUrl: "grab",   key: "Q",      codes: ["KeyQ"],             hold: true,  group: "util" }, // segurar = coletar em sequência
+    drop:     { shape: "button_hexagon",      highlight: "button_hexagon_highlight",         iconUrl: "drop", iconTransform: "scaleY(-1)",   key: "E",      codes: ["KeyE"],             hold: false, group: "util" },
     // F quem escuta é o input-manager: fora do melee entra/sai do
     // mecha; dentro do meleeMode, F é o ataque pesado. codes vazio
     // aqui pra não disparar toggle junto com o pesado.
@@ -45,13 +46,13 @@ const CFG = {
     melee:    { shape: "button_bean",         highlight: "button_bean_highlight",            label: "⚔️",                key: "V",      codes: ["KeyV"],             hold: false, group: "combat" },
     // Câmera giratória local (R/T). codes vazio de propósito: quem escuta
     // R/T é o input-manager (gira na hora); aqui é só clique + selo da tecla.
-    camLeft:  { shape: "button_circle",       highlight: "button_circle_highlight",          label: "↺",                 key: "R",      codes: [],                   hold: false, group: "cam" },
-    camRight: { shape: "button_circle",       highlight: "button_circle_highlight",          label: "↻",                 key: "T",      codes: [],                   hold: false, group: "cam" }
+    camLeft:  { shape: "button_circle",       highlight: "button_circle_highlight",          icon: "icon_arrow_rotate", iconTransform: "scaleX(-1) rotate(-90deg)",                 key: "R",      codes: [],                   hold: false, group: "cam" },
+    camRight: { shape: "button_circle",       highlight: "button_circle_highlight",          icon: "icon_arrow_rotate", iconTransform: "rotate(90deg)",                 key: "T",      codes: [],                   hold: false, group: "cam" }
   },
   topBar: {
-    prev:   { shape: "direction_left",  key: "Z", codes: ["KeyZ"] },
+    prev:   { shape: "direction_left",  key: "Z", codes: ["KeyZ"], keyShift: 18 },
     center: { shape: "button_square_wide", key: "X", codes: ["KeyX"], icon: MECH_CONFIG_ICONS[0] },
-    next:   { shape: "direction_right", key: "C", codes: ["KeyC"] }
+    next:   { shape: "direction_right", key: "C", codes: ["KeyC"], keyShift: -18 }
   }
 };
 
@@ -67,7 +68,7 @@ const CSS = `
   display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:transform 0.08s ease,filter 0.12s ease}
 #phud .ph:hover{filter:brightness(1.1)}
 #phud .ph .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;
-  transform:translate(-50%,-50%) scale(var(--icon-scale,1));pointer-events:none;
+  transform:translate(-50%,-50%) var(--icon-extra,none) scale(var(--icon-scale,1));pointer-events:none;
   background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
 #phud .ph .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top,rgba(20,20,30,0.84),rgba(20,20,30,0.55))}
@@ -127,7 +128,7 @@ function make(cls, parent) {
 
 function setImageSprite(el, name, size) {
   if (!name) return;
-  el.style.backgroundImage = `url(${SPRITE_DIR}${name}.png)`;
+  el.style.backgroundImage = `url(${spriteUrl(`${SPRITE_DIR}${name}.png`)})`;
   el.style.backgroundPosition = "center";
   el.style.backgroundSize = "contain";
   el.style.backgroundRepeat = "no-repeat";
@@ -172,11 +173,15 @@ function createButton(name, cfg, parent, onPress) {
   const size = SHAPE_SIZES[cfg.shape];
   setImageSprite(el, cfg.shape, size);
 
-  if (cfg.icon) {
+  if (cfg.icon || cfg.iconUrl) {
     const icon = make("icon", el);
     const shapeSize = SHAPE_SIZES[cfg.shape];
     const iconSize = Math.round(Math.min(shapeSize.w, shapeSize.h) * 0.6);
-    setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
+    if (cfg.iconUrl) {
+      icon.style.backgroundImage = `url("${hudIconUrl(cfg.iconUrl)}")`;
+      icon.style.width = `${iconSize}px`; icon.style.height = `${iconSize}px`;
+    } else setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
+    if (cfg.iconTransform) icon.style.setProperty("--icon-extra", cfg.iconTransform);
   }
 
   if (cfg.label) {
@@ -190,6 +195,9 @@ function createButton(name, cfg, parent, onPress) {
   if (cfg.key) {
     const badge = make("key", el);
     badge.textContent = cfg.key;
+    // Z um pouco pra direita e C um pouco pra esquerda, centrados no
+    // desenho da seta (Ygor 2026-12-26); X fica onde está.
+    if (cfg.keyShift) badge.style.transform = `translateX(calc(-50% + ${cfg.keyShift}px))`;
   }
 
   cfgMap[name] = { ...cfg, onPress };

@@ -50,6 +50,12 @@ export const MECHS = {
         holdTime: 0.4,
         mobileTarget: "point_in_front_of_mech",
         effect: "Toque: atrai inimigos para o alvo. Segure: repele."
+      },
+      3: {
+        id: "magnet_blast",
+        name: "Magnet Blast",
+        target: "mouse",
+        effect: "Bolha 5x5 junta inimigos; tiro nela acerta todos os presos; ao acabar explode repetindo o dano total."
       }
     }
   },

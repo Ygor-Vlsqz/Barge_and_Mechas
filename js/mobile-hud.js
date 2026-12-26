@@ -4,7 +4,8 @@
 // A máscara de cooldown é um overlay escuro que sobe de baixo para cima.
 // Se você tiver uma imagem de máscara própria, troque o background de .cd-mask.
 
-import { skillIconUrl } from "./skill-icons.js";
+import { skillIconUrl, hudIconUrl } from "./skill-icons.js";
+import { spriteUrl } from "./svg-sprites.js";
 
 const SPRITE_DIR = "sprites/hud/";
 
@@ -45,25 +46,25 @@ const CFG = {
     nubHighlight: "joystick_hexagon_nub_highlight"
   },
   orbit: 165,
-  orbitMove: 150,
+  orbitMove: 115,
   buttons: {
     // Ângulo entre os botões da órbita aumentado pra não se sobreporem.
     special1: { ang: -55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
     special2: { ang:   0, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_fire",         hold: true },
     special3: { ang:  55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_star",         hold: true },
-    pickup:   { ang: -115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_curved", hold: true }, // segurar = coletar em sequência
-    drop:     { ang:  115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      icon: "icon_arrow_rotate" },
+    pickup:   { ang: -115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      iconUrl: "grab", hold: true }, // segurar = coletar em sequência
+    drop:     { ang:  115, shape: "button_hexagon",     highlight: "button_hexagon_highlight",      iconUrl: "drop", iconTransform: "scaleY(-1)" },
     jump:     { ang: 180, shape: "button_diamond_wide", highlight: "button_diamond_highlight_wide", icon: "icon_jump" }
   },
   // Button Bean maior acima dos botões da órbita: ativa o modo corpo a corpo.
   melee: { shape: "button_bean", highlight: "button_bean_highlight", label: "⚔️" },
   // Câmera giratória: dois botões acima do joystick de movimento (acima do
   // botão de entrar/sair do mecha, que já mora logo acima do stick).
-  camLeft:  { shape: "button_circle", highlight: "button_circle_highlight", label: "↺" },
-  camRight: { shape: "button_circle", highlight: "button_circle_highlight", label: "↻" },
+  camLeft:  { shape: "button_circle", highlight: "button_circle_highlight", icon: "icon_arrow_rotate", iconTransform: "scaleX(-1) rotate(-90deg)" },
+  camRight: { shape: "button_circle", highlight: "button_circle_highlight", icon: "icon_arrow_rotate", iconTransform: "rotate(90deg)" },
   toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
   topBar: {
-    top: 155,
+    top: 140,
     gap: 16,
     prev:   { shape: "direction_left" },
     center: { shape: "button_square_wide", icon: MECH_CONFIG_ICONS[0] },
@@ -76,7 +77,7 @@ const CSS = `
 #mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
   transform:translate(-50%,-50%) scale(var(--mhud-scale)) rotate(var(--r,0deg));background-repeat:no-repeat;
   display:flex;align-items:center;justify-content:center}
-#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;z-index:2;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
+#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;z-index:2;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) var(--icon-extra,none) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
 #mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;z-index:1;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top, rgba(20,20,30,0.82), rgba(20,20,30,0.55));
   /* se tiver imagem de máscara própria, troque a linha acima por:
@@ -141,7 +142,7 @@ function make(cls, parent = root) {
 
 function setImageSprite(el, name, size) {
   if (!name) return;
-  el.style.backgroundImage = `url(${SPRITE_DIR}${name}.png)`;
+  el.style.backgroundImage = `url(${spriteUrl(`${SPRITE_DIR}${name}.png`)})`;
   el.style.backgroundPosition = "center";
   el.style.backgroundSize = "contain";
   el.style.backgroundRepeat = "no-repeat";
@@ -205,10 +206,14 @@ function button(name, cfg, onPress) {
   const size = SHAPE_SIZES[cfg.shape];
   setImageSprite(el, cfg.shape, size);
 
-  if (cfg.icon) {
+  if (cfg.icon || cfg.iconUrl) {
     const icon = make("icon", el);
     const iconSize = Math.round(Math.min(size.w, size.h) * 0.6);
-    setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
+    if (cfg.iconUrl) {
+      icon.style.backgroundImage = `url("${hudIconUrl(cfg.iconUrl)}")`;
+      icon.style.width = `${iconSize}px`; icon.style.height = `${iconSize}px`;
+    } else setImageSprite(icon, cfg.icon, { w: iconSize, h: iconSize });
+    if (cfg.iconTransform) icon.style.setProperty("--icon-extra", cfg.iconTransform);
   }
   if (cfg.label) {
     const label = make("btn-label", el);
@@ -290,7 +295,7 @@ function build() {
     if (!state.meleeMode) state.aim.heavy = false;
   });
   els.melee.style.transform =
-    "translate(-50%,-50%) scale(calc(var(--mhud-scale) * 1.45))";
+    "translate(-50%,-50%) scale(calc(var(--mhud-scale) * 1.25))";
 
   button("mechPrev", CFG.topBar.prev, () => {
     if (!state.mechConfigs.length) return;
@@ -317,7 +322,7 @@ function place(el, x, y) {
 
 function layout() {
   const W = innerWidth, H = innerHeight;
-  const scale = Math.max(0.55, Math.min(1.1, Math.min(W, H) / 1080));
+  const scale = Math.max(0.42, Math.min(1.1, Math.min(W / 1280, H / 720))); // celular deitado: encolhe em vez de sobrepor (Ygor)
   root.style.setProperty("--mhud-scale", scale.toFixed(3));
 
   const mx = CFG.move.left * scale, my = H - CFG.move.bottom * scale;
@@ -336,7 +341,7 @@ function layout() {
   }
 
   // Button Bean de corpo a corpo: maior, acima dos botões da órbita.
-  if (els.melee) place(els.melee, fx, fy - orbit - 120 * scale);
+  if (els.melee) place(els.melee, fx - 24 * scale, fy - orbit - 108 * scale);
 
   const orbitMove = CFG.orbitMove * scale;
   const tcfg = CFG.toggle;
@@ -347,8 +352,8 @@ function layout() {
   // Girar câmera: fileira acima do toggle (que fica a 150 do centro do
   // stick), botões de 128*0.8 — sem cobrir stick nem toggle e sem sair
   // da tela pela esquerda (centro do stick a 160*scale da borda).
-  if (els.camLeft) place(els.camLeft, mx - 75 * scale, my - 262 * scale);
-  if (els.camRight) place(els.camRight, mx + 75 * scale, my - 262 * scale);
+  if (els.camLeft) place(els.camLeft, mx - 75 * scale, my - 190 * scale);
+  if (els.camRight) place(els.camRight, mx + 75 * scale, my - 190 * scale);
 
   const topY = CFG.topBar.top * scale;
   const topOffset = (128 + 64 + CFG.topBar.gap) * scale;
