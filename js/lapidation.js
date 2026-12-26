@@ -4,9 +4,13 @@
 // fabricação é recusado com motivo claro. Custos debitam vault.mat.
 //
 // Regras do design:
-// - perfuração (máx. 2): remove a potência escolhida, slot vira "o" e
-//   o pilar vira pérola (potência sozinha) ou gema, herdando cor,
-//   qualidade e melhoramentos (powerMult) do cristal de origem;
+// - perfuração (máx. 2): remove SÓ a potência escolhida e abre um
+//   furo "o" (encaixa pérola). NÃO cria pérola nem gema — são coisas
+//   separadas (Ygor 2026-12-26). Pérola/gema vêm de outra origem:
+//   TODO design — proposta: drop de anomalia ou diagrama de cortar
+//   gemas; ainda não ligado a nenhuma fonte, sem regra fechada.
+//   grantSocketedItem() abaixo é a porta de entrada dessa origem
+//   futura; engaste segue funcionando com itens já existentes;
 // - purificação (máx. 2): remove a potência pra sempre, slot vira "-"
 //   e as outras ficam +5% melhores;
 // - refino: amplia +5% ou remove outra potência; purificação+refino
@@ -174,37 +178,50 @@ function commitCrystal(vault, crystal) {
 
 function letterSlot(crystal, slotIndex) {
   const slot = crystal.slots[slotIndex];
-  if (!slot) return fail("slot-invalido", `slot ${slotIndex} não existe neste cristal`);
+  if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (!slot.letter)
-    return fail("slot-vazio", `slot ${slotIndex} já é um furo "${slot.hole}", sem potência pra remover`);
+    return fail("slot-vazio", "esse espaço já está vazio, sem potência pra remover");
   return { ok: true, slot };
 }
 
 // ===== Perfuração / purificação / refino / polimento =====
-export function perforate(vault, uid, slotIndex, { as = "perola" } = {}) {
-  if (as !== "perola" && as !== "gema")
-    return fail("destino-invalido", `pilar vira "perola" ou "gema", não "${as}"`);
+// Perfurar: remove só a potência e abre o furo redondo "o".
+// Não nasce pérola/gema daqui (coisas separadas).
+export function perforate(vault, uid, slotIndex) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
   const counters = crystalModCounters(crystal);
   if (counters.perfuracao >= LAPIDATION_LIMITS.perfuracao)
     return fail("limite-perfuracao",
-      `perfuração no máximo ${LAPIDATION_LIMITS.perfuracao} vezes por cristal`);
+      `dá pra perfurar no máximo ${LAPIDATION_LIMITS.perfuracao} vezes o mesmo cristal`);
   const target = letterSlot(crystal, slotIndex);
   if (!target.ok) return target;
   const cost = LAPIDATION_COSTS.perfuracao[crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
-  const item = {
-    uid: nextItemUid(vault, as), kind: as, color: crystal.color,
-    quality: crystal.quality, letter: target.slot.letter,
-    powerMult: crystal.powerMult
-  };
   crystal.slots[slotIndex] = { hole: "o", socketed: null };
   crystal.mods = { ...crystal.mods, perfuracao: counters.perfuracao + 1 };
-  (as === "perola" ? vault.pearls : vault.gems).push(item);
-  return { ok: true, cost, crystal: commitCrystal(vault, crystal), item };
+  return { ok: true, cost, crystal: commitCrystal(vault, crystal) };
+}
+
+// Porta de entrada de pérola/gema nova. TODO design (Ygor): a origem
+// ainda não foi fechada — proposta é drop de anomalia ou diagrama de
+// cortar gemas. Nada no jogo chama isto ainda; quando a origem for
+// decidida, ela entrega o item por aqui e o engaste já funciona.
+export function grantSocketedItem(vault, { kind, color, quality, letter, powerMult = 1 } = {}) {
+  if (kind !== "perola" && kind !== "gema")
+    return fail("tipo-invalido", "item é pérola ou gema");
+  if (!CRYSTAL_COLORS[color] || !CRYSTAL_QUALITIES.includes(quality)
+    || !POTENCY_LETTERS.includes(letter))
+    return fail("item-invalido", "cor, qualidade ou potência inválida");
+  normalizeLapidationVault(vault);
+  const item = {
+    uid: nextItemUid(vault, kind), kind, color, quality, letter,
+    powerMult: Number(powerMult) > 0 ? Number(powerMult) : 1
+  };
+  (kind === "perola" ? vault.pearls : vault.gems).push(item);
+  return { ok: true, item };
 }
 
 export function purify(vault, uid, slotIndex) {
@@ -214,7 +231,7 @@ export function purify(vault, uid, slotIndex) {
   const counters = crystalModCounters(crystal);
   if (counters.purificacao >= LAPIDATION_LIMITS.purificacao)
     return fail("limite-purificacao",
-      `purificação no máximo ${LAPIDATION_LIMITS.purificacao} vezes por cristal`);
+      `dá pra purificar no máximo ${LAPIDATION_LIMITS.purificacao} vezes o mesmo cristal`);
   const target = letterSlot(crystal, slotIndex);
   if (!target.ok) return target;
   const cost = LAPIDATION_COSTS.purificacao[crystal.quality];
@@ -236,11 +253,11 @@ export function refine(vault, uid, { mode, slotIndex } = {}) {
   const counters = crystalModCounters(crystal);
   if (mode === "amplify" && crystalBonusPct(crystal) >= LAPIDATION_LIMITS.bonusCapPct)
     return fail("teto-bonus",
-      `bônus de purificação/refino já está no teto de +${LAPIDATION_LIMITS.bonusCapPct}%`);
+      `as potências já estão no máximo de +${LAPIDATION_LIMITS.bonusCapPct}% de melhora`);
   if (mode === "remove") {
     if (counters.purificacao >= LAPIDATION_LIMITS.purificacao)
       return fail("limite-purificacao",
-        "refino removendo conta como purificação, e o limite já foi atingido");
+        "esse cristal já foi purificado o máximo de vezes");
     const target = letterSlot(crystal, slotIndex);
     if (!target.ok) return target;
   }
@@ -284,11 +301,11 @@ export function socket(vault, uid, slotIndex, itemUid) {
   if (!found.ok) return found;
   const { crystal } = found;
   const slot = crystal.slots[slotIndex];
-  if (!slot) return fail("slot-invalido", `slot ${slotIndex} não existe neste cristal`);
+  if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (slot.letter)
-    return fail("slot-ocupado", `slot ${slotIndex} ainda tem a potência "${slot.letter}"`);
+    return fail("slot-ocupado", "esse espaço ainda tem uma potência — remova ela antes de encaixar outra coisa");
   if (slot.socketed)
-    return fail("slot-ocupado", `slot ${slotIndex} já tem ${slot.socketed.kind} engastada`);
+    return fail("slot-ocupado", `aqui já tem uma ${slot.socketed.kind === "gema" ? "gema" : "pérola"} encaixada`);
   const kind = slot.hole === "o" ? "perola" : "gema";
   const list = kind === "perola" ? vault.pearls : vault.gems;
   const index = list.findIndex(item => item.uid === itemUid);
@@ -296,9 +313,9 @@ export function socket(vault, uid, slotIndex, itemUid) {
     const wrongList = kind === "perola" ? vault.gems : vault.pearls;
     if (wrongList.some(item => item.uid === itemUid))
       return fail("tipo-errado",
-        slot.hole === "o" ? 'slot "o" aceita pérola, não gema'
-          : 'slot "-" aceita gema, não pérola');
-    return fail("nao-encontrado", `${kind} ${itemUid} não está no estoque`);
+        slot.hole === "o" ? "no furo redondo encaixa pérola, não gema"
+          : "no espaço purificado encaixa gema, não pérola");
+    return fail("nao-encontrado", `essa ${kind === "gema" ? "gema" : "pérola"} não está no seu estoque`);
   }
   const [item] = list.splice(index, 1);
   crystal.slots[slotIndex] = { hole: slot.hole, socketed: item };
@@ -310,9 +327,9 @@ export function unsocket(vault, uid, slotIndex) {
   if (!found.ok) return found;
   const { crystal } = found;
   const slot = crystal.slots[slotIndex];
-  if (!slot) return fail("slot-invalido", `slot ${slotIndex} não existe neste cristal`);
+  if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (!slot.socketed)
-    return fail("slot-vazio", `slot ${slotIndex} não tem nada engastado`);
+    return fail("slot-vazio", "não tem nada encaixado aqui pra tirar");
   const item = slot.socketed;
   crystal.slots[slotIndex] = { hole: slot.hole, socketed: null };
   (item.kind === "perola" ? vault.pearls : vault.gems).push(item);

@@ -41,8 +41,9 @@ import {
   normalizeCrystal, normalizeVaultCrystals, grantCrystal,
   crystalLabel, crystalPotenciesText, crystalCount, pendingRevealCrystals,
   crystalModsText, listAvailableCrystals, crystalSelectionOk,
-  takeCrystalsByUid, renameCrystal, potencyText, returnCrystals
+  takeCrystalsByUid, renameCrystal, potencyText, returnCrystals, potencyGlyph
 } from "./crystals.js";
+import { crystalSvg, potencyShapeName } from "./crystal-shapes.js";
 // Lapidação (frente paralela cria js/lapidation.js com esta API):
 // custos, ações por slot, fusão, berloque e o cálculo de efeitos
 // {chave: pct} por contexto. A tela e a ligação dos efeitos são daqui.
@@ -1024,7 +1025,7 @@ const CRYSTAL_SLOT_LABEL = { aspero: "áspero", perfeito: "perfeito", rutilado: 
 function crystalSlotsEl(crystals = [], glands = []) {
   const row = document.createElement("div");
   row.className = "crystal-slots";
-  row.title = "Slots de cristal (3) e glândula (1)";
+  row.title = "Espaços pra cristal (3) e glândula (1)";
   const update = (nextCrystals = [], nextGlands = []) => {
     row.replaceChildren();
     for (let i = 0; i < 3; i++) {
@@ -1037,12 +1038,12 @@ function crystalSlotsEl(crystals = [], glands = []) {
         slot.style.background = CRYSTAL_SLOT_COLORS[color]
           || CRYSTAL_SLOT_COLORS[quality] || "#38bdf8";
         slot.title = `Cristal ${CRYSTAL_SLOT_LABEL[quality] || quality || ""}${color ? " " + color : ""}`;
-      } else slot.title = "Slot de cristal vazio";
+      } else slot.title = "Espaço de cristal vazio";
       row.append(slot);
     }
     const gland = document.createElement("span");
     gland.className = "gland-slot" + (nextGlands[0] ? " filled" : "");
-    gland.title = nextGlands[0] ? `Glândula ${nextGlands[0]}` : "Slot de glândula vazio";
+    gland.title = nextGlands[0] ? `Glândula ${nextGlands[0]}` : "Espaço de glândula vazio";
     row.append(gland);
   };
   update(crystals, glands);
@@ -1208,7 +1209,7 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, rename = false }
       const color = CRYSTAL_COLORS[crystal.color];
       const sub = `${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
         + (bonusText ? ` • ${bonusText(crystal)}` : "");
-      const main = `<span class="part-dot" style="background:${color.hex}"></span>`
+      const main = `<span class="crystal-mini">${crystalSvg(crystal, { width: 30, selected: selected.has(crystal.uid) })}</span>`
         + `<span class="crystal-main"><b>${escapeHtml(crystalLabel(crystal))}</b>`
         + `<span class="copy-sub">${escapeHtml(sub)}</span></span>`;
       if (capacity > 0) {
@@ -1915,14 +1916,14 @@ function showCrystalReveal() {
   ov.id = "crystal-reveal";
   ov.className = "ov";
   ov.innerHTML = `<div class="box" style="text-align:center">
-    <div style="font-size:64px;line-height:1.1">💎</div>
+    ${crystalSvg(crystal, { width: 110 })}
     <h2>Cristal revelado!</h2>
     <div><span class="part-dot" style="background:${color.hex};display:inline-block"></span>
       <b>${color.label} ${CRYSTAL_QUALITY_LABEL[crystal.quality]}</b></div>
     <div>${color.focus}</div>
     <div>${crystalPotenciesText(crystal)}</div>
     <div>${crystal.potencies.map(letter =>
-      `<span class="part-chip"><b>${letter}</b> ${potencyText(crystal.color, letter, "mech", crystal.quality)}</span>`).join(" ")}</div>
+      `<span class="part-chip"><b>${potencyGlyph(letter)}</b> ${potencyText(crystal.color, letter, "mech", crystal.quality)}</span>`).join(" ")}</div>
     <button type="button" data-reveal-next>${pending.length > 1
       ? `Próximo cristal (${pending.length - 1} restantes)` : "Guardar no cofre"}</button>
   </div>`;
@@ -2275,7 +2276,7 @@ const LAP_REASONS = {
   "sem-mat": "Mat insuficiente.", "mat-insuficiente": "Mat insuficiente.",
   "polido": "Cristal polido: não pode mais ser modificado.",
   "sem-cristal": "Cristal não encontrado (talvez já aplicado/reservado).",
-  "slot-invalido": "Slot inválido.", "incompativel": "Peça incompatível com este slot.",
+  "slot-invalido": "Esse espaço não existe neste cristal.", "incompativel": "Isso não encaixa aqui.",
   "limite": "Limite dessa modificação já atingido.",
   "fusao-invalida": "Fusão inválida: 3 da mesma cor, ou 3 perfeitos especiais."
 };
@@ -2314,9 +2315,9 @@ function lapItemLabel(item, kind) {
   const letter = pearlLetter(item);
   const name = typeof item.name === "string" && item.name.trim()
     ? `“${item.name.trim()}” ` : "";
-  return `${kind === "gema" ? "◆" : "⚪"} ${name}${color ? color.label : item.color || ""}`
+  return `${kind === "gema" ? "■" : "⚪"} ${name}${color ? color.label : item.color || ""}`
     + `${item.quality ? " " + (CRYSTAL_QUALITY_LABEL[item.quality] || item.quality) : ""}`
-    + `${letter ? " · potência " + letter : ""}`;
+    + `${letter ? " · potência " + potencyGlyph(letter) : ""}`;
 }
 function lapPowerMult(crystal) {
   try {
@@ -2400,18 +2401,16 @@ function renderLapidation() {
     const mult = lapPowerMult(crystal);
     const polished = !!(crystal.polished || crystal.polido
       || crystal.mods?.polished || crystal.mods?.polimento);
+    // Espaços clicáveis sobre os compartimentos do hexágono comprido.
     const slotButtons = slots.map((entry, index) => {
       const sock = lapSlotSocketed(entry);
-      const face = entry.letter || (sock ? pearlLetter(sock) || "◆" : entry.hole || "?");
-      const angle = slots.length === 1 ? 0
-        : -72 + 144 * index / (slots.length - 1);
+      const face = entry.letter ? potencyGlyph(entry.letter)
+        : sock ? potencyGlyph(pearlLetter(sock)) : entry.hole === "o" ? "○" : "—";
+      const top = (30 + index * 44 + 22) / (60 + slots.length * 44) * 100;
       return `<button type="button" class="lap-slot${index === lapState.slot ? " sel" : ""}`
         + `${entry.hole && !sock ? " hole" : ""}${sock ? " socketed" : ""}" `
-        + `data-lap-slot="${index}" aria-label="Slot ${index + 1}: ${face}" `
-        + `style="transform:translate(-50%,-50%) rotate(${angle}deg) `
-        + `translateY(calc(var(--lap-r) * -1)) rotate(${-angle}deg)">`
-        + `<b>${face}</b>${sock ? "<small>engastado</small>"
-          : entry.hole ? `<small>${entry.hole === "o" ? "pérola" : "gema"}</small>` : ""}</button>`;
+        + `data-lap-slot="${index}" aria-label="Espaço ${index + 1}: ${face}" `
+        + `style="top:${top}%"><b>${face}</b></button>`;
     }).join("");
     // Detalhe do slot: efeito nos 3 contextos (potencyText).
     let detailHtml = "";
@@ -2420,76 +2419,79 @@ function renderLapidation() {
         `<div class="lap-potency"><span>${{ mech: "🤖 Mecha", ranged: "🔫 Tiro", melee: "⚔️ Corpo a corpo" }[context]}</span>`
         + `<b>${escapeHtml(potencyText(itemColor, letter, context, itemQuality))}</b></div>`).join("");
     if (slot.letter) {
-      detailHtml = `<h3>Potência ${slot.letter} — ${color.label} `
+      detailHtml = `<h3>Potência ${potencyGlyph(slot.letter)} ${potencyShapeName(slot.letter)} — ${color.label} `
         + `${CRYSTAL_QUALITY_LABEL[crystal.quality]}`
         + `${mult !== 1 ? ` · força ×${mult.toFixed(2).replace(/\.?0+$/, "")}` : ""}</h3>`
         + potencyLines(crystal.color, crystal.quality, slot.letter)
         + `<div class="lap-actions">`
-        + lapArmedButton("perforate-pearl",
-          `⛏️ Perfurar → pérola (${lapCostText("perfuracao", crystal.quality)})`,
-          !can.ok || !lapAffordable("perfuracao", crystal.quality))
-        + lapArmedButton("perforate-gem",
-          `⛏️ Perfurar → gema (${lapCostText("perfuracao", crystal.quality)})`,
+        + lapArmedButton("perforate",
+          `⛏️ Perfurar cristal: remove só esta potência e abre um furo redondo pra encaixar uma pérola (${lapCostText("perfuracao", crystal.quality)})`,
           !can.ok || !lapAffordable("perfuracao", crystal.quality))
         + lapArmedButton("purify",
-          `✨ Purificar — slot vira “-”, as outras melhoram (${lapCostText("purificacao", crystal.quality)})`,
+          `✨ Purificar cristal: remove esta potência pra sempre, melhorando as outras em 5% e abrindo espaço pra encaixar uma gema (${lapCostText("purificacao", crystal.quality)})`,
           !can.ok || !lapAffordable("purificacao", crystal.quality))
         + `</div>`;
     } else if (socketed) {
       const letter = pearlLetter(socketed);
-      detailHtml = `<h3>Slot ${slot.hole || ""} com ${escapeHtml(lapItemLabel(socketed, slot.hole === "-" ? "gema" : "perola"))}</h3>`
+      detailHtml = `<h3>Aqui está encaixada: ${escapeHtml(lapItemLabel(socketed, slot.hole === "-" ? "gema" : "perola"))}</h3>`
         + (letter && socketed.color && socketed.quality
           ? potencyLines(socketed.color, socketed.quality, letter) : "")
         + `<div class="lap-actions"><button type="button" class="lap-action" `
-        + `data-lap="unsocket" ${can.ok ? "" : "disabled"}>↩️ Desengastar</button></div>`;
+        + `data-lap="unsocket" ${can.ok ? "" : "disabled"}>↩️ Tirar do cristal (volta pro seu estoque, grátis)</button></div>`;
     } else if (slot.hole) {
       const isPearlSlot = slot.hole === "o";
       const stock = isPearlSlot ? freePearls : gems;
-      detailHtml = `<h3>Slot “${slot.hole}” vazio — aceita ${isPearlSlot ? "pérola" : "gema"}</h3>`
+      detailHtml = `<h3>${isPearlSlot ? "Furo redondo vazio — aqui encaixa uma pérola" : "Espaço purificado vazio — aqui encaixa uma gema"}</h3>`
         + (stock.length
           ? `<div class="lap-stock">${stock.map(item =>
               `<button type="button" class="lap-action" data-lap-socket="${escapeHtml(item.uid || "")}" `
-              + `${can.ok && item.uid ? "" : "disabled"}>Engastar ${escapeHtml(lapItemLabel(item, isPearlSlot ? "perola" : "gema"))}`
+              + `${can.ok && item.uid ? "" : "disabled"}>Encaixar aqui: ${escapeHtml(lapItemLabel(item, isPearlSlot ? "perola" : "gema"))}`
               + ` (grátis)</button>`).join("")}</div>`
-          : `<p>Você não tem ${isPearlSlot ? "pérola livre" : "gema"} pra engastar aqui. `
-            + `${isPearlSlot ? "Perfure um cristal pra tirar uma pérola." : "Perfure um cristal lapidando como gema."}</p>`);
+          : `<p>Você ainda não tem ${isPearlSlot ? "pérola" : "gema"} pra encaixar aqui. `
+            + `${isPearlSlot ? "Pérolas vêm de outro lugar — perfurar só abre o furo, não cria uma." : "Gemas vêm de outro lugar — purificar só abre o espaço, não cria uma."}</p>`);
     }
     let effectiveHtml = "";
     try {
       const effective = effectivePotencies(crystal);
       if (Array.isArray(effective) && effective.length)
-        effectiveHtml = `<div class="lap-effective">Potências efetivas: `
+        effectiveHtml = `<div class="lap-effective">Potências valendo agora: `
           + effective.map(entry => typeof entry === "string" ? entry
-            : `${entry.letter} ${Math.round(entry.pct * 10) / 10}%`
-              + (entry.source !== "natural" ? ` (${entry.source})` : "")
+            : `${potencyGlyph(entry.letter)} ${Math.round(entry.pct * 10) / 10}%`
+              + (entry.source === "perola" ? " (da pérola)" : entry.source === "gema" ? " (da gema)" : "")
           ).join(" · ") + `</div>`;
     } catch { /* resumo opcional */ }
     stageHtml = `
-    <div class="lap-stage">
-      <div class="lap-gem" style="--lap-color:${color.hex}" aria-hidden="true">
-        <span>${color.emoji}</span>
-      </div>
-      ${slotButtons}
-    </div>
-    <div class="lap-crystal-name">${escapeHtml(crystalLabel(crystal))}</div>
-    <div class="lap-crystal-sub">${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
+    <div class="lap-arena" style="--lap-glow:${color.hex}">
+      <div class="lap-pedestal">
+        <div class="lap-ring" aria-hidden="true"></div>
+        <div class="lap-stage">
+          ${crystalSvg(crystal, { width: 210, selectedSlot: lapState.slot })}
+          ${slotButtons}
+        </div>
+        <div class="lap-shadow" aria-hidden="true"></div>
+        <div class="lap-crystal-name">${escapeHtml(crystalLabel(crystal))}</div>
+        <div class="lap-crystal-sub">${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
       + `${mult !== 1 ? ` • força ×${mult.toFixed(2).replace(/\.?0+$/, "")}` : ""}`
-      + `${polished ? " • ✨ polido (travado pra sempre)" : ""}</div>
-    ${effectiveHtml}
+      + `${polished ? " • ✨ polido (sem mudar mais nada)" : ""}</div>
+        ${effectiveHtml}
+      </div>
+      <div class="lap-dock">
     ${can.ok ? "" : `<div class="lap-warn">${escapeHtml(can.reason)}</div>`}
     <div class="lap-detail">${detailHtml}</div>
     <div class="lap-crystal-actions">
       <button type="button" class="lap-action" data-lap="refine-amplify" `
         + `${can.ok && lapAffordable("refino", crystal.quality) ? "" : "disabled"}>`
-        + `🔬 Refino: ampliar potências (${lapCostText("refino", crystal.quality)})</button>
+        + `🔬 Refinar cristal: melhora todas as potências em 5% (${lapCostText("refino", crystal.quality)})</button>
       ${slot.letter ? lapArmedButton("refine-remove",
-        `🔬 Refino: remover potência ${slot.letter} — conta como purificação (${lapCostText("refino", crystal.quality)})`,
+        `🔬 Refinar removendo: tira a potência ${potencyGlyph(slot.letter)} pra sempre e melhora as outras em 5% (${lapCostText("refino", crystal.quality)})`,
         !can.ok || !lapAffordable("refino", crystal.quality)) : ""}
       ${lapArmedButton("polish",
-        `✨ Polir +30% — trava o cristal PRA SEMPRE, sem modificar depois (${lapCostText("polimento", crystal.quality)})`,
+        `✨ Polir cristal: potências 30% mais fortes, mas depois disso não dá pra mudar mais nada nele (${lapCostText("polimento", crystal.quality)})`,
         !can.ok || polished || !lapAffordable("polimento", crystal.quality))}
       <button type="button" class="lap-action${lapState.fuseMode ? " armed" : ""}" data-lap="fuse-mode">`
-        + `🧬 ${lapState.fuseMode ? "Sair da fusão" : "Fundir cristais"}</button>
+        + `🧬 ${lapState.fuseMode ? "Voltar sem juntar" : "Juntar 3 cristais num só"}</button>
+    </div>
+      </div>
     </div>`;
   }
 
@@ -2497,13 +2499,14 @@ function renderLapidation() {
     ? allAvailable.find(c => lapState.fuseSel.has(c.uid))?.quality : null;
   const fuseHtml = lapState.fuseMode ? `
     <section class="lap-section">
-      <h3>🧬 Fusão — escolha 3 cristais na lista (${lapState.fuseSel.size}/3)</h3>
-      <p>3 da mesma cor e qualidade viram 1 da mesma cor na qualidade seguinte; `
+      <h3>🧬 Juntar cristais — escolha 3 na lista (${lapState.fuseSel.size}/3)</h3>
+      <p>Juntar consome os 3 cristais escolhidos e cria 1 novo, com potências novas. `
+      + `3 da mesma cor e qualidade viram 1 da mesma cor, uma qualidade acima; `
       + `3 perfeitos de cores quentes viram Obsidiana, frias viram Opala, `
       + `primárias viram Ágata, secundárias viram Opaco. `
-      + `Os 3 escolhidos são consumidos; cristal polido ou com engaste não funde.</p>
+      + `Cristal polido, ou com pérola/gema encaixada, não pode ser juntado.</p>
       ${lapArmedButton("fuse",
-        `Fundir os 3 escolhidos (${lapCostText("fusao", fuseQuality)})`,
+        `Juntar os 3 escolhidos num cristal novo (${lapCostText("fusao", fuseQuality)})`,
         lapState.fuseSel.size !== 3
           || !lapAffordable("fusao", fuseQuality))}
     </section>` : "";
@@ -2515,8 +2518,8 @@ function renderLapidation() {
     <section class="lap-section">
       <h3>📿 Berloque do piloto — ${berloqueCapacity
         ? `${berloqueIn.length}/${berloqueCapacity} pérolas` : "bloqueado"}</h3>
-      <p>Pérola no berloque aplica nos 3 contextos ao mesmo tempo `
-      + `(mecha, tiro e corpo a corpo), com 50% do efeito em cada um.</p>
+      <p>Pérolas aqui ajudam você o tempo todo: no mecha, no tiro e no corpo a corpo, `
+      + `com metade da força em cada um. Toque numa pérola pra tirar ela daqui.</p>
       <div class="lap-berloque-slots">
         ${Array.from({ length: berloqueCapacity }, (_, index) => {
           const pearl = berloqueIn[index];
@@ -2525,17 +2528,17 @@ function renderLapidation() {
               + `data-lap-berloque-out="${escapeHtml(pearl.uid || "")}" `
               + `title="Tocar pra tirar do berloque">${escapeHtml(lapItemLabel(pearl, "perola"))} ✕</button>`
             : `<button type="button" class="lap-berloque-slot" data-lap="berloque-pick">`
-              + `＋ encaixar pérola</button>`;
+              + `＋ pôr uma pérola aqui</button>`;
         }).join("")}
       </div>
       ${lapState.berloquePick ? (freePearls.length
         ? `<div class="lap-stock">${freePearls.map(pearl =>
             `<button type="button" class="lap-action" `
             + `data-lap-berloque-in="${escapeHtml(pearl.uid || "")}">`
-            + `Encaixar ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
-        : `<p>Você não tem pérola livre. Perfure um cristal pra tirar uma.</p>`) : ""}
+            + `Pôr no berloque: ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
+        : `<p>Você ainda não tem pérola livre. Pérolas vêm de outro lugar — perfurar um cristal só abre o furo, não cria uma.</p>`) : ""}
       ${nextBerloque ? lapArmedButton("berloque-unlock",
-        `🔓 Desbloquear berloque ${berloqueCapacity} → ${nextBerloque} slots `
+        `🔓 Abrir mais espaço no berloque: de ${berloqueCapacity} pra ${nextBerloque} pérolas `
         + `(${lapCostText("berloqueUnlock", null, berloqueStage)})`,
         !lapAffordable("berloqueUnlock", null, berloqueStage)) : ""}
     </section>`;
@@ -2545,7 +2548,7 @@ function renderLapidation() {
       <span class="res-chip">📦 <b>${vault.mat}</b> Mat</span>
       <span class="res-chip">💎 <b>${allAvailable.length}</b> disponíveis</span>
       <span class="res-chip">⚪ <b>${pearls.length}</b> pérolas</span>
-      <span class="res-chip">◆ <b>${gems.length}</b> gemas</span>
+      <span class="res-chip">■ <b>${gems.length}</b> gemas</span>
     </div>
     <div class="lap-warn">Cristal aplicado em arma/mecha ou reservado na `
     + `fabricação não aparece aqui — só o disponível pode ser lapidado.</div>
@@ -2566,7 +2569,7 @@ function renderLapidation() {
             return `<button type="button" class="crystal-row`
               + `${item.uid === lapState.uid && !lapState.fuseMode ? " sel" : ""}`
               + `${inFuse ? " sel" : ""}" data-lap-crystal="${escapeHtml(item.uid)}">`
-              + `<span class="part-dot" style="background:${color.hex}"></span>`
+              + `<span class="crystal-mini">${crystalSvg(item, { width: 30, selected: inFuse || (item.uid === lapState.uid && !lapState.fuseMode) })}</span>`
               + `<span class="crystal-main"><b>${escapeHtml(crystalLabel(item))}</b>`
               + `<span class="copy-sub">${escapeHtml(crystalPotenciesText(item))} • `
               + `${escapeHtml(crystalModsText(item))}</span></span>`
@@ -2618,13 +2621,13 @@ function renderLapidation() {
     if (target.dataset.lapSocket) {
       const itemUid = target.dataset.lapSocket;
       lapDo(() => socket(vault, lapState.uid, lapState.slot, itemUid),
-        "Engastado no cristal.");
+        "Encaixado no cristal.");
       return;
     }
     if (target.dataset.lapBerloqueIn) {
       const pearlUid = target.dataset.lapBerloqueIn;
       lapState.berloquePick = false;
-      lapDo(() => berloqueSocket(vault, pearlUid), "Pérola encaixada no berloque.");
+      lapDo(() => berloqueSocket(vault, pearlUid), "Pérola posta no berloque.");
       return;
     }
     if (target.dataset.lapBerloqueOut) {
@@ -2635,7 +2638,7 @@ function renderLapidation() {
     const action = target.dataset.lap;
     if (!action) return;
     // Ações armadas: primeiro toque confirma, segundo executa.
-    const armedActions = ["perforate-pearl", "perforate-gem", "purify",
+    const armedActions = ["perforate", "purify",
       "refine-remove", "polish", "fuse", "berloque-unlock"];
     if (armedActions.includes(action) && lapState.armed !== action) {
       lapState.armed = action;
@@ -2646,26 +2649,23 @@ function renderLapidation() {
       return;
     }
     const uid = lapState.uid, slotIndex = lapState.slot;
-    if (action === "perforate-pearl")
-      lapDo(() => perforate(vault, uid, slotIndex, { as: "perola" }),
-        "Perfuração feita: a potência virou pérola e o slot ficou “o”.");
-    else if (action === "perforate-gem")
-      lapDo(() => perforate(vault, uid, slotIndex, { as: "gema" }),
-        "Perfuração feita: a potência virou gema e o slot ficou “o”.");
+    if (action === "perforate")
+      lapDo(() => perforate(vault, uid, slotIndex),
+        "Cristal perfurado: a potência saiu e ficou um furo redondo pra encaixar uma pérola.");
     else if (action === "purify")
       lapDo(() => purify(vault, uid, slotIndex),
-        "Purificação feita: slot virou “-” e as outras potências melhoraram.");
+        "Cristal purificado: a potência saiu pra sempre, as outras ficaram 5% melhores e abriu espaço pra uma gema.");
     else if (action === "unsocket")
-      lapDo(() => unsocket(vault, uid, slotIndex), "Desengastado.");
+      lapDo(() => unsocket(vault, uid, slotIndex), "Tirado do cristal e guardado no seu estoque.");
     else if (action === "refine-amplify")
       lapDo(() => refine(vault, uid, { mode: "amplify" }),
-        "Refino feito: potências ampliadas.");
+        "Cristal refinado: todas as potências ficaram 5% melhores.");
     else if (action === "refine-remove")
       lapDo(() => refine(vault, uid, { mode: "remove", slotIndex }),
-        "Refino feito: potência removida.");
+        "Cristal refinado: a potência saiu pra sempre e as outras ficaram 5% melhores.");
     else if (action === "polish")
       lapDo(() => polish(vault, uid),
-        "Cristal polido: +30% e travado pra sempre.");
+        "Cristal polido: potências 30% mais fortes e sem poder mudar mais nada nele.");
     else if (action === "fuse-mode") {
       lapState.fuseMode = !lapState.fuseMode;
       lapState.fuseSel.clear();
@@ -2674,7 +2674,7 @@ function renderLapidation() {
     } else if (action === "fuse") {
       const uids = [...lapState.fuseSel];
       if (lapDo(() => fuseCrystals(vault, uids),
-        "Fusão feita: os 3 cristais viraram um novo.")) {
+        "Pronto: os 3 cristais viraram um cristal novo.")) {
         lapState.fuseMode = false;
         lapState.fuseSel.clear();
         renderLapidation();
@@ -2683,51 +2683,117 @@ function renderLapidation() {
       lapState.berloquePick = !lapState.berloquePick;
       renderLapidation();
     } else if (action === "berloque-unlock")
-      lapDo(() => berloqueUnlock(vault), "Berloque desbloqueado: mais slots de pérola.");
+      lapDo(() => berloqueUnlock(vault), "Berloque maior: agora cabem mais pérolas.");
   };
 }
 const LAPIDATION_CSS = `
-#lapidation .box { width: min(980px, 96vw); }
+#lapidation .box { width: min(1180px, 97vw); max-height: 94vh; overflow-y: auto;
+  background: radial-gradient(900px 520px at 62% 18%, #1e2a52 0%, #0b1020 55%, #070a14 100%);
+  border: 1px solid #3b4a7a; border-radius: 22px;
+  box-shadow: 0 24px 70px rgba(0,0,0,.65), inset 0 1px 0 rgba(255,255,255,.08); }
+#lapidation h2 { letter-spacing: .04em; text-shadow: 0 0 18px rgba(96,165,250,.55); }
 .lap-head { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
 .lap-warn { color:#fcd34d; font-size:13px; margin:4px 0; }
-.lap-msg { color:#4ade80; font-weight:700; margin:6px 0; }
-.lap-grid { display:grid; grid-template-columns:minmax(240px,340px) 1fr; gap:14px; align-items:start; }
-@media (max-width:720px) { .lap-grid { grid-template-columns:1fr; } }
-.lap-list-col { display:grid; gap:6px; min-width:0; }
-#lap-search { min-height:44px; width:100%; }
+.lap-msg { color:#bbf7d0; font-weight:800; margin:8px 0; padding:10px 14px;
+  border-radius:14px; border:1px solid #22c55e88;
+  background: linear-gradient(90deg, rgba(34,197,94,.22), rgba(34,197,94,.05));
+  animation: lap-pop .45s ease-out; }
+@keyframes lap-pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+.lap-grid { display:grid; grid-template-columns:minmax(210px,280px) 1fr; gap:16px; align-items:start; }
+.lap-list-col { display:grid; gap:8px; min-width:0; padding:12px; border-radius:18px;
+  background: rgba(15,23,42,.55); border:1px solid rgba(100,116,180,.35);
+  backdrop-filter: blur(6px); }
+#lap-search { min-height:46px; width:100%; border-radius:12px; }
 .lap-sorts { display:flex; flex-wrap:wrap; gap:6px; }
-.lap-sort { flex:1 1 40%; min-height:44px; }
-.lap-sort.sel { border-color:#4ade80; box-shadow:inset 0 0 0 1px #4ade80; }
-.lap-list { display:grid; gap:6px; max-height:420px; overflow-y:auto; }
-.lap-stage-col { min-width:0; text-align:center; }
-.lap-stage { --lap-r:clamp(96px,30vw,132px); position:relative; height:calc(var(--lap-r)*2 + 64px); }
-.lap-gem { position:absolute; left:50%; top:50%; width:128px; height:128px;
-  transform:translate(-50%,-50%) rotate(45deg); border-radius:22px;
-  background:radial-gradient(circle at 30% 30%, #ffffffcc, var(--lap-color) 45%, #0f172a 130%);
-  box-shadow:0 0 42px var(--lap-color), inset 0 0 24px #ffffff55;
-  display:grid; place-items:center; }
-.lap-gem span { transform:rotate(-45deg); font-size:44px; }
-.lap-slot { position:absolute; left:50%; top:50%; width:60px; height:60px;
-  border-radius:50%; display:grid; place-items:center; align-content:center;
-  font-size:20px; background:#0f172ae6; border:2px solid #475569; color:#e2e8f0; }
-.lap-slot small { font-size:10px; color:#93c5fd; }
-.lap-slot.sel { border-color:#fbbf24; box-shadow:0 0 16px #fbbf2466; color:#fde68a; }
-.lap-slot.hole { border-style:dashed; color:#94a3b8; }
-.lap-slot.socketed { border-color:#4ade80; }
-.lap-crystal-name { font-size:20px; font-weight:900; }
-.lap-crystal-sub, .lap-effective { color:#93c5fd; font-size:13px; }
-.lap-detail { text-align:left; margin-top:10px; }
-.lap-potency { display:flex; gap:8px; justify-content:space-between; padding:6px 0;
-  border-bottom:1px solid #1e293b; }
+.lap-sort { flex:1 1 40%; min-height:44px; border-radius:12px; }
+.lap-sort.sel { border-color:#4ade80; box-shadow:inset 0 0 0 1px #4ade80, 0 0 12px rgba(74,222,128,.35); }
+.lap-list { display:grid; gap:8px; max-height:560px; overflow-y:auto; padding-right:2px; }
+.lap-list .crystal-row { border-radius:16px; transition: transform .15s, box-shadow .15s; }
+.lap-list .crystal-row:hover { transform: translateY(-2px); }
+.lap-list .crystal-row.sel { border-color:#fbbf24;
+  box-shadow: 0 0 0 1px #fbbf24, 0 8px 24px rgba(251,191,36,.25); }
+.lap-stage-col { min-width:0; }
+.lap-arena { display:grid; grid-template-columns:minmax(250px,340px) 1fr; gap:18px; align-items:start; }
+.lap-pedestal { position:relative; text-align:center; padding:26px 10px 18px;
+  border-radius:24px; overflow:hidden;
+  background:
+    radial-gradient(240px 130px at 50% 30%, color-mix(in srgb, var(--lap-glow) 38%, transparent), transparent 70%),
+    linear-gradient(180deg, rgba(30,41,82,.55), rgba(8,12,24,.75));
+  border:1px solid rgba(120,140,220,.35); }
+.lap-ring { position:absolute; left:50%; top:44%; width:300px; height:300px;
+  transform:translate(-50%,-50%); border-radius:50%; pointer-events:none; opacity:.5;
+  background: conic-gradient(from 0deg, transparent 0 70%, var(--lap-glow) 82%, transparent 96%);
+  -webkit-mask: radial-gradient(closest-side, transparent 72%, #000 73%, #000 78%, transparent 79%);
+          mask: radial-gradient(closest-side, transparent 72%, #000 73%, #000 78%, transparent 79%);
+  animation: lap-spin 9s linear infinite; }
+@keyframes lap-spin { to { transform:translate(-50%,-50%) rotate(360deg); } }
+.lap-stage { position:relative; width:210px; margin:0 auto;
+  animation: lap-float 3.6s ease-in-out infinite; }
+@keyframes lap-float { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-9px); } }
+.lap-shadow { width:150px; height:22px; margin:2px auto 10px; border-radius:50%;
+  background: radial-gradient(closest-side, rgba(0,0,0,.65), transparent);
+  animation: lap-shadow 3.6s ease-in-out infinite; }
+@keyframes lap-shadow { 0%,100% { transform:scaleX(1); opacity:.9; } 50% { transform:scaleX(.82); opacity:.6; } }
+.lap-slot { position:absolute; left:50%; transform:translate(-50%,-50%);
+  width:126px; height:64px; border-radius:16px; display:grid; place-items:center;
+  font-size:20px; background:transparent; border:2px solid transparent; color:transparent;
+  cursor:pointer; }
+.lap-slot b { opacity:0; }
+.lap-slot:hover { border-color:rgba(255,255,255,.55); background:rgba(255,255,255,.07); }
+.lap-slot.sel { border-color:#fbbf24; background:rgba(251,191,36,.10);
+  box-shadow:0 0 22px rgba(251,191,36,.45), inset 0 0 18px rgba(251,191,36,.18);
+  animation: lap-pulse 1.6s ease-in-out infinite; }
+@keyframes lap-pulse { 0%,100% { box-shadow:0 0 14px rgba(251,191,36,.35); }
+  50% { box-shadow:0 0 28px rgba(251,191,36,.65); } }
+.lap-slot.hole { border-style:dashed; }
+.lap-crystal-name { font-size:24px; font-weight:900; letter-spacing:.02em;
+  text-shadow:0 0 16px var(--lap-glow); }
+.lap-crystal-sub, .lap-effective { color:#a5c4fc; font-size:13px; margin-top:4px; }
+.lap-dock { min-width:0; padding:16px; border-radius:24px;
+  background: linear-gradient(165deg, rgba(30,41,82,.72), rgba(10,15,30,.85));
+  border:1px solid rgba(120,140,220,.4); backdrop-filter: blur(8px);
+  box-shadow: 0 18px 44px rgba(0,0,0,.45); }
+.lap-detail { text-align:left; }
+.lap-detail h3 { margin:2px 0 10px; font-size:19px; }
+.lap-potency { display:flex; gap:8px; justify-content:space-between; padding:8px 10px;
+  margin-bottom:6px; border-radius:12px; background:rgba(15,23,42,.65);
+  border:1px solid rgba(100,116,180,.3); }
 .lap-potency span { white-space:nowrap; color:#bae6fd; }
-.lap-actions, .lap-crystal-actions, .lap-stock { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-.lap-action { flex:1 1 200px; min-height:48px; }
-.lap-action.armed { border-color:#f87171; box-shadow:inset 0 0 0 1px #f87171; color:#fecaca; }
-.lap-section { margin-top:16px; border-top:1px solid #1e293b; padding-top:8px; }
+.lap-actions, .lap-crystal-actions, .lap-stock { display:grid; gap:9px; margin-top:12px; }
+.lap-action { min-height:54px; border-radius:16px; padding:10px 14px; text-align:left;
+  font-weight:700; line-height:1.35; transition: transform .13s, box-shadow .13s; }
+.lap-action:hover:not(:disabled) { transform:translateY(-2px);
+  box-shadow:0 10px 26px rgba(59,130,246,.35); }
+.lap-action:active:not(:disabled) { transform:scale(.985); }
+.lap-action.armed { border-color:#f87171; color:#fecaca;
+  background:linear-gradient(90deg, rgba(248,113,113,.28), rgba(248,113,113,.08));
+  box-shadow:0 0 0 1px #f87171, 0 0 24px rgba(248,113,113,.45);
+  animation: lap-pulse 1.2s ease-in-out infinite; }
+.lap-section { margin-top:16px; padding:16px; border-radius:22px;
+  background: linear-gradient(165deg, rgba(30,41,82,.6), rgba(10,15,30,.85));
+  border:1px solid rgba(120,140,220,.35); }
 .lap-berloque-slots { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
-.lap-berloque-slot { flex:1 1 150px; min-height:52px; border-radius:14px; }
-.lap-berloque-slot.filled { border-color:#4ade80; }
-.lap-empty { padding:32px 12px; color:#cbd5e1; line-height:1.6; }
+.lap-berloque-slot { flex:1 1 150px; min-height:54px; border-radius:999px; font-weight:700; }
+.lap-berloque-slot.filled { border-color:#4ade80;
+  box-shadow:0 0 16px rgba(74,222,128,.35); }
+.lap-empty { padding:40px 16px; color:#cbd5e1; line-height:1.6; text-align:center;
+  border-radius:24px; border:1px dashed rgba(120,140,220,.45);
+  background:rgba(15,23,42,.5); }
+@media (max-width:900px) {
+  .lap-grid { grid-template-columns:1fr; }
+  .lap-stage-col { order:-1; }
+  .lap-list { display:flex; overflow-x:auto; overflow-y:hidden; max-height:none; padding-bottom:6px; }
+  .lap-list .crystal-row { flex:0 0 190px; }
+}
+@media (max-width:640px) {
+  .lap-arena { grid-template-columns:1fr; }
+  .lap-stage { width:190px; }
+  .lap-slot { width:114px; height:58px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lap-stage, .lap-ring, .lap-shadow, .lap-slot.sel, .lap-action.armed, .lap-msg
+    { animation:none; }
+}
 `;
 
 // ===================== INTERFACE =====================

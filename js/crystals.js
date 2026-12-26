@@ -44,6 +44,11 @@ export function colorsForQuality(quality) {
 }
 
 export const POTENCY_LETTERS = ["a", "b", "c", "d", "e"];
+// Jogador vê forma, não letra (Ygor 2026-12-26): a triângulo,
+// b dois triângulos, c losango, d pentágono, e hexágono.
+// Círculo = pérola/furo "o". Letras seguem internas/save.
+export const POTENCY_GLYPHS = { a: "▲", b: "⋈", c: "◆", d: "⬟", e: "⬢" };
+export const potencyGlyph = letter => POTENCY_GLYPHS[letter] || "?";
 export const POTENCY_CONTEXTS = ["mech", "ranged", "melee"];
 export const POTENCY_CONTEXT_LABEL = {
   mech: "no mecha", ranged: "em arma de tiro", melee: "em corpo a corpo"
@@ -309,12 +314,14 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   return out;
 }
 
-// Padrão dos slots como o Ygor escreve: "a o - e", com a letra
-// engastada entre parênteses — "a o(b) -(c) e".
+// Padrão dos slots em formas: "▲ ○ — ⬢", engastado entre
+// parênteses — "▲ ○(⋈) ◆(◆) ⬢". Furo "o" vira ○, "-" vira —.
 export function crystalSlotsText(crystal) {
   const c = normalizeCrystal(crystal);
-  return c.slots.map(slot => slot.letter
-    || (slot.socketed ? `${slot.hole}(${slot.socketed.letter})` : slot.hole)).join(" ");
+  return c.slots.map(slot => slot.letter ? potencyGlyph(slot.letter)
+    : slot.socketed
+      ? `${slot.hole === "o" ? "○" : "■"}(${potencyGlyph(slot.socketed.letter)})`
+      : slot.hole === "o" ? "○" : "—").join(" ");
 }
 
 // Modificações já feitas na peça (perfuração/purificação/refino/
@@ -538,6 +545,7 @@ export function crystalMatchesSearch(crystal, query) {
     c.name || "", CRYSTAL_COLORS[c.color].label, c.color,
     CRYSTAL_QUALITY_LABEL[c.quality], c.quality,
     c.potencies.join(" "), crystalSlotsText(c), crystalModsText(c),
+    c.potencies.map(l => ({a:"triangulo",b:"dois triangulos",c:"losango",d:"pentagono",e:"hexagono"})[l]).join(" "),
     ...socketed.flatMap(item => [item.kind === "perola" ? "perola" : "gema",
       CRYSTAL_COLORS[item.color].label, item.letter]),
     ...c.potencies.flatMap(letter => POTENCY_CONTEXTS.map(context =>
