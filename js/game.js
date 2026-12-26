@@ -4954,9 +4954,9 @@ function drawMech(player) {
   const feetY = point.y + ISO.H * zoom * 0.18;
   const topY = feetY - bodyH;
 
-  // Sombra = footprint: largura da elipse = losango tiles x tiles
+  // Sombra = 90% do footprint: largura da elipse = losango tiles x tiles x 0,9
   // (antes tiles*0.44 dava 62% — Juggler sombra 2x2 com corpo 3x3).
-  ell(player.x, player.y, Math.max(0.42, tiles / Math.SQRT2), player.color + "44");
+  ell(player.x, player.y, Math.max(0.42, tiles / Math.SQRT2) * 0.9, player.color + "44"); // 90% do footprint (Ygor 2026-12-26)
   if (player.aura) {
     const pulse = 0.8 + 0.2 * Math.sin(performance.now() / 180);
     ell(player.x, player.y, Math.max(0.55, tiles * 0.78), player.aura.hex + "2e");
