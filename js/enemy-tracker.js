@@ -60,3 +60,18 @@ export function edgePoint(point, viewW, viewH, margin = 56) {
     onScreen
   };
 }
+
+// Seta pra barcaça (Ygor 2026-12-25): fora da tela, seta na borda
+// apontando pra ela com a distância em tiles; entrou qualquer pedaço
+// do footprint 6x8 na tela, some. `corners` são os cantos do footprint
+// já projetados na tela deste jogador. Cor própria no render (ciano),
+// diferente do vermelho de inimigo e do amarelo do pulso.
+export function bargeMarker({ point, corners = [], viewW, viewH, margin = 56, dist = null }) {
+  if (!point || !viewW || !viewH) return null;
+  const pts = corners.length ? corners : [point];
+  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x));
+  const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+  if (maxX >= 0 && minX <= viewW && maxY >= 0 && minY <= viewH) return null;
+  const edge = edgePoint(point, viewW, viewH, margin);
+  return { x: edge.x, y: edge.y, angle: edge.angle, dist };
+}

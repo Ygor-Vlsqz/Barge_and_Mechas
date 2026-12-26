@@ -315,6 +315,14 @@ export function updateWorld(ctx, dt) {
     // Sondas do steering da IA (enemies.js): obstáculo na altura do mob e
     // água (terreno difícil) como desvio preferencial.
     blockedAt: (x, y, w) => ctx.blocked(x, y, w, false, MAP.gz ? MAP.gz(x, y) : 0),
+    // Pathfinding/escalada do mob: altura de origem explícita, sonda
+    // ignorando altura (sólido/decor/barcaça seguem bloqueando), chão
+    // e tile sólido de verdade (parede não se pula nem se escala).
+    blockedFrom: (x, y, w, fromH) => ctx.blocked(x, y, w, false, fromH),
+    blockedClimb: (x, y, w) => ctx.blocked(x, y, w, false, null, true),
+    groundAt: (x, y) => MAP.gz ? MAP.gz(x, y) : 0,
+    solidAt: (x, y) => MAP.isSolid ? MAP.isSolid(Math.floor(x), Math.floor(y)) : false,
+    moveClimb: (e, dx, dy) => move(e, dx, dy, e.w, false, true),
     difficultAt: (x, y) => !!(MAP.isDifficult && MAP.isDifficult(Math.floor(x), Math.floor(y))),
     targetOf: id => G._t.find(t => t.p?.id === id),
     onDeath(e) {
@@ -4275,6 +4283,7 @@ export function pack(ctx) {
       hp: Math.round(enemy.hp),
       maxHp: Math.round(enemy.maxHp),
       capturedBy: enemy.capturedBy,
+      hop: enemy.hopT > 0 ? r2(enemy.hopT) : 0,
       pacified: !!enemy.pacified
     })),
 

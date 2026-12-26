@@ -568,6 +568,123 @@ function ranged(e, W) {
   if (d <= e.T.range) shoot(e, p, W);
 }
 
+
+// ===== Pathfinding local + escalada + saída de canto (Ygor, 2026-12-25) =====
+// Steering sozinho prendia mob atrás de parede longa/platô/água/canto.
+// Agora: sem progresso rumo ao alvo por PATH_TRIGGER_T, A* em grade de
+// tiles (raio limitado, orçamento de nós por mob) contorna o obstáculo;
+// degrau de até 1 nível é escalável (custo alto, anda devagar); parede
+// de verdade (tile sólido) e barcaça nunca são atravessadas; tiro
+// inimigo segue bloqueado por cobertura (nada aqui mexe em tiro).
+// Sem rota e preso por HOP_TRIGGER_T: pula por cima de decor baixo
+// (árvore/pedra) pra um pouso livre — nunca por cima de tile sólido.
+export const PATH_TRIGGER_T = 1.1;   // s sem progresso até planejar rota
+export const PATH_REPLAN_T = 2.5;    // s entre replanejamentos
+export const PATH_MAX_NODES = 1100;  // orçamento do A* por mob
+export const PATH_MAX_DIST = 30;     // tiles: além disso, steering aproxima
+export const CLIMB_MAX_STEP = 1.01;  // níveis escaláveis de uma vez
+export const HOP_TRIGGER_T = 2.6;    // s preso sem rota até pular o decor
+export const HOP_CD_T = 4;           // s entre pulos
+const PATH_DIRS = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+
+const groundOf = (W, x, y) => W.groundAt ? W.groundAt(x, y) : 0;
+// Livre pra pisar vindo de fromH? Com escalada, altura não bloqueia
+// (sólido/decor/barcaça continuam bloqueando via blockedClimb).
+function tileFree(e, W, gx, gy, fromH, climb) {
+  const cx = gx + 0.5, cy = gy + 0.5;
+  if (climb && W.blockedClimb) return !W.blockedClimb(cx, cy, e.w);
+  if (W.blockedFrom) return !W.blockedFrom(cx, cy, e.w, fromH);
+  return !W.blockedAt?.(cx, cy, e.w);
+}
+
+export function findPath(e, W, target) {
+  if (!target || !W.blockedAt) return null;
+  const sx = Math.floor(e.x), sy = Math.floor(e.y);
+  const goalDist = Math.max(1.1, (target.r || 0) + e.w / 2 + 0.25);
+  const key = (x, y) => x + "," + y;
+  const open = [{ x: sx, y: sy, g: 0, f: Math.hypot(target.x - e.x, target.y - e.y), from: null, climb: false }];
+  const best = new Map([[key(sx, sy), open[0]]]);
+  let nodes = 0, found = null;
+  while (open.length && nodes < PATH_MAX_NODES) {
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (open[i].f < open[bi].f) bi = i;
+    const cur = open.splice(bi, 1)[0];
+    nodes++;
+    if (Math.hypot(cur.x + 0.5 - target.x, cur.y + 0.5 - target.y) <= goalDist) { found = cur; break; }
+    const curH = groundOf(W, cur.x + 0.5, cur.y + 0.5);
+    for (const [dx, dy] of PATH_DIRS) {
+      const nx = cur.x + dx, ny = cur.y + dy;
+      if (Math.hypot(nx - sx, ny - sy) > PATH_MAX_DIST) continue;
+      const nH = groundOf(W, nx + 0.5, ny + 0.5);
+      const step = Math.abs(nH - curH);
+      const climb = step > 0.6;
+      if (step > CLIMB_MAX_STEP) continue;              // paredão: não escala
+      if (!tileFree(e, W, nx, ny, curH, climb)) continue;
+      if (dx && dy && (!tileFree(e, W, cur.x + dx, cur.y, curH, climb)
+                    || !tileFree(e, W, cur.x, cur.y + dy, curH, climb))) continue; // sem cortar canto
+      const cost = Math.hypot(dx, dy) + (climb ? 3 : 0)
+        + (W.difficultAt?.(nx + 0.5, ny + 0.5) ? 0.6 : 0); // água: atravessa, prefere seco
+      const g = cur.g + cost;
+      const old = best.get(key(nx, ny));
+      if (old && old.g <= g) continue;
+      const node = { x: nx, y: ny, g, climb,
+        f: g + Math.hypot(nx + 0.5 - target.x, ny + 0.5 - target.y), from: cur };
+      best.set(key(nx, ny), node);
+      open.push(node);
+    }
+  }
+  if (!found) return null;
+  const path = [];
+  for (let n = found; n && (n.x !== sx || n.y !== sy); n = n.from)
+    path.unshift({ x: n.x + 0.5, y: n.y + 0.5, climb: n.climb });
+  return path.length ? path : null;
+}
+
+// Segue a rota planejada; devolve true se assumiu o movimento.
+function followPath(e, W, dt) {
+  if (!e.path?.length) return false;
+  e.pathT = (e.pathT || 0) - dt;
+  const target = e.aiTarget;
+  if (e.pathT <= 0 || !target
+      || Math.hypot(target.x - e.pathGoalX, target.y - e.pathGoalY) > 4) {
+    e.path = target ? findPath(e, W, target) : null;
+    e.pathT = PATH_REPLAN_T;
+    if (target) { e.pathGoalX = target.x; e.pathGoalY = target.y; }
+    if (!e.path) return false;
+  }
+  while (e.path.length && Math.hypot(e.path[0].x - e.x, e.path[0].y - e.y) < 0.42)
+    e.path.shift();
+  const wp = e.path[0];
+  if (!wp) { e.path = null; return false; }
+  const speed = Math.hypot(e.vx, e.vy) || speedOf(e, e.T.spd);
+  e.climbing = !!wp.climb || Math.abs(groundOf(W, wp.x, wp.y) - groundOf(W, e.x, e.y)) > 0.6;
+  moveTo(e, wp, (e.climbing ? speed * 0.55 : speed) / (e.leaderBuff ? LEADER_BUFF_SPEED : 1));
+  return true;
+}
+
+// Pulo de saída: pouso livre do outro lado de decor baixo, sem tile
+// sólido no caminho e sem subir mais de 1 nível.
+function tryHop(e, W) {
+  if ((e.hopCd || 0) > 0 || !W.solidAt) return false;
+  const target = e.aiTarget;
+  let best = null, bestScore = -Infinity;
+  for (let i = 0; i < 16; i++) {
+    const a = i / 16 * Math.PI * 2;
+    for (const r of [1.6, 2.2]) {
+      const x = e.x + Math.cos(a) * r, y = e.y + Math.sin(a) * r;
+      if (W.solidAt(x, y) || W.solidAt((e.x + x) / 2, (e.y + y) / 2)) continue;
+      if (Math.abs(groundOf(W, x, y) - groundOf(W, e.x, e.y)) > CLIMB_MAX_STEP) continue;
+      if (!tileFree(e, W, Math.floor(x), Math.floor(y), groundOf(W, e.x, e.y), true)) continue;
+      const score = target ? -Math.hypot(x - target.x, y - target.y) : r;
+      if (score > bestScore) { bestScore = score; best = { x, y }; }
+    }
+  }
+  if (!best) return false;
+  e.hopFromX = e.x; e.hopFromY = e.y; e.hopToX = best.x; e.hopToY = best.y;
+  e.hopT = 0.0001; e.hopCd = HOP_CD_T; e.path = null; e.noProgressT = 0;
+  return true;
+}
+
 // Steering de desvio: sonda direções giradas em torno da desejada e fica
 // com a melhor livre. Água é penalidade leve (prefere seco, atravessa se
 // precisar). Durante detourT (travou), prefere o lado do desvio.
@@ -729,10 +846,46 @@ export function update(dt, W) {
     }
 
     if (e.slowTimer > 0) { e.vx *= SLOW_FACTOR; e.vy *= SLOW_FACTOR; }
-    steer(e, W);
+    e.hopCd = Math.max(0, (e.hopCd || 0) - dt);
+
+    // Pulando por cima do decor: interpola até o pouso (já validado
+    // livre e sem tile sólido no caminho); host decide, cliente vê a
+    // posição no pack, com hop pra desenhar o arco.
+    if (e.hopT > 0) {
+      e.hopT = Math.min(1, e.hopT + dt / 0.38);
+      const k = e.hopT;
+      e.x = e.hopFromX + (e.hopToX - e.hopFromX) * k;
+      e.y = e.hopFromY + (e.hopToY - e.hopFromY) * k;
+      e.vx = e.vy = 0;
+      if (e.hopT >= 1) e.hopT = 0;
+      separate(e, W);
+      e.lastX = e.x; e.lastY = e.y;
+      if (Math.abs(e.hopToX - e.hopFromX) > 0.05) e.face = e.hopToX > e.hopFromX ? -1 : 1;
+      continue;
+    }
+
+    // Sem progresso rumo ao alvo (parede longa, platô, canto): planeja
+    // rota A* e segue; sem rota e preso, pula o decor.
+    const tgt = e.aiTarget;
+    const wantMove = Math.hypot(e.vx, e.vy) > 0.2 && tgt && !e.pacified && e.dispersedT <= 0;
+    if (wantMove) {
+      const dNow = dist(e, tgt);
+      if (e.progressD == null || dNow < e.progressD - 0.25) {
+        e.progressD = dNow; e.noProgressT = 0;
+      } else e.noProgressT = (e.noProgressT || 0) + dt;
+      if (!e.path && e.noProgressT > PATH_TRIGGER_T && dNow > (tgt.r || 0) + 1) {
+        e.path = findPath(e, W, tgt);
+        e.pathT = PATH_REPLAN_T; e.pathGoalX = tgt.x; e.pathGoalY = tgt.y;
+        if (!e.path && e.noProgressT > HOP_TRIGGER_T) tryHop(e, W);
+      }
+    } else { e.noProgressT = 0; e.progressD = null; if (!tgt) e.path = null; }
+
+    const onPath = wantMove && followPath(e, W, dt);
+    if (!onPath) { e.climbing = false; steer(e, W); }
 
     const expected = Math.hypot(e.vx, e.vy) * dt;
-    W.move(e, e.vx * dt, e.vy * dt);
+    if (e.climbing && W.moveClimb) W.moveClimb(e, e.vx * dt, e.vy * dt);
+    else W.move(e, e.vx * dt, e.vy * dt);
     separate(e, W);
     const moved = Math.hypot(e.x - e.lastX, e.y - e.lastY);
     e.lastX = e.x; e.lastY = e.y;

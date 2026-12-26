@@ -11,7 +11,9 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
-import { trackedEnemies, edgePoint } from "./enemy-tracker.js";
+import { trackedEnemies, edgePoint, bargeMarker } from "./enemy-tracker.js";
+import { waveHeaderModel, barFrac, installFullscreenButton, installWavePanelToggle } from "./hud-header.js";
+import { loadDevState, saveDevState, clearDevState, activeDevFlags } from "./dev-state.js";
 import { applyDecorHp, decorBroken } from "./decor-hp.js";
 import { checkerTile, FOLIAGE_SHEET } from "./checkerboard.js";
 import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
@@ -2666,9 +2668,10 @@ function buildUI() {
   <button id="b-about-close">Fechar</button>
 </div></div>
 <div id="hud" class="hide">
-  <span id="h-wave"></span>
-  <span id="h-loot"></span>
-  <span id="h-me"></span>
+  <div id="h-wave" class="hud-plate"></div>
+  <button id="b-wave-toggle" type="button" aria-controls="h-wave" aria-expanded="true" aria-label="Recolher painel da onda" title="Recolher painel da onda"><span aria-hidden="true">‹</span></button>
+  <div id="h-loot"></div>
+  <div id="h-me" class="hud-plate"></div>
 </div>
 <div id="prompt" class="hide"></div>
 <div id="log"></div>
@@ -2862,7 +2865,10 @@ function buildUI() {
   $("b-start").onclick = startAsHost;
   $("chk-dev").onchange = e => {
     if (!e.target.checked) {
+      // Desmarcar de propósito desliga e apaga a persistência.
       S.dev.on = false;
+      S.dev.own = false;
+      clearDevState(localStorage);
       $("devp").classList.add("hide");
       return;
     }
@@ -2871,6 +2877,8 @@ function buildUI() {
       return alert("Código inválido");
     }
     S.dev.on = true;
+    S.dev.own = true; // ativou com o código: persiste entre telas/reload
+    saveDevState(localStorage, S.dev);
     buildDev();
   };
   $("b-stay").onclick = () => vote("stay");
@@ -3311,13 +3319,18 @@ function clientEvent(data) {
       if (S.dev.allowedByHost) {
         log("🛠️ O host permitiu comandos dev para os jogadores.", "#c084fc");
         if (chk) chk.checked = true;
-        S.dev.on = true;
+        S.dev.on = true; // permissão do host não vira ativação própria persistente
         buildDev();
+        // Flags restauradas (god/freeze/oneshot) valem no host: reenvia.
+        for (const k of ["god", "freeze", "oneshot"])
+          if (S.dev[k]) Net.send({ t: "devflag", k, v: true });
       } else {
         log("🛠️ O host revogou a permissão de comandos dev.", "#fbbf24");
-        if (chk) chk.checked = false;
-        S.dev.on = false;
-        $("devp")?.classList.add("hide");
+        if (!S.dev.own) {
+          if (chk) chk.checked = false;
+          S.dev.on = false;
+          $("devp")?.classList.add("hide");
+        }
       }
       break;
     }
@@ -3646,7 +3659,7 @@ function buildDev() {
 
   const btn = document.createElement("button");
   btn.id = "dev-btn";
-  btn.textContent = "DEV ▼";
+  btn.setAttribute("aria-haspopup", "true");
   btn.onclick = e => {
     e.stopPropagation();
     toggleDevDropdown();
@@ -3754,6 +3767,8 @@ function buildDev() {
         toggle.onclick = () => {
           toggle.classList.toggle("on");
           S.dev[item.id] = toggle.classList.contains("on");
+          if (S.dev.own) saveDevState(localStorage, S.dev);
+          paintDevButton();
           if (item.net && !S.isHost) Net.send({ t: "devflag", k: item.id, v: S.dev[item.id] });
           if (item.id === "allowClients" && S.isHost) {
             Net.broadcast({ t: "devPermission", allowed: S.dev.allowClients });
@@ -3786,6 +3801,7 @@ function buildDev() {
   dropdown.appendChild(closeMobile);
 
   panel.appendChild(dropdown);
+  paintDevButton();
 
   if (panel.dataset.listenerBound) return;
   panel.dataset.listenerBound = "1";
@@ -3796,12 +3812,32 @@ function buildDev() {
   });
 }
 
+function paintDevButton() {
+  const btn = $("dev-btn");
+  if (!btn) return;
+  const active = activeDevFlags(S.dev);
+  btn.textContent = `DEV${active.length ? ` ●${active.length}` : ""} ${devDropdownOpen ? "▲" : "▼"}`;
+  btn.title = active.length
+    ? `Opções dev ativas: ${active.join(", ")}`
+    : "Opções dev ativas (nenhuma opção ligada)";
+  btn.setAttribute("aria-expanded", devDropdownOpen ? "true" : "false");
+}
 function setDevDropdown(open) {
   devDropdownOpen = open;
   const dropdown = $("dev-dropdown");
-  const btn = $("dev-btn");
   if (dropdown) dropdown.classList.toggle("open", open);
-  if (btn) btn.textContent = open ? "DEV ▲" : "DEV ▼";
+  paintDevButton();
+}
+// Restaura dev de quem já ativou com o código: painel visível, opções como
+// estavam, sem pedir código de novo. Sem estado gravado, nada aparece.
+function restoreDevState() {
+  const saved = loadDevState(localStorage);
+  if (!saved) return false;
+  Object.assign(S.dev, saved.flags, { on: true, own: true });
+  const chk = $("chk-dev");
+  if (chk) chk.checked = true;
+  buildDev();
+  return true;
 }
 
 function toggleDevDropdown() {
@@ -4404,6 +4440,7 @@ function spriteBox(image, path) {
   return box;
 }
 
+const NAMEPLATES = []; // nameplates do frame, desenhados em overlay
 function drawMech(player) {
   const point = ws(player.x, player.y, player.z);
   const type = Object.hasOwn(MECHS, player.mechType) ? player.mechType : "Watcher";
@@ -4499,25 +4536,35 @@ function drawMech(player) {
   // sobrepor.
   const barW = Math.max(40, Math.min(110, visibleW * 0.35));
   const shieldBars = player.shield > 0 ? (player.shield > player.maxHp ? 2 : 1) : 0;
-  ctx.fillStyle = player.color;
-  ctx.font = "bold 11px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText((player.name ? `${player.name} • ${type}` : type)
-    + (player.passiveCharges ? ` ✖4×${player.passiveCharges}` : ""),
-    point.x, topY - 14 - shieldBars * 7);
-  bar(point.x, topY - 10, player.hp / player.maxHp, "#22c55e", barW);
-  if (player.guardMax > 0) {
-    bar(point.x, topY - 3, Math.max(0, player.guard || 0) / player.guardMax,
-      player.defending ? "#f59e0b" : "#92400e", barW);
-  }
-  if (player.shield > 0) {
-    bar(point.x, topY - 17,
-      Math.min(1, player.shield / player.maxHp), "#67e8f9", barW);
-    if (player.shield > player.maxHp) {
-      bar(point.x, topY - 24,
-        Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc", barW);
+  // Nameplate em overlay (print do Ygor, 2026-12-25): desenhado DEPOIS
+  // da lista de profundidade, sempre inteiro acima do sprite — tile do
+  // platô na frente não corta nome nem barra pela metade. topY já é o
+  // topo visível do corpo (bbox alpha, footprint 3x3 incluso).
+  NAMEPLATES.push(() => {
+    ctx.fillStyle = player.color;
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0,0,0,0.65)";
+    const label = (player.name ? `${player.name} • ${type}` : type)
+      + (player.passiveCharges ? ` ✖4×${player.passiveCharges}` : "");
+    ctx.strokeText(label, point.x, topY - 14 - shieldBars * 7);
+    ctx.fillText(label, point.x, topY - 14 - shieldBars * 7);
+    ctx.lineWidth = 1;
+    bar(point.x, topY - 10, player.hp / player.maxHp, "#22c55e", barW);
+    if (player.guardMax > 0) {
+      bar(point.x, topY - 3, Math.max(0, player.guard || 0) / player.guardMax,
+        player.defending ? "#f59e0b" : "#92400e", barW);
     }
-  }
+    if (player.shield > 0) {
+      bar(point.x, topY - 17,
+        Math.min(1, player.shield / player.maxHp), "#67e8f9", barW);
+      if (player.shield > player.maxHp) {
+        bar(point.x, topY - 24,
+          Math.min(1, (player.shield - player.maxHp) / player.maxHp), "#a5f3fc", barW);
+      }
+    }
+  });
 }
 
 const PILOT_TINT_CACHE = new Map();
@@ -4640,6 +4687,7 @@ function enemyScreenFlip(enemy) {
 
 function drawEnemy(enemy) {
   const point = ws(enemy.x, enemy.y);
+  if (enemy.hop > 0) point.y -= Math.sin(enemy.hop * Math.PI) * 30 * zoom; // arco do pulo sobre o decor
   // Aura do elite: brilho + anel na cor da aura (fria = corpo a corpo,
   // quente = tiro; ícone acima da barra ensina o dano certo). Líder:
   // anel dourado tracejado + coroa — visual distinto da aura.
@@ -4751,6 +4799,13 @@ function drawSplat(splat) {
 
 // Profundidade no espaço girado (em rot=0 é a fórmula antiga exata).
 const dk = (x, y) => depthKey(x, y, camRot()) + (MAP.gz(x, y) + 0.5) * 0.01;
+// Entidade grande (Juggler 3x3, Roamer 2x2): profundidade pelo canto da
+// frente do footprint, não pelo centro — senão o tile do platô sob a
+// frente do corpo desenha depois e corta o mecha (print 2026-12-25).
+// Tile genuinamente à frente do footprint continua desenhando depois.
+const entityDepth = (x, y, tiles) => dk(x, y) + Math.max(0, (tiles || 1) - 1) * 2.05;
+const mechTilesOf = p => (p.grown && MECHS[p.mechType]?.grown?.size?.w)
+  || MECHS[p.mechType]?.size?.w || 1;
 
 function render() {
   ctx.fillStyle = "#0a0f1a";
@@ -4956,7 +5011,7 @@ function render() {
     if (image) { const size = 30 * zoom; ctx.drawImage(image, point.x - size / 2, point.y - size / 2, size, size); }
     else ell(m.x, m.y, 0.25, "#fb923c");
   }]));
-  VIEW.enemies.forEach(e => list.push([dk(e.x, e.y), () => drawEnemy(e)]));
+  VIEW.enemies.forEach(e => list.push([entityDepth(e.x, e.y, e.w), () => drawEnemy(e)]));
   (VIEW.pills || []).forEach(pill => list.push([dk(pill.x, pill.y), () => {
     const image = img(`sprites/effects/pill_${pill.type === "heat" ? "red" : pill.type === "cold" ? "blue" : "green"}.png`);
     const point = ws(pill.x, pill.y);
@@ -4986,14 +5041,14 @@ function render() {
     ctx.textAlign = "center";
     ctx.fillText("🗡️", point.x, point.y);
   }]));
-  if (VIEW.alliedMech) list.push([dk(VIEW.alliedMech.x, VIEW.alliedMech.y), () =>
+  if (VIEW.alliedMech) list.push([entityDepth(VIEW.alliedMech.x, VIEW.alliedMech.y, mechTilesOf(VIEW.alliedMech)), () =>
     drawMech({ ...VIEW.alliedMech, color: "#22c55e", mode: "mecha", wreck: 0, grown: false, aim: 0, id: "ally" })]);
   if (VIEW.anomaly?.specimen) list.push([dk(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y), () =>
     ell(VIEW.anomaly.specimen.x, VIEW.anomaly.specimen.y, 0.6, "#92400e")]);
-  (VIEW.enemyMechs || []).forEach(mech => list.push([dk(mech.x, mech.y), () =>
+  (VIEW.enemyMechs || []).forEach(mech => list.push([entityDepth(mech.x, mech.y, mechTilesOf(mech)), () =>
     drawMech({ ...mech, color: "#ef4444", mode: "mecha", wreck: 0, grown: false, id: "enemy-" + mech.id })]));
   VIEW.players.forEach(player => {
-    list.push([dk(player.x, player.y), () => drawMech(player)]);
+    list.push([entityDepth(player.x, player.y, mechTilesOf(player)), () => drawMech(player)]);
     if (player.mode === "pilot") list.push([dk(player.pilot.x, player.pilot.y), () => drawPilot(player)]);
   });
   VIEW.splats?.forEach(splat => list.push([dk(splat.x, splat.y) - 0.5, () => drawSplat(splat)]));
@@ -5095,10 +5150,13 @@ function render() {
     }]);
   }
 
+  NAMEPLATES.length = 0;
   list.sort((a, b) => a[0] - b[0]).forEach(item => item[1]());
+  for (const plate of NAMEPLATES) plate(); // nome/HP sempre por cima
 
   drawPulseArrow();
   drawEnemyTracker();
+  drawBargeArrow();
   if (S.dev.hitbox) {
     VIEW.players.forEach(player => {
       const active = actorV(player);
@@ -5261,6 +5319,56 @@ function drawEnemyTracker() {
   }
 }
 
+// Seta pra barcaça (Ygor 2026-12-25): fora da tela, seta ciano na
+// borda apontando pra barcaça da base do jogador, com a distância em
+// tiles; qualquer pedaço dela na tela, some. Cada jogador calcula na
+// própria câmera — a posição já vem no pack (VIEW.barges).
+function drawBargeArrow() {
+  if (!VIEW?.barges?.length) return;
+  const me = myP();
+  const barge = VIEW.barges[me?.base ?? 0] || VIEW.barges[0];
+  if (!barge) return;
+  const actor = me && actorV(me);
+  const hw = (barge.w || 6) / 2, hd = (barge.d || 8) / 2;
+  const marker = bargeMarker({
+    point: ws(barge.x, barge.y),
+    corners: [
+      ws(barge.x - hw, barge.y - hd), ws(barge.x + hw, barge.y - hd),
+      ws(barge.x - hw, barge.y + hd), ws(barge.x + hw, barge.y + hd)
+    ],
+    viewW: cv.width, viewH: cv.height, margin: 56,
+    dist: actor ? Math.hypot(barge.x - actor.x, barge.y - actor.y) : null
+  });
+  if (!marker) return;
+  const pulse = 0.75 + 0.25 * Math.sin(performance.now() / 220);
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.translate(marker.x, marker.y);
+  ctx.rotate(marker.angle);
+  const size = 20;
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.7, -size * 0.62);
+  ctx.lineTo(-size * 0.25, 0);
+  ctx.lineTo(-size * 0.7, size * 0.62);
+  ctx.closePath();
+  ctx.fillStyle = "#22d3ee";
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  ctx.stroke();
+  ctx.rotate(-marker.angle);
+  ctx.font = "bold 12px sans-serif";
+  ctx.textAlign = "center";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  const label = marker.dist != null ? `⚓ ${Math.round(marker.dist)}` : "⚓";
+  ctx.strokeText(label, 0, size + 12);
+  ctx.fillStyle = "#a5f3fc";
+  ctx.fillText(label, 0, size + 12);
+  ctx.restore();
+}
+
 // ===================== HUD E TERMINAL =====================
 let hudT = 0;
 
@@ -5270,14 +5378,13 @@ function updateHUD(dt) {
   const view = VIEW;
   if (!view) return;
 
-  const phaseText = {
-    prep: `próxima em ${Math.ceil(view.timer)}s`,
-    combat: view.pulseWarnT > 0
-      ? `pulso ${(view.pulseIndex || 0) + 1}/${view.pulseCount || 1} em ${Math.ceil(view.pulseWarnT)}s`
-      : `inimigos: ${view.left}`,
-    vote: `votação ${Math.ceil(view.timer)}s`
-  }[view.phase];
-  $("h-wave").textContent = `Onda ${view.wave} • ${phaseText}`;
+  const wm = waveHeaderModel(view);
+  $("h-wave").innerHTML =
+    `<div class="hw-num"><small>ONDA</small><b>${wm.wave}</b></div>`
+    + `<div class="hw-mid"><span class="hw-phase tone-${wm.tone}">${wm.phaseLabel}</span>`
+    + `<div class="hw-main">${wm.main} <small>${wm.sub}</small></div>`
+    + (wm.warn ? `<div class="hw-warn">${wm.warn}</div>` : "")
+    + `<div class="hw-bar"><i style="width:${Math.round(wm.frac * 100)}%"></i></div></div>`;
   const myInventory = view.players.find(player => player.id === S.myId)?.inventory;
   if (myInventory) {
     const parts = Object.values(myInventory.mobParts || {}).reduce((a, b) => a + b, 0);
@@ -5298,26 +5405,30 @@ function updateHUD(dt) {
     const towCount = towIds(me).length;
     const inMecha = me.mode === "mecha" && me.respawn <= 0;
 
-    let weaponText = "";
-    if (me.weapons && me.weapons.length > 0) {
-      weaponText = " • " + me.weapons.map(w => {
-        const def = Wep.WEAPONS[w.id];
-        const label = def?.name || w.id;
-        if (w.reloading) return `⏳ ${label}: Recarregando...`;
-        return `🔫 ${label}: ${w.ammo}/${w.maxAmmo}`;
-      }).join(" | ");
+    const esc = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    const bar = (cls, name, val, max, extra = "") =>
+      `<div class="hm-row"><span class="hm-name">${name}</span>`
+      + `<span class="hm-bar ${cls}${barFrac(val, max) <= 0.25 && cls === "hp" ? " low" : ""}">`
+      + `<i style="width:${Math.round(barFrac(val, max) * 100)}%"></i></span>`
+      + `<span class="hm-val">${Math.ceil(val)}/${max}${extra}</span></div>`;
+    const chips = [`Nv.${me.level ?? 10}`];
+    for (const w of me.weapons || []) {
+      const label = esc(Wep.WEAPONS[w.id]?.name || w.id);
+      chips.push(w.reloading ? `⏳ ${label}: recarregando` : `🔫 ${label} ${w.ammo}/${w.maxAmmo}`);
     }
-
-    $("h-me").textContent = me.respawn > 0
-      ? `Renascendo em ${Math.ceil(me.respawn)}s`
-      : `${mechName} ${me.hp}/${me.maxHp}${weaponText} • Traje ${me.pilot.hp}/${PMAX} • Barcaça ${barge.hp}/${barge.maxHp}` +
-        ` • Nv.${me.level ?? 10} • 🔋 ${me.energy ?? 0}/${me.maxEnergy ?? 150}`
-        + (me.chainStacks ? ` • ⚡ Corrente ×${me.chainStacks}` : "")
-        + (me.aura ? ` • ✨ Aura ${me.aura.name} (${me.aura.bonus}) ${Math.ceil(me.aura.t)}s` : "")
-        + (me.passiveCharges ? ` • ✖4 Passiva: ${me.passiveCharges} arma(s) carregada(s)` : "") +
-        ` • 🛡️ ${barge.shield || 0}/${barge.maxShield || 1000}` +
-        (me.guardMax ? ` • ⚔️ Defesa ${me.guard || 0}/${me.guardMax}`
-          + (me.guardPct != null ? ` (${me.guardPct}%${me.guardArcDeg ? `/${me.guardArcDeg}°` : ""}${me.guardReflectPct ? ` ↩️${me.guardReflectPct}%` : ""})` : "") : "");
+    if (me.chainStacks) chips.push(`⚡ Corrente ×${me.chainStacks}`);
+    if (me.aura) chips.push(`✨ Aura ${esc(me.aura.name)} (${esc(me.aura.bonus)}) ${Math.ceil(me.aura.t)}s`);
+    if (me.passiveCharges) chips.push(`✖4 Passiva: ${me.passiveCharges} arma(s) carregada(s)`);
+    if (me.guardMax) chips.push(`⚔️ Defesa ${me.guard || 0}/${me.guardMax}`
+      + (me.guardPct != null ? ` (${me.guardPct}%${me.guardArcDeg ? `/${me.guardArcDeg}°` : ""}${me.guardReflectPct ? ` ↩️${me.guardReflectPct}%` : ""})` : ""));
+    $("h-me").innerHTML = me.respawn > 0
+      ? `<div class="hm-respawn">Renascendo em ${Math.ceil(me.respawn)}s</div>`
+      : bar("hp", esc(mechName), me.hp, me.maxHp)
+        + bar("pilot", "Traje", me.pilot.hp, PMAX)
+        + bar("barge", "Barcaça", barge.hp, barge.maxHp)
+        + bar("shield", "🛡️ Escudo", barge.shield || 0, barge.maxShield || 1000)
+        + bar("energy", "🔋 Energia", me.energy ?? 0, me.maxEnergy ?? 150)
+        + `<div class="hm-chips">${chips.map(c => `<span class="hm-chip">${c}</span>`).join("")}</div>`;
 
     const travelState = view.travel?.state;
     if (travelState === "found" || travelState === "anomaly") {
@@ -5706,6 +5817,8 @@ function resize() {
 }
 
 addEventListener("resize", resize);
+installFullscreenButton();
+installWavePanelToggle();
 
 // Área de testes: painel + ações ligadas nos caminhos reais do jogo.
 // Só é chamada em TEST_MODE (testes.html). Multiplayer desligado aqui:
@@ -5792,6 +5905,7 @@ function setupTestPanel() {
 (async function boot() {
   resize();
   buildUI();
+  restoreDevState();
   if (TEST_MODE) setupTestPanel();
   installAudioUnlock();
   const muteBtn = document.createElement("button");
