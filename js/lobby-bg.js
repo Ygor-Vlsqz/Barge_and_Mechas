@@ -3,7 +3,10 @@
 // paletas, posições e estrelas, e cada planeta é composto em canvas a partir
 // das camadas em degradê de sprites/planets/ (noise colorizado + light).
 // Parallax: rolar o painel e mover mouse/toque deslocam as camadas conforme
-// a profundidade de cada uma.
+// a profundidade de cada uma. A aparência de cada planeta vem do
+// renderizador único (planet-render.js), o mesmo da tela Escolher
+// mundo — só a receita é sorteada aqui, nova a cada abertura.
+import { renderPlanet } from "./planet-render.js";
 
 const ANCHORS = [
   { x: 0.88, y: 0.04 }, { x: 0.06, y: 0.9 }, { x: 0.97, y: 0.6 },
@@ -20,83 +23,6 @@ function mulberry32(seed) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-function loadImage(src) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
-// Tinge uma camada em degradê (alpha = forma) com uma cor sólida.
-function tinted(img, color, size) {
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  const x = c.getContext("2d");
-  x.drawImage(img, 0, 0, size, size);
-  x.globalCompositeOperation = "source-in";
-  x.fillStyle = color;
-  x.fillRect(0, 0, size, size);
-  return c;
-}
-
-async function renderPlanet(canvas, cloudCanvas, def) {
-  const S = canvas.width;
-  const ctx = canvas.getContext("2d");
-  const [noise, light, cloudNoise] = await Promise.all([
-    loadImage(`sprites/planets/noise${String(def.noise).padStart(2, "0")}.png`),
-    loadImage(`sprites/planets/light${def.light}.png`),
-    loadImage(`sprites/planets/noise${String(def.cloudNoise).padStart(2, "0")}.png`),
-  ]);
-  ctx.clearRect(0, 0, S, S);
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2);
-  ctx.clip();
-  const grad = ctx.createLinearGradient(0, 0, S * 0.3, S);
-  grad.addColorStop(0, `hsl(${def.hue} 65% 42%)`);
-  grad.addColorStop(1, `hsl(${def.hue} 70% 16%)`);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, S, S);
-  if (noise) {
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(tinted(noise, `hsl(${def.hue + def.hueShift} 60% 68%)`, S), 0, 0);
-    ctx.globalAlpha = 1;
-  } else {
-    // Sem o asset, manchas procedurais seguram o visual.
-    const rng = mulberry32(def.seed);
-    ctx.fillStyle = `hsl(${def.hue + def.hueShift} 60% 68% / 0.8)`;
-    for (let i = 0; i < 26; i++) {
-      ctx.beginPath();
-      ctx.ellipse(rng() * S, rng() * S, 12 + rng() * S * 0.16, 8 + rng() * S * 0.1, rng() * 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  if (light) {
-    ctx.globalCompositeOperation = "overlay";
-    ctx.globalAlpha = 0.75;
-    ctx.drawImage(light, 0, 0, S, S);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-  }
-  // Borda de atmosfera do lado iluminado.
-  const rim = ctx.createRadialGradient(S / 2, S / 2, S * 0.42, S / 2, S / 2, S / 2);
-  rim.addColorStop(0, "transparent");
-  rim.addColorStop(0.92, "transparent");
-  rim.addColorStop(1, `hsl(${def.hue} 90% 75% / 0.55)`);
-  ctx.fillStyle = rim;
-  ctx.fillRect(0, 0, S, S);
-  ctx.restore();
-
-  if (cloudCanvas && cloudNoise) {
-    const cx = cloudCanvas.getContext("2d");
-    cx.clearRect(0, 0, S, S);
-    cx.globalAlpha = 0.5;
-    cx.drawImage(tinted(cloudNoise, "#ffffff", S), 0, 0);
-  }
 }
 
 export function setupLobbyBackground(lobby) {
@@ -216,13 +142,14 @@ export function setupLobbyBackground(lobby) {
       wrap.append(halo, canvas, clouds);
       bg.appendChild(wrap);
       layers.push({ el: wrap, depth, base: "translate(-50%, -50%) ", clouds });
-      renderPlanet(canvas, clouds, {
+      renderPlanet(canvas, {
         noise: Math.floor(rng() * 28),
         light: Math.floor(rng() * 11),
+        sphere: Math.floor(rng() * 3),
         cloudNoise: Math.floor(rng() * 28),
-        hue, hueShift: Math.floor(rng() * 70) - 35,
+        hue, hueShift: Math.floor(rng() * 71) - 35,
         seed: Math.floor(rng() * 1e9),
-      });
+      }, { cloudCanvas: clouds });
     }
     applyParallax();
   }

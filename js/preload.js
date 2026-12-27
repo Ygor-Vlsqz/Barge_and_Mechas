@@ -30,6 +30,7 @@ export function lobbyPreloadPaths({ mechs, weapons }) {
   const background = [];
   for (let i = 0; i < 28; i++) background.push(`sprites/planets/noise${String(i).padStart(2, "0")}.png`);
   for (let i = 0; i < 11; i++) background.push(`sprites/planets/light${i}.png`);
+  for (let i = 0; i < 3; i++) background.push(`sprites/planets/sphere${i}.png`);
   return { critical: uniq(critical), background: uniq(background) };
 }
 

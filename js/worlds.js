@@ -111,11 +111,20 @@ export function normalizeWorld(raw) {
     mainBiome: biomes[0],
     // Visual do planeta (sprites/planets/): índices sorteados na geração;
     // mundo antigo/sem visual ganha um derivado estável do código.
+    // Receita completa do renderizador único (planet-render.js);
+    // mundo antigo sem nuvens/desvio/seed ganha derivado estável
+    // dos outros campos lá, mantendo a mesma cara no Revisitar.
     planet: {
       noise: clamp(Math.floor(Number(planet.noise)) || 0, 0, 27),
       light: clamp(Math.floor(Number(planet.light)) || 0, 0, 10),
       sphere: clamp(Math.floor(Number(planet.sphere)) || 0, 0, 2),
-      hue: ((Math.floor(Number(planet.hue)) || 0) % 360 + 360) % 360
+      hue: ((Math.floor(Number(planet.hue)) || 0) % 360 + 360) % 360,
+      ...(planet.cloudNoise !== undefined
+        ? { cloudNoise: clamp(Math.floor(Number(planet.cloudNoise)) || 0, 0, 27) } : {}),
+      ...(planet.hueShift !== undefined
+        ? { hueShift: clamp(Math.floor(Number(planet.hueShift)) || 0, -35, 35) } : {}),
+      ...(planet.seed !== undefined
+        ? { seed: Math.floor(Number(planet.seed)) || 0 } : {})
     },
     ...worldDerived(biomes)
   };
@@ -138,7 +147,10 @@ export function generateWorld(rng = Math.random, excludeCodes = new Set()) {
       noise: Math.floor(rng() * 28),
       light: Math.floor(rng() * 11),
       sphere: Math.floor(rng() * 3),
-      hue: Math.floor(rng() * 360)
+      hue: Math.floor(rng() * 360),
+      cloudNoise: Math.floor(rng() * 28),
+      hueShift: Math.floor(rng() * 71) - 35,
+      seed: Math.floor(rng() * 1e9)
     }
   });
 }

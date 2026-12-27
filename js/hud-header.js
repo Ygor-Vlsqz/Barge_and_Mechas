@@ -110,10 +110,24 @@ export function fullscreenSupported(doc = globalThis.document) {
 export function isFullscreen(doc = globalThis.document) {
   return !!(doc && (doc.fullscreenElement || doc.webkitFullscreenElement));
 }
+// Dentro do aplicativo Android a WebView já roda em tela cheia imersiva,
+// então o botão é obsoleto (Ygor 2026-12-27, testando o app 1.0). O app
+// injeta a ponte AndroidDiag (diagnóstico) e serve de appassets...; os
+// dois servem de marcador, sem precisar de APK novo. Reserva: PWA instalado
+// (display-mode standalone/fullscreen) também já está em tela cheia.
+export function inNativeApp(win = globalThis) {
+  if (!win) return false;
+  if (win.__BARGE_APP__ || win.AndroidDiag) return true;
+  if (win.location?.hostname === "appassets.androidplatform.net") return true;
+  try {
+    return !!win.matchMedia?.("(display-mode: standalone), (display-mode: fullscreen)")?.matches;
+  } catch { return false; }
+}
 // Mostra o botão só fora da tela cheia e com suporte (some no iPhone Safari,
-// onde elemento não entra em fullscreen; lá o jogo já roda em 100dvh).
-export function fullscreenButtonVisible(doc = globalThis.document) {
-  return fullscreenSupported(doc) && !isFullscreen(doc);
+// onde elemento não entra em fullscreen; lá o jogo já roda em 100dvh) e
+// fora do aplicativo Android. No navegador comum (Pages/PC) aparece igual.
+export function fullscreenButtonVisible(doc = globalThis.document, win = globalThis) {
+  return fullscreenSupported(doc) && !isFullscreen(doc) && !inNativeApp(win);
 }
 
 export async function enterFullscreen(doc = globalThis.document, nav = globalThis.navigator) {

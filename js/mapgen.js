@@ -129,10 +129,18 @@ import { decorMaxHp } from "./decor-hp.js";
     // renderização já é recortada pela câmera, então o custo é na geração.
     const base = (20 + 20 * players) * 6;
     let W = base, H = base;
-    const ext = Math.round(base * rng() * .5);
-    if (rng() < .5) W += ext; else H += ext;
-    if (opts.width) W = Math.max(base, opts.width | 0);
-    if (opts.height) H = Math.max(base, opts.height | 0);
+    if (opts.exactSize) {
+      // Editor de níveis (Ygor 2026-12-27): tamanho exato da grade,
+      // menor que o mínimo de jogo. Só o editor passa esta opção;
+      // o jogo segue no tamanho de sempre.
+      W = Math.max(4, opts.width | 0 || base);
+      H = Math.max(4, opts.height | 0 || base);
+    } else {
+      const ext = Math.round(base * rng() * .5);
+      if (rng() < .5) W += ext; else H += ext;
+      if (opts.width) W = Math.max(base, opts.width | 0);
+      if (opts.height) H = Math.max(base, opts.height | 0);
+    }
 
     const N = W * H, AREA_K = N / 2500;
     const idx = (x, y) => y * W + x;
@@ -327,8 +335,11 @@ import { decorMaxHp } from "./decor-hp.js";
       }
     }
     const nLakes = B.lakes ? Math.max(1, Math.round(B.lakes * AREA_K)) : 0;
-    for (let k = 0; k < nLakes; k++) for (let t = 0; t < 30; t++) {
-      const r = R(B.lakeR[0], B.lakeR[1]), cx = R(r + 2, W - r - 3), cy = R(r + 2, H - r - 3);
+    // Mapa pequeno do editor: raio do lago limitado pra caber na grade
+    // (em tamanho de jogo o limite nunca aperta e nada muda).
+    const lakeFit = Math.floor((Math.min(W, H) - 6) / 2);
+    for (let k = 0; k < nLakes && lakeFit >= 2; k++) for (let t = 0; t < 30; t++) {
+      const r = R(Math.min(B.lakeR[0], lakeFit), Math.min(B.lakeR[1], lakeFit)), cx = R(r + 2, W - r - 3), cy = R(r + 2, H - r - 3);
       const c0 = idx(cx, cy);
       if (lake[c0] || cave[c0] >= 0) continue;
       const lh = hgt[c0], rx = r * (.7 + rng() * .6), ry = r * (.7 + rng() * .6), o = rng() * 100;
@@ -536,7 +547,11 @@ import { decorMaxHp } from "./decor-hp.js";
     };
   }
 
-  const api = { generate, BIOMES };
+  // Todos os nomes que alguma paleta pode pedir (top/fill/slope/cave),
+  // pra descoberta automática sondar a pasta sem duplicar a lista.
+  const PALETTE_TILES = [...new Set(Object.values(PALETTES).flatMap(p => Object.values(p).flat()))];
+
+  const api = { generate, BIOMES, PALETTES, PALETTE_TILES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MapGen = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -554,6 +569,42 @@ export async function loadBase(url = "base.json") {
 // Lista de biomas existentes (id -> { nome, ... }), pra área de testes
 // montar o seletor sem duplicar a tabela.
 export const BIOMES = MG.BIOMES;
+export const PALETTES = MG.PALETTES;
+export const PALETTE_TILES = MG.PALETTE_TILES;
+
+// ===== Descoberta automática de tiles (Ygor 2026-12-27) =====
+// Sprite novo em sprites/tiles/ entra sozinho: sonda quais candidatos
+// existem de verdade (carrega <base>_S.png) e só esses vão pra
+// availableTiles; quem não existe cai no fallback da paleta, nunca
+// vira buraco no mapa. Resultado cacheado por caminho, então sondar
+// de novo (editor + jogo) não recarrega imagem. Determinístico dado
+// o mesmo repo: todo jogador gera o mesmo mapa.
+const probeCache = new Map(); // caminho -> Promise<boolean>
+let discoveredTiles = null;   // última lista descoberta (paleta do jogo)
+
+function probeSprite(path) {
+  if (!probeCache.has(path)) {
+    probeCache.set(path, new Promise(resolve => {
+      if (typeof Image === "undefined") return resolve(false);
+      const img = new Image();
+      const timer = setTimeout(() => resolve(false), 8000);
+      img.onload = () => { clearTimeout(timer); resolve(true); };
+      img.onerror = () => { clearTimeout(timer); resolve(false); };
+      img.src = path;
+    }));
+  }
+  return probeCache.get(path);
+}
+
+// candidates: nomes de tile; pathFor(base) -> caminho do sprite a sondar
+// (editor passa o spritePath dele, que conhece objects/ e ângulo único).
+export async function discoverTiles(candidates = PALETTE_TILES, pathFor = base => `sprites/tiles/${base}_S.png`) {
+  const uniq = [...new Set(candidates)];
+  const found = await Promise.all(uniq.map(async base => (await probeSprite(pathFor(base))) ? base : null));
+  const list = found.filter(Boolean);
+  if (candidates === PALETTE_TILES) discoveredTiles = list;
+  return list;
+}
 
 // Camadas da caverna pra quem está dentro (exemplo do Ygor
 // 2026-12-26, vale a regra mais recente): Z0 chão, mecha na Z1
@@ -563,7 +614,10 @@ export const BIOMES = MG.BIOMES;
 export const caveLayerAlpha = (z, floor) => z <= floor + 1 ? 1 : 0;
 
 export function generateMap(base, players, seed, biome) {
-  const t = base?.tiles, avail = Array.isArray(t) ? t : t ? Object.keys(t) : undefined;
+  // Sem lista explícita, usa a descoberta automática; se ela ainda não
+  // rodou, lista vazia = só fallback da paleta (nunca tile sem sprite).
+  const t = base?.tiles;
+  const avail = Array.isArray(t) ? t : t ? Object.keys(t) : (discoveredTiles ?? []);
   const m = MG.generate({ players, seed, biome, availableTiles: avail });
   const W = m.gridW, H = m.gridH, Ls = m.layers, NL = Ls.length;
   const ground = new Float32Array(W * H), solid = new Uint8Array(W * H), difficult = new Uint8Array(W * H), upper = [];

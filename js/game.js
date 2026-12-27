@@ -1,5 +1,5 @@
 import { Net } from "./net.js";
-import { loadBase, generateMap, BIOMES, caveLayerAlpha } from "./mapgen.js";
+import { loadBase, generateMap, BIOMES, caveLayerAlpha, discoverTiles } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
 import { MECHS, configUnlockLevel, skillUnlockLevel } from "./mechs.js";
@@ -10,6 +10,7 @@ const activeHud = () => S.device === "mobile" ? mobileHud : pcHud;
 
 import { createInputManager } from "./input-manager.js";
 import { setupLobbyBackground } from "./lobby-bg.js";
+import { renderPlanet } from "./planet-render.js";
 import { mechDrawSize, previewDrawSize } from "./sprite-scale.js";
 import { trackedEnemies, edgePoint, bargeMarker } from "./enemy-tracker.js";
 import { waveHeaderModel, barFrac, installFullscreenButton, installWavePanelToggle } from "./hud-header.js";
@@ -73,6 +74,7 @@ import {
   parseVisitedWorlds, upsertVisitedWorld, shouldSaveWorld,
   mergeBiomeMat, biomeMatTotal, biomeMatEntries
 } from "./worlds.js";
+import { openMenuHelp, ensureMenuSeen, menuNovelties, markMenuSeen } from "./menu-help.js";
 
 
 // Câmera e zoom precisam ser acessíveis ao input manager
@@ -216,6 +218,7 @@ function recordVisitedWorld(world, wave) {
   }
   return null;
 }
+ensureMenuSeen(vault, loadVisitedWorlds().map(w => w.code));
 saveVault(); // persiste a migração dos cristais (cor sorteada uma vez só)
 const vaultSnapshot = () => JSON.parse(JSON.stringify({
   mat: vault.mat, biomeMat: vault.biomeMat, diag: vault.diag, wildDiag: vault.wildDiag,
@@ -734,6 +737,7 @@ function openColorPicker({ title, groups, current, original = false, onPick }) {
       group.colors.map(c => cell(c.value, c.bg, c.label)).join("") + "</div>").join("") +
     `<button type="button" data-cp-close>Fechar</button></div>`;
   const close = () => ov.remove();
+  ov.querySelector("[data-detail-help]").onclick = () => openMenuHelp("arsenal");
   ov.addEventListener("click", event => {
     if (event.target === ov || event.target.closest("[data-cp-close]")) return close();
     const value = event.target.closest("[data-cp-value]")?.dataset.cpValue;
@@ -996,16 +1000,19 @@ function weaponStatsEl(def) {
   }
   return box;
 }
-// Ícone em quadrinho com contador disponível/total (4/4 → 3/4 ao equipar).
-function weaponIconBox(def, owned, equipped) {
-  const box = document.createElement("span");
-  box.className = "weapon-icon-box";
-  box.append(weaponIcon(def));
+// Contador de cópias disponível/total (4/4 → 3/4 ao equipar).
+function copyCounterBadge(owned, equipped) {
   const badge = document.createElement("span");
   badge.className = "weapon-count";
   badge.textContent = copyCounter(owned, equipped).text;
   badge.title = "Cópias disponíveis / total";
-  box.append(badge);
+  return badge;
+}
+// Ícone em quadrinho com o contador no canto.
+function weaponIconBox(def, owned, equipped) {
+  const box = document.createElement("span");
+  box.className = "weapon-icon-box";
+  box.append(weaponIcon(def), copyCounterBadge(owned, equipped));
   return box;
 }
 // Blueprint 3D (fabricação): folha azul, nome grande no centro em
@@ -1014,9 +1021,12 @@ function weaponIconBox(def, owned, equipped) {
 const weaponTypeLabel = def => def.kind === "melee" ? "CORPO A CORPO"
   : { P: "PISTOLA", S: "PISTOLA", M: "ARMA MÉDIA", L: "ARMA GRANDE", X: "ARMA EXALTADA" }[def.size] || "ARMA";
 
-// Slots de cristal da arma: 3 encaixes de cristal + 1 de glândula.
-// Vazio = contorno tracejado; ocupado = preenchido na cor do cristal
-// (hoje a cor vem da qualidade; cristal com cor própria usa ela).
+// Espaços de cristal da arma seguem a capacidade do tamanho
+// (Ygor 2026-12-27: pequena 1, média 2, grande 3, exaltada 0 — usa
+// os do mecha) + 1 círculo de glândula em todas por enquanto.
+// Vazio = contorno tracejado; ocupado = preenchido na cor do cristal.
+// Cópia antiga com mais cristais que a capacidade mostra todos os
+// que já estão aplicados (nunca esconde melhoramento existente).
 const CRYSTAL_SLOT_COLORS = {
   vermelho: "#e11d48", azul: "#2563eb", amarelo: "#eab308",
   verde: "#16a34a", roxo: "#9333ea", laranja: "#ea580c",
@@ -1024,13 +1034,17 @@ const CRYSTAL_SLOT_COLORS = {
   aspero: "#9aa3b2", perfeito: "#38bdf8", rutilado: "#a855f7"
 };
 const CRYSTAL_SLOT_LABEL = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
-function crystalSlotsEl(crystals = [], glands = []) {
+function crystalSlotsEl(def, crystals = [], glands = []) {
+  const capacity = weaponCrystalCapacity(def);
   const row = document.createElement("div");
   row.className = "crystal-slots";
-  row.title = "Espaços pra cristal (3) e glândula (1)";
+  row.title = capacity > 0
+    ? `Espaços pra cristal (${capacity}) e glândula (1)`
+    : "Sem espaço de cristal próprio (usa os do mecha) • glândula (1)";
   const update = (nextCrystals = [], nextGlands = []) => {
     row.replaceChildren();
-    for (let i = 0; i < 3; i++) {
+    const shown = Math.max(capacity, nextCrystals.length);
+    for (let i = 0; i < shown; i++) {
       const slot = document.createElement("span");
       const crystal = nextCrystals[i];
       const quality = typeof crystal === "string" ? crystal : crystal?.quality;
@@ -1063,7 +1077,7 @@ function blueprintEl(def) {
   const type = document.createElement("div");
   type.className = "weapon-blueprint-type";
   type.textContent = weaponTypeLabel(def);
-  const slots = crystalSlotsEl();
+  const slots = crystalSlotsEl(def);
   sheet.append(name, stage, type, slots.row);
   sheet.title = "Toque pra ver o blueprint";
   sheet.onclick = () => mountWeapon3D(stage, def, "blueprint",
@@ -1161,13 +1175,49 @@ const escapeHtml = text => String(text ?? "")
   .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
   .replaceAll('"', "&quot;");
 
+// Aviso flutuante do lobby (Ygor 2026-12-27): aparece, avisa e some
+// sozinho em poucos segundos, sem precisar clicar e sem bloquear o
+// toque no que está atrás. Aviso novo substitui o anterior (nunca
+// empilha). Serve lapidação, fabricação e os outros recados do lobby
+// que antes eram alert() ou banner parado na tela.
+let toastEl = null, toastTimer = null;
+function showToast(message) {
+  if (!toastEl) {
+    toastEl = document.createElement("div");
+    toastEl.id = "lobby-toast";
+    toastEl.setAttribute("role", "status");
+    toastEl.setAttribute("aria-live", "polite");
+    toastEl.style.cssText = "position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom, 0px));"
+      + "transform:translate(-50%, 12px);z-index:200;max-width:min(92vw, 520px);"
+      + "padding:12px 18px;border-radius:16px;pointer-events:none;text-align:center;"
+      + "color:#bbf7d0;font-weight:800;font-size:15px;line-height:1.35;"
+      + "border:1px solid #22c55e88;background:rgba(6,24,14,.92);"
+      + "box-shadow:0 14px 40px rgba(0,0,0,.55);opacity:0;"
+      + "transition:opacity .35s ease, transform .35s ease;";
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent = message;
+  // Reinicia a animação mesmo se já estava visível.
+  toastEl.style.opacity = "0";
+  toastEl.style.transform = "translate(-50%, 12px)";
+  requestAnimationFrame(() => {
+    toastEl.style.opacity = "1";
+    toastEl.style.transform = "translate(-50%, 0)";
+  });
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.style.opacity = "0";
+    toastEl.style.transform = "translate(-50%, 12px)";
+  }, 3500);
+}
+
 // Lista individual de cristais (Ygor 2026-12-25): cada peça que ele
 // tem, com cor, qualidade, potências e o que já foi feito nela. Só
 // disponíveis (aplicado/reservado não aparece), mais modificado
 // primeiro, com organizar por cor/qualidade/nome e busca — inclusive
 // pelo nome que ele deu ao cristal. capacity > 0 vira seletor
 // (fabricação/aplicar); rename mostra o campo de nome (Arsenal).
-function createCrystalBrowser({ capacity = 0, bonusText = null, rename = false } = {}) {
+function createCrystalBrowser({ capacity = 0, bonusText = null, rename = false, onChange = null } = {}) {
   const el = document.createElement("div");
   el.className = "crystal-browser";
   const controls = document.createElement("div");
@@ -1226,6 +1276,7 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, rename = false }
           if (selected.has(crystal.uid)) selected.delete(crystal.uid);
           else if (selected.size < capacity) selected.add(crystal.uid);
           render();
+          onChange?.([...selected]);
         };
         list.append(row);
       } else {
@@ -1245,7 +1296,7 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, rename = false }
           save.textContent = `Salvar nome (${CRYSTAL_RENAME_COST} Mat)`;
           save.onclick = () => {
             const result = renameCrystalPaid(vault, crystal.uid, input.value);
-            if (!result.ok) return alert(result.reason);
+            if (!result.ok) return showToast(result.reason);
             saveVault();
             renderVault();
           };
@@ -1583,12 +1634,12 @@ function fmtRemaining(ms) {
 }
 // Seletor de cristais recolhido num <details>, pra lista individual
 // não pesar em cada cartão de fabricação.
-function crystalPickerDetails(capacity, bonusText) {
+function crystalPickerDetails(capacity, bonusText, onChange = null) {
   const details = document.createElement("details");
   details.className = "crystal-picks";
   const summary = document.createElement("summary");
   summary.textContent = `💎 Escolher cristais (até ${capacity})`;
-  const picker = createCrystalBrowser({ capacity, bonusText });
+  const picker = createCrystalBrowser({ capacity, bonusText, onChange });
   details.append(summary, picker.el);
   return { details, picker };
 }
@@ -1622,7 +1673,7 @@ function renderCraft() {
     };
     row.append(acc);
     if (job.kind === "weapon")
-      row.append(crystalSlotsEl(job.crystals || [], job.glands || []).row);
+      row.append(crystalSlotsEl(Wep.WEAPONS[job.targetId], job.crystals || [], job.glands || []).row);
     const jobDef = job.kind === "weapon" ? Wep.WEAPONS[job.targetId] : null;
     if (hasWeapon3D(jobDef)) {
       const stage = spinStageEl(jobDef);
@@ -1634,6 +1685,18 @@ function renderCraft() {
     queue.append(row);
   });
   weapons.replaceChildren();
+  // Jogador novo (sem diagrama liberado): a tela explica o caminho em
+  // vez de mostrar só um cartão que ele ainda não pode pagar.
+  if (!vault.unlockedWeapons.length) {
+    const hint = document.createElement("div");
+    hint.className = "card craft-hint";
+    hint.textContent = "📘 Aqui você fabrica cópias das armas cujo diagrama já liberou. "
+      + "Fragmentos de diagrama caem na expedição e só revelam ao sair da missão: "
+      + `juntando ${Wep.DIAGRAM_FRAGMENTS.S} de um tamanho, um modelo daquele tamanho libera. `
+      + "A Blaster Alpha já vem liberada — a receita dela pede Mat e partes de carcaça, "
+      + "que você coleta na expedição.";
+    weapons.append(hint);
+  }
   Object.values(Wep.WEAPONS)
     .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
     .forEach(def => {
@@ -1644,20 +1707,29 @@ function renderCraft() {
       const line = document.createElement("div");
       line.textContent = `Receita: ${recipeText(def)} • Cópias: ${vault.arsenal[def.id] || 0}`
         + ` • Cristais: até ${capacity}`;
+      // Espaços de cristal do cartão acompanham a escolha no seletor.
+      const blueprint = hasWeapon3D(def) ? blueprintEl(def) : null;
+      const slots = blueprint ? blueprint.slots : crystalSlotsEl(def);
+      const refreshSlots = uids => {
+        const byUid = new Map(listAvailableCrystals(vault).map(c => [c.uid, c]));
+        slots.update(uids.map(uid => byUid.get(uid)).filter(Boolean));
+      };
       // Arma não usa glândula. Cristais individuais até a capacidade
       // do tamanho (pequena 1, média 2, grande 3, exaltada 0 — usa os
       // do mecha), quem escolhe é o jogador, peça por peça.
       const { details: picks, picker } = capacity > 0
         ? crystalPickerDetails(capacity,
-            c => `+${CRYSTAL_BONUS[c.quality] * 100}% dano`)
+            c => `+${CRYSTAL_BONUS[c.quality] * 100}% dano`, refreshSlots)
         : { details: document.createElement("div"), picker: null };
       const btn = document.createElement("button");
-      btn.textContent = "Fabricar";
+      const afford = canAfford(vault.mat, vault.mobParts, def);
+      btn.disabled = !afford;
+      btn.textContent = afford ? "Fabricar" : `Falta material (${recipeText(def)})`;
       btn.onclick = () => {
         const chosen = picker ? picker.selectedUids() : [];
         if (!canAfford(vault.mat, vault.mobParts, def)) return;
         if (!crystalSelectionOk(chosen, vault, capacity)) {
-          alert("Cristais insuficientes pra essa escolha.");
+          showToast("Cristais insuficientes pra essa escolha.");
           return;
         }
         const paid = payRecipe(vault, vault.mobParts, def);
@@ -1666,21 +1738,14 @@ function renderCraft() {
           glands: [], paid,
           startedAt: Date.now(), readyAt: Date.now() + Wep.craftHours(def) * 3600000 });
         saveVault(); renderCraft();
+        showToast(`🛠️ Fabricando ${def.name} — fica pronta em ${Wep.craftHours(def)}h.`);
       };
-      if (hasWeapon3D(def)) {
-        const { sheet, stage, slots } = blueprintEl(def);
-        const refreshSlots = () => slots.update(
-          selects.map(sel => sel.value).filter(Boolean));
-        selects.forEach(sel => sel.addEventListener("change", refreshSlots));
-        card.append(sheet, title, weaponStatsEl(def), line, picks, btn);
+      if (blueprint) {
+        card.append(blueprint.sheet, title, weaponStatsEl(def), line, picks, btn);
         if (!weapons.querySelector(".weapon-blueprint .weapon-3d-canvas"))
-          queueMicrotask(() => mountWeapon3D(stage, def, "blueprint",
-            () => stage.replaceChildren(weaponIcon(def))));
+          queueMicrotask(() => mountWeapon3D(blueprint.stage, def, "blueprint",
+            () => blueprint.stage.replaceChildren(weaponIcon(def))));
       } else {
-        const slots = crystalSlotsEl();
-        const refreshSlots = () => slots.update(
-          selects.map(sel => sel.value).filter(Boolean));
-        selects.forEach(sel => sel.addEventListener("change", refreshSlots));
         card.append(weaponIcon(def), title, weaponStatsEl(def), line, slots.row, picks, btn);
       }
       weapons.append(card);
@@ -1716,7 +1781,7 @@ function renderCraft() {
         || (vault.mechCrystals[mech.id] || []).length + chosen.length
           > mechCrystalCapacity(mech)
         || ingredientCount(vault.glands, GLAND_Q) < ng) {
-        alert(`Capacidade de cristais do ${mech.name}: ${mechCrystalCapacity(mech)}.`);
+        showToast(`Capacidade de cristais do ${mech.name}: ${mechCrystalCapacity(mech)}.`);
         return;
       }
       const crystals = takeCrystalsByUid(vault, chosen, 3);
@@ -1724,10 +1789,37 @@ function renderCraft() {
       vault.craftQueue.push({ kind: "mech", targetId: mech.id, crystals, glands,
         startedAt: Date.now(), readyAt: Date.now() + 5 * 3600000 });
       saveVault(); renderCraft();
+      showToast(`🛠️ ${owned ? "Reforjando" : "Fabricando"} ${mech.name} — fica pronto em 5h.`);
     };
     card.append(title, line, cPicks, gSel, btn);
     mechs.append(card);
   });
+}
+// Exclamação de novidade (Ygor 2026-12-27): "!" no botão do menu que
+// ganhou coisa nova; abrir o menu marca como visto e o "!" sai.
+const MENU_BADGE_BUTTONS = {
+  montagem: "b-hangar-configs", arsenal: "b-vault", fabricacao: "b-craft",
+  lapidacao: "b-lapidation", mundo: "b-solo",
+};
+const visitedWorldCodes = () => loadVisitedWorlds().map(w => w.code);
+function refreshMenuBadges() {
+  const novelties = menuNovelties(vault, visitedWorldCodes());
+  for (const [key, id] of Object.entries(MENU_BADGE_BUTTONS)) {
+    const btn = $(id);
+    if (!btn) continue;
+    let badge = btn.querySelector(".menu-new-badge");
+    if (novelties[key] && !badge) {
+      badge = document.createElement("span");
+      badge.className = "menu-new-badge";
+      badge.textContent = "!";
+      badge.setAttribute("aria-label", "Novidade");
+      btn.appendChild(badge);
+    } else if (!novelties[key] && badge) badge.remove();
+  }
+}
+function markMenuSeenAndRefresh(key) {
+  if (markMenuSeen(vault, key, visitedWorldCodes())) saveVault();
+  refreshMenuBadges();
 }
 function refreshLobbyMechs() {
   const sel = $("sel-mech");
@@ -1764,6 +1856,7 @@ function refreshLobbyMechs() {
   const dots = $("hangar-dots");
   if (dots) dots.innerHTML = Object.keys(MECHS).map(id =>
     `<span class="hangar-dot${id === sel.value ? " on" : ""}${vault.ownedMechs.includes(id) ? "" : " locked"}"></span>`).join("");
+  refreshMenuBadges();
 }
 
 function copyCrystalsText(copy) {
@@ -1830,7 +1923,7 @@ function openWeaponDetail(mechType, def, uid) {
     <button type="button" data-detail-apply>Aplicar cristal(is) escolhido(s) nesta cópia</button>
     <button type="button" data-detail-equip>Equipar esta cópia na ${config.letter}</button>
     <button type="button" data-detail-dismantle>♻️ Desmanchar 1 cópia</button>
-    <button type="button" data-detail-close>Fechar</button>
+    <div class="menu-foot"><button type="button" data-detail-close class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-detail-help aria-label="Ajuda: Inventário / Arsenal">?</button></div>
   </div>`;
   const close = () => ov.remove();
   const equipBtn = ov.querySelector("[data-detail-equip]");
@@ -1871,7 +1964,7 @@ function openWeaponDetail(mechType, def, uid) {
         `[data-crystal-name="${CSS.escape(renameBtn.dataset.crystalRename)}"]`);
       const renamed = renameCrystalPaid(vault,
         renameBtn.dataset.crystalRename, input?.value || "");
-      if (!renamed.ok) return alert(renamed.reason);
+      if (!renamed.ok) return showToast(renamed.reason);
       saveVault(); close(); renderVault();
       openWeaponDetail(mechType, def, uid);
       return;
@@ -2066,10 +2159,18 @@ function renderVault() {
         copyList.append(button);
       });
       const lastCopy = copies[copies.length - 1];
-      const slots = crystalSlotsEl(lastCopy?.crystals || [], lastCopy?.glands || []);
+      const slots = crystalSlotsEl(def, lastCopy?.crystals || [], lastCopy?.glands || []);
       if (hasWeapon3D(def) && owned > 0) {
+        // Sem ícone 2D duplicado embaixo (Ygor 2026-12-27): a arma
+        // em 3D ocupa o espaço, grande, e o contador de cópias fica
+        // como selo no canto do palco. Se o 3D falhar, o sprite
+        // volta dentro do palco (fallback do mountWeapon3D).
         const stage = spinStageEl(def);
-        card.append(stage, weaponIconBox(def, owned, equipped), title, slots.row,
+        stage.classList.add("arsenal-3d-stage");
+        const wrap = document.createElement("div");
+        wrap.className = "weapon-3d-wrap";
+        wrap.append(stage, copyCounterBadge(owned, equipped));
+        card.append(wrap, title, slots.row,
           weaponStatsEl(def), info, copyList);
         const spin = () => mountWeapon3D(stage, def, "spin",
           () => stage.replaceChildren(weaponIcon(def)));
@@ -2118,7 +2219,7 @@ function renderHangarPanel() {
   const loadouts = mechLoadouts(mechType);
   body.replaceChildren();
   const title = document.createElement("h2");
-  title.textContent = `⚙️ Configurações — ${mech.name}`;
+  title.textContent = `🛠️ Montagem — ${mech.name}`;
   const sub = document.createElement("p");
   sub.className = "hangar-panel-sub";
   sub.textContent = `Nível ${prog.level}/10 • toque numa arma pra ver os cristais dela`;
@@ -2233,19 +2334,30 @@ function renderHangarPanel() {
   });
   const openVault = document.createElement("button");
   openVault.type = "button"; openVault.className = "hangar-big";
-  openVault.textContent = "🎒 Abrir Inventário / Arsenal completo";
+  openVault.textContent = "🧰 Abrir o Cofre";
   openVault.onclick = () => $("b-vault")?.click();
   body.append(openVault);
 }
+let hangarPanelHistory = false;
 function openHangarPanel() {
   readLobbySelection();
+  // Voltar do Android/navegador fecha o painel em vez de sair do app:
+  // abrir empurra um estado, o popstate fecha (Ygor 2026-12-27).
+  if (!hangarPanelHistory) {
+    try { history.pushState({ hangarPanel: true }, ""); hangarPanelHistory = true; } catch {}
+  }
   hangarTrayConfig = -1;
+  markMenuSeenAndRefresh("montagem");
   try { renderHangarPanel(); }
   catch (error) { console.warn("Falha ao desenhar as configurações.", error); }
   $("hangar-panel")?.classList.remove("hide");
 }
-function closeHangarPanel() {
+function closeHangarPanel(fromPopState = false) {
   $("hangar-panel")?.classList.add("hide");
+  if (hangarPanelHistory) {
+    hangarPanelHistory = false;
+    if (!fromPopState) { try { history.back(); } catch {} }
+  }
   refreshLobbyMechs();
   if (S.online && !S.isHost) sendMechChoice();
 }
@@ -2347,18 +2459,19 @@ function lapDo(action, successMsg) {
   try { result = action(); }
   catch (error) {
     console.warn("Ação de lapidação falhou.", error);
-    lapState.msg = "Não deu pra fazer isso agora.";
+    showToast("Não deu pra fazer isso agora.");
     renderLapidation();
     return false;
   }
   if (result === false || result?.ok === false) {
-    lapState.msg = result?.reason || LAP_REASONS[result?.code]
-      || "Não deu pra fazer isso.";
+    showToast(result?.reason || LAP_REASONS[result?.code]
+      || "Não deu pra fazer isso.");
     lapState.armed = null;
     renderLapidation();
     return false;
   }
-  lapState.msg = successMsg;
+  lapState.msg = null;
+  if (successMsg) showToast(successMsg);
   lapState.armed = null;
   saveVault();
   renderLapidation();
@@ -2823,9 +2936,9 @@ function renderLapidation() {
             listAvailableCrystals(vault), lapState.fuseMode, desired)
             .some(c => c.uid === crystalUid);
           if (!combinavel) {
-            lapState.msg = desired
+            showToast(desired
               ? `Esse não leva a ${desired.label} com os escolhidos — a lista só mostra quem fecha esse resultado.`
-              : "Esse não combina com os escolhidos — a lista só mostra quem combina.";
+              : "Esse não combina com os escolhidos — a lista só mostra quem combina.");
             renderLapidation();
             return;
           }
@@ -3147,9 +3260,7 @@ function buildUI() {
 .world-planet { position: relative; width: 104px; height: 104px; margin: 2px auto; border-radius: 50%;
   overflow: hidden; background: radial-gradient(circle at 35% 32%, #38bdf8, #1e3a5f 62%, #060911);
   box-shadow: 0 10px 26px #000a, inset -18px -12px 34px #000c; }
-.world-planet img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.world-planet .wp-light { mix-blend-mode: screen; opacity: .85; }
-.world-planet .wp-sphere { mix-blend-mode: overlay; opacity: .7; }
+.world-planet canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .world-code { font-size: 22px; font-weight: 900; text-align: center; letter-spacing: .06em; }
 .world-biomes { color: #bae6fd; font-weight: 700; text-align: center; }
 .world-stats { display: grid; gap: 2px; font-size: 13px; color: #cbd5e1; }
@@ -3193,23 +3304,25 @@ function buildUI() {
       <div id="hangar-dots"></div>
     </section>
     <nav id="hangar-rail" aria-label="Áreas do hangar">
-      <button type="button" id="b-hangar-configs"><span class="rail-ico">⚙️</span>Configurações</button>
-      <button type="button" id="b-vault"><span class="rail-ico">🎒</span>Inventário / Arsenal</button>
+      <button type="button" id="b-hangar-configs"><span class="rail-ico">🛠️</span>Montagem</button>
+      <button type="button" id="b-vault"><span class="rail-ico">🧰</span>Cofre</button>
       <button type="button" id="b-craft"><span class="rail-ico">🛠️</span>Fabricação</button>
       <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
       <button type="button" id="b-hangar-looks"><span class="rail-ico">🎨</span>Aparência</button>
       <button type="button" id="b-about"><span class="rail-ico">ℹ️</span>Sobre</button>
     </nav>
   </div>
-  <aside id="hangar-panel" class="hide" aria-label="Configurações do mecha">
-    <button type="button" id="hangar-panel-close" aria-label="Fechar configurações">✕</button>
+  <aside id="hangar-panel" class="hide" aria-label="Montagem do mecha">
+    <div class="hangar-panel-head"><button type="button" id="hangar-panel-close" aria-label="Voltar">← Voltar</button></div>
     <div id="hangar-panel-body"></div>
+    <div class="menu-foot menu-foot--panel"><button type="button" id="b-montagem-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="montagem" aria-label="Ajuda: Montagem">?</button></div>
   </aside>
   <section id="hangar-looks" class="hide" aria-label="Aparência">
     ${$("tpl-mech-paint")?.innerHTML ?? ""}
     <label for="btn-pilot-color">Cor do piloto</label>
     <div class="row"><button type="button" class="color-swatch" id="pilot-color-swatch" aria-label="Escolher cor do piloto"></button><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px">Escolher cor ▾</button></div>
     <div class="row" id="pilot-color-packs"></div>
+    <div class="menu-foot menu-foot--plain"><button type="button" id="b-looks-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="aparencia" aria-label="Ajuda: Aparência">?</button></div>
   </section>
   <div id="hangar-play">
     <button id="b-solo">▶ JOGAR (Solo)</button>
@@ -3245,7 +3358,7 @@ function buildUI() {
   <h3 style="margin:8px 0 0">↩️ Revisitar mundo</h3>
   <p class="world-sub">Mundos já visitados (extraiu com 12+ ondas). Mesmo código e biomas, terreno novo.</p>
   <div class="world-grid" id="world-visited"></div>
-  <button id="b-world-cancel">Voltar</button>
+  <div class="menu-foot"><button id="b-world-cancel" class="menu-foot-close">Voltar</button><button type="button" class="menu-help-btn" data-menu-help="mundo" aria-label="Ajuda: Escolher mundo">?</button></div>
 </div></div>
 <div id="travel-boarding" class="hide"><span id="travel-boarding-text"></span><button id="b-travel-cancel" class="hide">Cancelar viagem</button></div>
 <div id="about" class="ov hide"><div class="box" style="width:min(560px,92vw);font-size:15px;line-height:1.5">
@@ -3265,7 +3378,7 @@ function buildUI() {
     <li>Ícones das habilidades: <a href="https://game-icons.net" target="_blank" rel="noopener" style="color:#7dd3fc">game-icons.net</a> — Lorc, Delapouite e Skoll (CC BY 3.0)</li>
     <li>Efeitos sonoros: arquivos de som do projeto e sons gerados no próprio jogo</li>
   </ul>
-  <button id="b-about-close">Fechar</button>
+  <div class="menu-foot"><button id="b-about-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="sobre" aria-label="Ajuda: Sobre">?</button></div>
 </div></div>
 <div id="hud" class="hide">
   <div id="h-wave" class="hud-plate"></div>
@@ -3284,7 +3397,7 @@ function buildUI() {
   </div>
 </div></div>
 <div id="vault" class="ov hide"><div class="box wide">
-  <h2>Cofre / Arsenal</h2>
+  <h2>🧰 Cofre</h2>
   <p id="vault-info"></p>
   <div class="row">
     <select id="vault-filter-size">
@@ -3304,7 +3417,7 @@ function buildUI() {
   <div id="vault-upgrades"></div>
   <div id="vault-configs" class="grid"></div>
   <div id="vault-list" class="grid"></div>
-  <button id="b-vault-close">Fechar</button>
+  <div class="menu-foot"><button id="b-vault-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="arsenal" aria-label="Ajuda: Inventário / Arsenal">?</button></div>
 </div></div>
 <div id="craft" class="ov hide"><div class="box wide">
   <h2>🛠️ Área de Fabricação</h2>
@@ -3315,12 +3428,12 @@ function buildUI() {
   <div id="craft-weapons" class="grid"></div>
   <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
   <div id="craft-mechs" class="grid"></div>
-  <button id="b-craft-close">Fechar</button>
+  <div class="menu-foot"><button id="b-craft-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="fabricacao" aria-label="Ajuda: Fabricação">?</button></div>
 </div></div>
 <div id="lapidation" class="ov hide"><div class="box wide">
   <h2>💎 Lapidação</h2>
   <div id="lap-body"></div>
-  <button id="b-lapidation-close">Fechar</button>
+  <div class="menu-foot"><button id="b-lapidation-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="lapidacao" aria-label="Ajuda: Lapidação">?</button></div>
 </div></div>
 <div id="term" class="ov hide"><div class="box wide">
   <h2>Terminal da Barcaça</h2>
@@ -3414,7 +3527,13 @@ function buildUI() {
     previewFigure.addEventListener("click", openHangarPanel);
   }
   $("b-hangar-configs").onclick = openHangarPanel;
-  $("hangar-panel-close").onclick = closeHangarPanel;
+  $("hangar-panel-close").onclick = () => closeHangarPanel();
+  $("b-montagem-close").onclick = () => closeHangarPanel();
+  $("b-looks-close").onclick = () => $("hangar-looks").classList.add("hide");
+  document.querySelectorAll("[data-menu-help]").forEach(btn => {
+    btn.onclick = () => openMenuHelp(btn.dataset.menuHelp);
+  });
+  window.addEventListener("popstate", () => { if (hangarPanelHistory) closeHangarPanel(true); });
   $("hangar-prev").onclick = () => cycleHangarMech(-1);
   $("hangar-next").onclick = () => cycleHangarMech(1);
   $("b-hangar-looks").onclick = () => {
@@ -3459,7 +3578,7 @@ function buildUI() {
   $("b-join").onclick = () => {
     clearPendingGroupJoin();
     const code = $("in-code").value.trim().toUpperCase();
-    if (code.length < 4 || code.length > 6) return alert("Código inválido");
+    if (code.length < 4 || code.length > 6) return showToast("Código inválido");
     readLobbySelection();
     S.online = true;
     S.isHost = false;
@@ -3485,7 +3604,7 @@ function buildUI() {
     }
     if (!(!S.isHost && S.dev.allowedByHost) && prompt("Código de acesso Dev:") !== DEV_CODE) {
       e.target.checked = false;
-      return alert("Código inválido");
+      return showToast("Código inválido");
     }
     S.dev.on = true;
     S.dev.own = true; // ativou com o código: persiste entre telas/reload
@@ -3524,7 +3643,7 @@ function buildUI() {
     $("craft").classList.add("hide"); unmountWeapon3D(); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
-  $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); };
+  $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); markMenuSeenAndRefresh("fabricacao"); };
   $("b-craft-close").onclick = closeCraft;
   closeOnOutside($("craft"), closeCraft);
   const closeLapidation = () => {
@@ -3536,6 +3655,7 @@ function buildUI() {
     try { renderLapidation(); }
     catch (error) { console.warn("Falha ao desenhar a Lapidação.", error); }
     $("lapidation").classList.remove("hide");
+    markMenuSeenAndRefresh("lapidacao");
   };
   $("b-lapidation-close").onclick = closeLapidation;
   closeOnOutside($("lapidation"), closeLapidation);
@@ -3547,6 +3667,7 @@ function buildUI() {
     try { renderVault(); }
     catch (error) { console.warn("Falha ao desenhar o Inventário/Arsenal.", error); }
     $("vault").classList.remove("hide");
+    markMenuSeenAndRefresh("arsenal");
   };
   const closeVault = () => {
     $("vault").classList.add("hide"); unmountWeapon3D();
@@ -3811,14 +3932,8 @@ function worldCardHtml(world, index, visited) {
   const esc = text => String(text).replace(/[&<>"]/g,
     c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const [main, ...others] = world.biomes;
-  const planet = world.planet;
   return `<button type="button" class="world-card" data-world-index="${index}">
-    <span class="world-planet" aria-hidden="true">
-      <img src="sprites/planets/noise${String(planet.noise).padStart(2, "0")}.png" alt=""
-        style="filter:hue-rotate(${planet.hue}deg) saturate(1.25)">
-      <img class="wp-sphere" src="sprites/planets/sphere${planet.sphere}.png" alt="">
-      <img class="wp-light" src="sprites/planets/light${planet.light}.png" alt="">
-    </span>
+    <span class="world-planet" aria-hidden="true"><canvas width="208" height="208"></canvas></span>
     <span class="world-code">${visited ? "↩️ " : "🪐 "}${esc(world.code)}</span>
     <span class="world-biomes">${esc(BIOMES[main]?.nome || main)}${others.length
       ? ` <small>+ ${others.map(id => esc(BIOMES[id]?.nome || id)).join(", ")}</small>` : ""}</span>
@@ -3846,10 +3961,19 @@ function openWorldSelect() {
   $("world-visited").innerHTML = visited.length
     ? visited.map((world, i) => worldCardHtml(world, i, true)).join("")
     : `<p class="world-sub">Nenhum mundo visitado ainda — extraia com 12+ ondas pra um mundo entrar aqui.</p>`;
+  // Aparência pelo renderizador único (planet-render.js), o mesmo do
+  // fundo do lobby: receita guardada, Revisitar mantém a mesma cara.
+  const paintPlanets = (containerId, worlds) => {
+    document.querySelectorAll(`#${containerId} .world-planet canvas`)
+      .forEach((canvas, i) => { if (worlds[i]) renderPlanet(canvas, worlds[i].planet); });
+  };
+  paintPlanets("world-choices", pendingWorldChoices);
+  paintPlanets("world-visited", visited);
   $("world-select-sub").textContent = S.online
     ? "A escolha do host vale pro grupo inteiro."
     : "Escolha o planeta da expedição.";
   $("world-select").classList.remove("hide");
+  markMenuSeenAndRefresh("mundo");
 }
 
 function pickWorldCard(event, choices) {
@@ -4121,7 +4245,7 @@ function clientEvent(data) {
       break;
     case "full":
     case "busy":
-      alert("Sala cheia ou partida já em andamento.");
+      showToast("Sala cheia ou partida já em andamento.");
       break;
     case "error":
       // Entrada automática na sala do grupo: o novo host pode ainda
@@ -4159,7 +4283,11 @@ function startAsHost(world = null) {
   beginGame(seed, S.roster, chosenWorld);
 }
 
-function beginGame(seed, roster, world = null) {
+async function beginGame(seed, roster, world = null) {
+  // Tiles descobertos na pasta antes de gerar: mesmo mapa pra todo o
+  // grupo, e tile de paleta sem sprite cai no fallback (nunca buraco).
+  const tiles = await discoverTiles();
+  if (BASE && !BASE.tiles) BASE.tiles = tiles;
   S.world = normalizeWorld(world)
     || (TEST_MODE && pendingTestBiome ? worldForBiome(pendingTestBiome) : null);
   S.roster = roster;
@@ -7002,7 +7130,9 @@ function setupTestPanel() {
   muteBtn.onclick = e => { e.stopPropagation(); toggleMute(); paintMute(); };
   document.body.appendChild(muteBtn);
   try {
-    BASE = await loadBase();
+    const [baseLoaded, tilesFound] = await Promise.all([loadBase(), discoverTiles()]);
+    BASE = baseLoaded;
+    if (!BASE.tiles) BASE.tiles = tilesFound;
     const metrics = BASE.isoMetrics || {};
     ISO.W = metrics.ISO_W ?? ISO.W;
     ISO.H = metrics.ISO_H ?? ISO.H;

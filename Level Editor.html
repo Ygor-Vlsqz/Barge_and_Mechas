@@ -250,6 +250,9 @@
       gap: 4px;
     }
     .layer-btns button { padding: 5px 0; font-size: 11px; }
+    .biome-box { border-top: 1px solid #1f2937; padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+    .biome-box select, .biome-box input { width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f8fafc; font-size: 12px; padding: 5px 6px; outline: none; }
+    .biome-status { font-size: 11px; color: #94a3b8; line-height: 1.35; }
     .chk-row {
       display: flex;
       align-items: center;
@@ -315,7 +318,6 @@
   </div>
 
   <div class="toolbar-group">
-    <button id="btn-sample" title="Gerar terreno exemplo">✨ Exemplo</button>
     <button id="btn-clear" class="danger" title="Limpar mapa inteiro">🗑️ Limpar</button>
     <button id="btn-export" class="success">📤 Exportar / Importar JSON</button>
   </div>
@@ -404,7 +406,12 @@
         <button data-z="2">Z2</button>
         <button data-z="3">Z3</button>
         <button data-z="4">Z4</button>
+        <button data-z="5">Z5</button>
+        <button data-z="6">Z6</button>
+        <button data-z="7">Z7</button>
+        <button data-z="8">Z8</button>
       </div>
+      <button id="btn-real-view" title="Sem transparência e sem grade: como o mapa aparece no jogo">👁️ Ver como no jogo</button>
       <label class="chk-row">
         <input type="checkbox" id="chk-xray" checked />
         Transparência camadas acima
@@ -422,10 +429,17 @@
         <input type="number" id="num-grid" class="calib-num" min="2" max="100" value="10" />
         <button id="btn-grid-apply" style="flex:1;">Aplicar</button>
       </div>
+      <div class="biome-box">
+        <div class="layer-bar-title">Gerar bioma</div>
+        <select id="sel-biome"><option value="">Carregando biomas…</option></select>
+        <input type="number" id="num-biome-seed" placeholder="Seed (vazio = sorteia)" />
+        <button id="btn-gen-biome" class="success">🌍 Gerar bioma</button>
+        <div class="biome-status" id="biome-status">Gera no tamanho da grade e substitui o mapa atual.</div>
+      </div>
     </div>
 
     <div class="hud-overlay">
-      <strong>Controles:</strong> Clique Esq = Colocar | Clique Dir ou <strong>X</strong> = Apagar | <strong>R</strong> = Girar (N/E/S/W) | <strong>1-5</strong> = Camadas | <strong>I</strong> = Conta-gotas | <strong>Arrastar Meio / Shift+Arrastar</strong> = Mover câmera | <strong>Scroll</strong> = Zoom
+      <strong>Controles:</strong> Clique Esq = Colocar | Clique Dir ou <strong>X</strong> = Apagar | <strong>R</strong> = Girar (N/E/S/W) | <strong>1-9</strong> = Camadas | <strong>I</strong> = Conta-gotas | <strong>Arrastar Meio / Shift+Arrastar</strong> = Mover câmera | <strong>Scroll</strong> = Zoom
     </div>
   </div>
 </div>
@@ -433,7 +447,7 @@
 <!-- Modal Export/Import -->
 <div class="modal-backdrop" id="json-modal">
   <div class="modal">
-    <h3>Exportar / Importar Nível (<span id="grid-label-modal">10×10</span> × 5 Camadas)</h3>
+    <h3>Exportar / Importar Nível (<span id="grid-label-modal">10×10</span> × 9 Camadas)</h3>
     <textarea id="json-textarea" spellcheck="false"></textarea>
     <div class="modal-actions">
       <button id="btn-copy-json">📋 Copiar JSON</button>
@@ -451,7 +465,7 @@ const PATHS = {
   objects: "sprites/objects/",
   actors: "sprites/actors/"
 };
-const MAX_LAYERS = 5;
+const MAX_LAYERS = 9; // igual ao mapgen: caverna empilhada usa até Z8
 const DIRS = ["N", "E", "S", "W"];
 
 // ===== DEFAULTS (edite aqui) =====
@@ -558,6 +572,7 @@ let panStart = { x: 0, y: 0 };
 let isMouseDown = false;
 let mouseButton = 0;
 let hoverCell = null;
+let realView = false; // ver como no jogo: sem transparência, sem grade, sem prévia do cursor
 
 function emptyLayers(n = GRID_SIZE) {
   return Array.from({ length: MAX_LAYERS }, () =>
@@ -565,6 +580,7 @@ function emptyLayers(n = GRID_SIZE) {
   );
 }
 let layers = emptyLayers();
+let lastBiome = null;
 
 const imgCache = new Map();
 function getSpriteImage(filename) {
@@ -683,35 +699,6 @@ document.getElementById("btn-preset-256").addEventListener("click", () => {
   updateCalibValues(256, 128, 64, 0);
 });
 
-// Mapa exemplo (adapta ao tamanho atual)
-function buildSampleMap() {
-  layers = emptyLayers();
-  const n = GRID_SIZE;
-  const set = (z, y, x, cell) => {
-    if (x >= 0 && x < n && y >= 0 && y < n) layers[z][y][x] = cell;
-  };
-  const pathX = Math.floor(n * 0.4);
-  const riverY = Math.floor(n * 0.6);
-
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      let base = "grass_block";
-      let dir = "S";
-      if (x === pathX) { base = "grass_path"; dir = "S"; }
-      if (y === riverY) { base = "grass_river"; dir = "E"; }
-      if (x === pathX && y === riverY) { base = "grass_riverBridge"; dir = "S"; }
-      layers[0][y][x] = { base, dir };
-    }
-  }
-  set(1, 1, 1, { base: "building_center", dir: "S" });
-  set(1, 1, 2, { base: "building_sides", dir: "S" });
-  set(2, 1, 1, { base: "roof_slantCornerBeige", dir: "S" });
-  set(2, 1, 2, { base: "roof_slantCornerBeige", dir: "E" });
-  set(1, 7, 7, { base: "rocks", dir: "S" });
-  set(1, 2, 7, { base: "fence_wood", dir: "W" });
-  set(1, 5, 2, { isSpawn: true, base: "spawn_barge", label: "Barcaça (2×2)", color: "#f59e0b", size: 2 });
-}
-
 // Paleta
 const paletteEl = document.getElementById("palette-grid");
 const searchInput = document.getElementById("search-input");
@@ -824,13 +811,13 @@ function drawTileCell(cell, gx, gy, gz, alpha = 1) {
 function renderLoop() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  const xray = document.getElementById("chk-xray").checked;
-  const showGrid = document.getElementById("chk-grid").checked;
+  const xray = !realView && document.getElementById("chk-xray").checked;
+  const showGrid = !realView && document.getElementById("chk-grid").checked;
 
   for (let z = 0; z < MAX_LAYERS; z++) {
     const isAbove = z > currentZ;
-    if (isAbove && !xray) continue;
-    const alpha = isAbove ? 0.22 : (z < currentZ ? 0.85 : 1.0);
+    if (isAbove && !xray && !realView) continue;
+    const alpha = realView ? 1.0 : (isAbove ? 0.22 : (z < currentZ ? 0.85 : 1.0));
 
     for (let sum = 0; sum <= (GRID_SIZE - 1) * 2; sum++) {
       for (let gx = 0; gx < GRID_SIZE; gx++) {
@@ -848,7 +835,7 @@ function renderLoop() {
     }
   }
 
-  if (hoverCell && hoverCell.gx >= 0 && hoverCell.gx < GRID_SIZE && hoverCell.gy >= 0 && hoverCell.gy < GRID_SIZE) {
+  if (!realView && hoverCell && hoverCell.gx >= 0 && hoverCell.gx < GRID_SIZE && hoverCell.gy >= 0 && hoverCell.gy < GRID_SIZE) {
     const { gx, gy } = hoverCell;
     const { x, y } = gridToScreen(gx, gy, currentZ);
     if (currentTool === "erase") {
@@ -985,7 +972,6 @@ document.getElementById("btn-fill-layer").onclick = () => {
   }
 };
 
-document.getElementById("btn-sample").onclick = buildSampleMap;
 document.getElementById("btn-clear").onclick = () => { layers = emptyLayers(); };
 
 document.getElementById("btn-zoom-in").onclick = () => { zoom = Math.min(1.8, zoom * 1.15); saveCalib(); };
@@ -1019,7 +1005,7 @@ window.addEventListener("keydown", e => {
   if (k === "x") setTool("erase");
   if (k === "b" || k === "p") setTool("paint");
   if (k === "i") setTool("pick");
-  if (["1", "2", "3", "4", "5"].includes(k)) setLayer(Number(k) - 1);
+  if (["1", "2", "3", "4", "5", "6", "7", "8", "9"].includes(k)) setLayer(Number(k) - 1);
 });
 
 // Modal JSON
@@ -1033,6 +1019,7 @@ document.getElementById("btn-export").onclick = () => {
     maxLayers: MAX_LAYERS,
     repoBase: REPO_RAW,
     isoMetrics: { ISO_W, ISO_H, LAYER_STEP_Y, spriteOffsetY, waterOffsetY },
+    ...(lastBiome ? { biome: lastBiome.biome, seed: lastBiome.seed } : {}),
     layers
   };
   textarea.value = JSON.stringify(payload, null, 2);
@@ -1076,6 +1063,40 @@ document.getElementById("btn-import-json").onclick = () => {
   }
 };
 
+document.getElementById("btn-real-view").onclick = (e) => {
+  realView = !realView;
+  e.currentTarget.classList.toggle("active", realView);
+  e.currentTarget.textContent = realView ? "🛠️ Voltar a editar" : "👁️ Ver como no jogo";
+};
+
+// Ponte pro gerador de bioma (script module abaixo importa o mapgen
+// do jogo; se ele não carregar — ex.: editor aberto via file:// —
+// o editor continua funcionando e só o botão avisa).
+window.__editorBiome = {
+  gridSize: () => GRID_SIZE,
+  catalogIds: () => Object.values(CATALOG).flat().filter(v => typeof v === "string"),
+  // Caminho real do sprite (objects/ e ângulo único inclusos), pra sondagem.
+  spritePathFor: base => REPO_RAW + spritePath(base, "S"),
+  // Tile de paleta que passou a existir na pasta entra na paleta sozinho.
+  addPaletteTiles(list) {
+    let added = false;
+    for (const base of list) if (!CATALOG.terrain.includes(base)) { CATALOG.terrain.push(base); added = true; }
+    if (added && currentCat === "terrain") renderPalette();
+  },
+  apply(m) {
+    layers = m.layers;
+    lastBiome = { biome: m.biome, seed: m.seed };
+    setLayer(0);
+  },
+};
+setTimeout(() => {
+  const sel = document.getElementById("sel-biome");
+  if (sel && sel.options.length <= 1) {
+    document.getElementById("biome-status").textContent =
+      "Gerador não carregou. Abra o editor pelo servidor ou pelo GitHub Pages (via file:// o navegador bloqueia o módulo do gerador).";
+  }
+}, 3000);
+
 // Boot
 const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
 if (saved) {
@@ -1092,9 +1113,54 @@ if (saved) {
 
 resizeGrid(GRID_SIZE);
 resizeCanvas();
-buildSampleMap();
+// Abre limpo, sem mapa exemplo (Ygor 2026-12-27: rio/caminho em direção errada, estruturinha e barcaça antiga; botão Exemplo removido).
+layers = emptyLayers();
 renderPalette();
 renderLoop();
+</script>
+<script type="module">
+import { BIOMES, PALETTE_TILES, discoverTiles } from "./js/mapgen.js";
+
+const sel = document.getElementById("sel-biome");
+const seedInput = document.getElementById("num-biome-seed");
+const status = document.getElementById("biome-status");
+sel.innerHTML = "";
+for (const [id, b] of Object.entries(BIOMES)) {
+  const o = document.createElement("option");
+  o.value = id; o.textContent = b.nome;
+  sel.appendChild(o);
+}
+// Descoberta automática: sonda paleta do jogo + catálogo do editor e
+// só usa tile cujo sprite existe; o que faltar cai no fallback.
+async function discoveredAvailable() {
+  const ed = window.__editorBiome;
+  const candidates = [...PALETTE_TILES, ...ed.catalogIds()];
+  const found = await discoverTiles(candidates, ed.spritePathFor);
+  ed.addPaletteTiles(found.filter(b => PALETTE_TILES.includes(b)));
+  return found;
+}
+discoveredAvailable(); // já popula a paleta ao abrir, sem esperar gerar
+
+document.getElementById("btn-gen-biome").onclick = async () => {
+  const ed = window.__editorBiome;
+  const n = ed.gridSize();
+  const raw = seedInput.value.trim();
+  const seed = raw === "" ? undefined : Number(raw);
+  if (seed !== undefined && !Number.isFinite(seed)) {
+    status.textContent = "Seed inválida: usa só número, ou deixa vazio pra sortear.";
+    return;
+  }
+  const availableTiles = await discoveredAvailable();
+  const m = globalThis.MapGen.generate({
+    biome: sel.value, seed, exactSize: true, width: n, height: n,
+    availableTiles,
+  });
+  ed.apply(m);
+  seedInput.value = m.seed;
+  const missing = PALETTE_TILES.filter(b => !availableTiles.includes(b));
+  status.textContent = `${m.biomeName} ${n}×${n} gerado, seed ${m.seed}. Edita por cima e exporta o JSON quando quiser.`
+    + (missing.length ? ` Sem sprite ainda (usando fallback): ${missing.join(", ")}.` : "");
+};
 </script>
 </body>
 </html>
