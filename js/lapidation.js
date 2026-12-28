@@ -369,13 +369,14 @@ function nextCylinderUid(vault, seen = new Set()) {
 export const lapidationJobFor = (vault, crystalUid) =>
   (vault.lapidationJobs || []).find(job => job.crystalUid === crystalUid) || null;
 
-// ===== Fila por piloto (Ygor 2026-12-28) =====
-// Pilotos são desbloqueados na campanha; cada piloto disponível é
-// UMA vaga na fila de trabalhos da lapidação (remoção, combinação
-// e fabricação de cilindro). NÃO roda em paralelo: 1 executando e
-// o resto esperando. Com 1 piloto: uma coisa fazendo, nada
-// esperando (a segunda é recusada). Com o 2º piloto: uma fazendo
-// e outra esperando, começando sozinha quando a primeira termina.
+// ===== Fila por cilindro + espera por piloto (Ygor 2026-12-28) =====
+// Cada cilindro pronto faz UMA combinação por vez, em paralelo
+// com os outros (3 cilindros = 3 coisas fazendo, uma em cada);
+// fabricar cilindro novo é trabalho próprio e NÃO trava os
+// cilindros prontos; remoção executa uma por vez. O que os
+// pilotos limitam é a ESPERA: esperando = pilotos − 1 no total
+// (1 piloto = nada esperando; trabalho que pode começar já,
+// começa).
 // Hoje só existe 1 piloto no código: a contagem lê do save
 // (unlockedPilots / pilotCount / unlockedPilotCount), default 1,
 // sem inventar campanha.
@@ -386,7 +387,9 @@ export function unlockedPilotCount(vault) {
     ?? vault?.unlockedPilotCount) || 0);
   return Math.max(1, n || 1);
 }
-export const lapidationQueueCapacity = vault => unlockedPilotCount(vault);
+export const lapidationWaitingCapacity = vault =>
+  Math.max(0, unlockedPilotCount(vault) - 1);
+export const lapidationQueueCapacity = lapidationWaitingCapacity;
 
 // Trabalhos da lapidação em andamento ou esperando, em ordem de
 // entrada. kind: "remocao" | "combinacao" | "cilindro" (fabricar).
@@ -415,18 +418,19 @@ export function lapidationWorkQueue(vault) {
 const executingWork = vault =>
   lapidationWorkQueue(vault).filter(entry => !entry.waiting);
 
-// Pode entrar trabalho novo? Vagas = pilotos desbloqueados.
-// Devolve { ok, waiting } — waiting=true quando já há um
-// executando e este vai esperar na fila.
+export const lapidationWaitingCount = vault =>
+  lapidationWorkQueue(vault).filter(entry => entry.waiting).length;
+
+// Trabalho que NÃO pode começar já cabe na espera?
+// Esperando = pilotos − 1 no total.
 export function lapidationQueueSlot(vault) {
-  const capacity = lapidationQueueCapacity(vault);
-  const work = lapidationWorkQueue(vault);
-  if (work.length >= capacity)
+  const capacity = lapidationWaitingCapacity(vault);
+  if (lapidationWaitingCount(vault) >= capacity)
     return fail("fila-cheia",
-      capacity <= 1
-        ? "só há 1 piloto: uma coisa por vez na lapidação, sem fila de espera. Desbloqueie outro piloto na campanha pra enfileirar."
-        : `fila da lapidação cheia: ${capacity} vagas (1 por piloto desbloqueado), espera uma terminar.`);
-  return { ok: true, capacity, waiting: work.some(entry => !entry.waiting) };
+      capacity <= 0
+        ? "só há 1 piloto: nada fica esperando na lapidação — o que pode começar já começa, o resto espera liberar. Desbloqueie outro piloto na campanha pra enfileirar."
+        : `fila de espera cheia: ${capacity} esperando (pilotos − 1), espera um trabalho começar.`);
+  return { ok: true, capacity, waiting: true };
 }
 
 // Fragmento = potência removida guardada, esperando virar pérola
@@ -552,8 +556,9 @@ function startRemoval(vault, uid, slotIndex, action, options = {}) {
         : `dá pra purificar no máximo ${LAPIDATION_LIMITS.purificacao} vezes o mesmo cristal`);
   const target = letterSlot(crystal, slotIndex);
   if (!target.ok) return target;
-  // Fila por piloto: sem vaga livre recusa sem cobrar nada.
-  const slot = lapidationQueueSlot(vault);
+  const executing = (vault.lapidationJobs || []).some(j => !j.waiting);
+  const slot = executing ? lapidationQueueSlot(vault)
+    : { ok: true, waiting: false };
   if (!slot.ok) return slot;
   const cost = LAPIDATION_COSTS[action][crystal.quality];
   const chargeError = charge(vault, cost);
@@ -733,9 +738,9 @@ export function buildFusionCylinder(vault,
       return fail("sem-material-bioma",
         `material de bioma insuficiente: precisa de ${cost.biomeMatEach} de cada um dos dois biomas escolhidos`);
   }
-  // Fila por piloto: sem vaga livre recusa sem consumir nada.
-  const slot = lapidationQueueSlot(vault);
-  if (!slot.ok) return slot;
+  // Fabricar é trabalho próprio: começa já e não impede usar
+  // cilindro pronto (Ygor 2026-12-28).
+  const slot = { ok: true, waiting: false };
   vault.mat -= cost.genericMat;
   for (const biome of biomes) vault.biomeMat[biome] -= cost.biomeMatEach;
   vault.crystalItems = vault.crystalItems
@@ -762,34 +767,42 @@ export function buildFusionCylinder(vault,
 // (tempo offline conta). Só 1 executa por vez; trabalhos antigos
 // em paralelo terminam nos relógios deles e a fila só promove
 // quando nenhum estiver executando.
-function promoteNextLapidationWork(vault, startAt) {
-  const waiting = lapidationWorkQueue(vault).filter(e => e.waiting);
-  for (const entry of waiting) {
+function promoteWaitingLapidationWork(vault, startAt) {
+  let promoted = 0;
+  for (const entry of lapidationWorkQueue(vault).filter(e => e.waiting)) {
     if (entry.kind === "remocao") {
+      if ((vault.lapidationJobs || []).some(j => !j.waiting)) continue;
       const job = entry.job;
       const crystal = vault.crystalItems.find(c => c.uid === job.crystalUid);
       const duration = Number(job.durationMs) > 0 ? Number(job.durationMs)
         : LAPIDATION_REMOVAL_MS[crystal?.quality] || LAPIDATION_REMOVAL_MS.aspero;
       job.waiting = false; job.startedAt = startAt;
       job.readyAt = startAt + duration;
-      return entry;
+      promoted++;
+      continue;
     }
     if (entry.kind === "cilindro") {
+      // Fabricação esperando (save antigo): começa já, é trabalho
+      // próprio e não trava cilindro pronto.
       const cylinder = entry.cylinder;
       cylinder.waiting = false; cylinder.startedAt = startAt;
       cylinder.readyAt = startAt
         + (Number(cylinder.buildDurationMs) || FUSION_CYLINDER_BUILD_MS);
-      return entry;
+      promoted++;
+      continue;
     }
-    // Combinação esperando: precisa de cilindro livre suficiente.
-    if (entry.cylinder) { // job já dentro de um cilindro (save antigo)
+    if (entry.cylinder) { // job dentro de cilindro: só se ele liberou
+      if (entry.cylinder.job !== entry.job) continue;
       const job = entry.job;
       job.waiting = false; job.startedAt = startAt;
       job.readyAt = startAt + (Number(job.durationMs) > 0
         ? Number(job.durationMs)
         : fusionCombineMs(job.ingredientQuality, job.ingredients?.length));
-      return entry;
+      promoted++;
+      continue;
     }
+    // Combinação esperando: entra no cilindro livre que alcançar
+    // a qualidade (cada cilindro faz a sua, em paralelo).
     const job = entry.job;
     const cylinder = vault.fusionCylinders
       .filter(c => c.ready && !c.job
@@ -797,16 +810,16 @@ function promoteNextLapidationWork(vault, startAt) {
         && qualityRank(c.quality) >= qualityRank(job.ingredientQuality))
       .sort((a, b) => qualityRank(a.quality) - qualityRank(b.quality)
         || (a.startedAt || 0) - (b.startedAt || 0))[0];
-    if (!cylinder) continue; // espera um cilindro liberar/fabricar
+    if (!cylinder) continue;
     vault.fusionQueue = vault.fusionQueue.filter(j => j.uid !== job.uid);
     job.waiting = false; job.startedAt = startAt;
     job.readyAt = startAt + (Number(job.durationMs) > 0
       ? Number(job.durationMs)
       : fusionCombineMs(job.ingredientQuality, job.ingredients?.length));
     cylinder.job = job;
-    return { ...entry, cylinder };
+    promoted++;
   }
-  return null;
+  return promoted;
 }
 
 function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
@@ -826,10 +839,9 @@ function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
     }
     due.sort((a, b) => a.readyAt - b.readyAt);
     if (!due.length) {
-      // Nada vencido: se ninguém está executando, o próximo da
-      // fila começa agora (ex.: acelerou o anterior até zerar).
-      if (!executingWork(vault).length
-          && promoteNextLapidationWork(vault, now)) continue;
+      // Nada vencido: quem estava esperando e já pode começar
+      // (cilindro livre, remoção livre) começa agora.
+      if (promoteWaitingLapidationWork(vault, now)) continue;
       break;
     }
     const entry = due[0];
@@ -859,9 +871,8 @@ function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
         inheritanceWeights: job.inheritanceWeights,
         inheritanceChances: job.inheritanceChances });
     }
-    // O próximo esperando começa quando este terminou.
-    if (!executingWork(vault).length)
-      promoteNextLapidationWork(vault, entry.readyAt || now);
+    // Quem esperava e pode começar entra quando este terminou.
+    promoteWaitingLapidationWork(vault, entry.readyAt || now);
   }
   return { removals, built, combinations };
 }
@@ -1480,12 +1491,11 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
   const result = fusionPreview(crystals, path);
   if (!result.ok) return result;
   const ingredientQuality = crystals[0].quality;
-  // Fila por piloto: sem vaga livre recusa sem consumir nada. Se
-  // já há trabalho executando, a combinação ESPERA na fila (sem
-  // cilindro atribuído ainda) e começa sozinha quando liberar.
-  const slot = lapidationQueueSlot(vault);
-  if (!slot.ok) return slot;
+  // Fila por cilindro: cilindro livre que alcança a qualidade
+  // executa já (em paralelo com os outros); sem cilindro livre,
+  // espera se couber na espera (pilotos − 1).
   let cylinder = null;
+  let waiting = false;
   if (options.cylinderUid) {
     cylinder = vault.fusionCylinders
       .find(c => c.uid === options.cylinderUid);
@@ -1495,31 +1505,23 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
       return fail("cilindro-qualidade",
         `esse cilindro só combina até ${CRYSTAL_QUALITY_LABEL[cylinder.quality]}: `
         + `não alcança ${CRYSTAL_QUALITY_LABEL[ingredientQuality]}`);
-    const status = fusionCylinderStatus(cylinder, now);
-    if (!slot.waiting && status !== "livre")
-      return fail(status === "ocupado" ? "cilindro-ocupado" : "cilindro-fabricando",
-        status === "ocupado"
-          ? "esse cilindro já está combinando: espera liberar, acelera ou usa outro cilindro"
-          : "esse cilindro ainda está fabricando: espera ficar pronto ou acelera");
-    if (slot.waiting && status === "livre") cylinder = null; // fila escolhe na promoção
-  } else if (!slot.waiting) {
+    if (fusionCylinderStatus(cylinder, now) !== "livre") {
+      const slot = lapidationQueueSlot(vault);
+      if (!slot.ok) return slot;
+      waiting = true;
+    }
+  } else {
     const availability = fusionCylinderAvailability(
       vault, ingredientQuality, now);
-    if (!availability.ok) return availability;
-    cylinder = availability.cylinder;
-  } else {
-    // Esperando: basta existir cilindro que alcance a qualidade
-    // (pronto, fabricando ou ocupado) — ele é atribuído quando a
-    // combinação sair da fila.
-    const sufficient = vault.fusionCylinders
-      .some(c => qualityRank(c.quality) >= qualityRank(ingredientQuality));
-    if (!sufficient)
-      return vault.fusionCylinders.length
-        ? fail("cilindro-qualidade",
-            `nenhum cilindro alcança ${CRYSTAL_QUALITY_LABEL[ingredientQuality]}: o cilindro só combina a qualidade dele ou inferior`)
-        : fail("sem-cilindro",
-            `combinar exige um cilindro de fusão: fabrique um de qualidade ${CRYSTAL_QUALITY_LABEL[ingredientQuality]} ou maior`);
+    if (availability.ok) cylinder = availability.cylinder;
+    else if (["cilindro-ocupado", "cilindro-fabricando"]
+        .includes(availability.code)) {
+      const slot = lapidationQueueSlot(vault);
+      if (!slot.ok) return slot;
+      waiting = true;
+    } else return availability;
   }
+  const slot = { ok: true, waiting };
   // Tinta gera secundária áspera e junção gera variante áspera
   // (cores que não nascem sozinhas nessa qualidade): exceção
   // declarada, é o ganho de misturar cedo (Ygor 2026-12-28).

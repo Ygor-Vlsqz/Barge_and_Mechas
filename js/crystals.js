@@ -482,6 +482,13 @@ export function crystalLabel(crystal) {
     + (isDivergentCrystal(c) ? " divergente" : "");
   return c.name ? `“${c.name}” (${base})` : base;
 }
+// No grid, cristal nomeado é SÓ o nome com o iconezinho da cor na
+// frente (Ygor 2026-12-28): "🟣 Jonas", nada de "Jonas roxo perfeito".
+export function crystalGridLabel(crystal) {
+  const c = normalizeCrystal(crystal);
+  return c.name ? `${CRYSTAL_COLORS[c.color].emoji} ${c.name}`
+    : crystalLabel(c);
+}
 export function crystalPotenciesText(crystal) {
   const c = normalizeCrystal(crystal);
   const values = c.slots.map(slot => slot.letter

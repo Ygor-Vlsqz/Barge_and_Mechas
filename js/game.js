@@ -42,7 +42,7 @@ import {
 import {
   CRYSTAL_COLORS, CRYSTAL_COLOR_ORDER, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL,
   normalizeCrystal, normalizeVaultCrystals, grantCrystal, grantSpecificCrystal, POTENCY_LETTERS, POTENCY_GLYPHS,
-  crystalLabel, crystalPotenciesText, crystalCount, pendingRevealCrystals,
+  crystalLabel, crystalGridLabel, crystalPotenciesText, crystalCount, pendingRevealCrystals,
   crystalModsText, listAvailableCrystals, availableCrystals, groupCrystals,
   crystalSelectionOk, crystalMatchesSearch,
   takeCrystalsByUid, renameCrystalPaid, CRYSTAL_RENAME_COST, potencyText, returnCrystals, potencyGlyph, slotDivergentColor,
@@ -1390,7 +1390,7 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
         + (bonusText ? ` • ${bonusText(crystal)}` : "");
       const main = crystalNewBadge(crystal)
         + `<span class="crystal-mini">${crystalSvg(crystal, { width: 30, selected: selected.has(crystal.uid) })}</span>`
-        + `<span class="crystal-main"><b>${escapeHtml(crystalLabel(crystal))}</b>`
+        + `<span class="crystal-main"><b>${escapeHtml(crystalGridLabel(crystal))}</b>`
         + `<span class="copy-sub">${escapeHtml(sub)}</span></span>`;
       if (capacity > 0) {
         const row = document.createElement("button");
@@ -3083,13 +3083,27 @@ const cylinderIconSvg = (size = 18) =>
   + `<rect x="7" y="2.5" width="10" height="19" rx="5" fill="rgba(148,197,255,.18)" stroke="#9fb6c9" stroke-width="1.6"/>`
   + `<path d="M12 6.5 L15.5 12 L12 17.5 L8.5 12 Z" fill="#7dd3fc" stroke="#e0f2fe" stroke-width=".8"/>`
   + `<path d="M7 6.5 h10 M7 17.5 h10" stroke="#9fb6c9" stroke-width="1.2"/></svg>`;
+// Trabalho de cristal em andamento: quadradinho com os cristais
+// formando um X (2), triângulo (3) ou um só no centro, girando.
+const crystalWorkBoxHtml = (crystals, spinning = true) => {
+  const list = (crystals || []).slice(0, 3);
+  const pos = list.length === 1 ? [[50, 50]]
+    : list.length === 2 ? [[26, 26], [74, 74]]
+    : [[50, 22], [24, 72], [76, 72]];
+  return `<span class="crystal-work-box" aria-hidden="true">`
+    + `<span class="crystal-work-x${spinning ? " spinning" : ""}">`
+    + list.map((c, i) => `<span class="crystal-work-item" `
+      + `style="left:${pos[i][0]}%;top:${pos[i][1]}%">`
+      + `${crystalSvg(normalizeCrystal(c, vault), { width: 26 })}</span>`).join("")
+    + `</span></span>`;
+};
 const lapState = {
   uid: null, slot: 0, query: "", sort: "padrao",
   colorFilter: "", colorMenuOpen: false,
   qualityFilter: "", qualityMenuOpen: false,
   fuseMode: false, fuseCount: null, fuseQuality: null,
-  fuseSel: new Set(), msg: "", armed: null,
-  berloquePick: false, fuseResult: null, tab: "cristais",
+  fuseSel: new Set(), msg: "", armed: null, fuseGradeOpen: false,
+  berloquePick: false, fuseResult: null, tab: "ver",
   // Cilindro novo: qualidade, 2 biomas e 6 cristais escolhidos.
   cylQuality: null, cylBiomes: new Set(), cylSel: new Set(), cylBuildOpen: false,
   // Fila esperando a escolha do áspero: "remocao:<uid>" ou
@@ -3196,6 +3210,11 @@ function lapArmedButton(key, label, disabled = false) {
 function renderLapidation() {
   const body = $("lap-body");
   if (!body) return;
+  // Guias no topo (Ygor 2026-12-28): Ver, Purificar, Perfurar,
+  // Combinar, Polir — combinar é a guia, não um modo escondido.
+  if (!["ver", "purificar", "perfurar", "combinar", "polir", "partes"]
+      .includes(lapState.tab)) lapState.tab = "ver";
+  lapState.fuseMode = lapState.tab === "combinar";
   normalizeLapidationVault(vault);
   const finishedJobs = completeLapidationJobs(vault);
   if (finishedJobs.length) {
@@ -3291,12 +3310,12 @@ function renderLapidation() {
         // perfurar depois (a parte sai já mais forte). Remoção
         // leva tempo por qualidade e o cristal fica ocupado.
         + `<div class="lap-actions">`
-        + lapArmedButton("purify",
+        + (lapState.tab === "purificar" ? lapArmedButton("purify",
           `✨ Purificar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência e ela some pra sempre, as outras ganham o mesmo tanto sorteado, de +5 a +10 pontos, e abre espaço pra gema (${lapCostText("purificacao", crystal.quality)})`,
-          !can.ok || !lapAffordable("purificacao", crystal.quality))
-        + lapArmedButton("perforate",
+          !can.ok || !lapAffordable("purificacao", crystal.quality)) : "")
+        + (lapState.tab === "perfurar" ? lapArmedButton("perforate",
           `⛏️ Perfurar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência (a parte fica guardada na aba Partes removidas) e abre um furo redondo pra pérola (${lapCostText("perfuracao", crystal.quality)})`,
-          !can.ok || !lapAffordable("perfuracao", crystal.quality))
+          !can.ok || !lapAffordable("perfuracao", crystal.quality)) : "")
         + `</div>`;
     } else if (socketed) {
       const letter = pearlLetter(socketed);
@@ -3386,23 +3405,19 @@ function renderLapidation() {
     ${can.ok ? "" : `<div class="lap-warn">${escapeHtml(can.reason)}</div>`}
     <!-- Combinação primeiro, remoção (purificar, perfurar)
          depois — e só então polir/renomear. -->
-    <div class="lap-crystal-actions">
-      <button type="button" class="lap-action${lapState.fuseMode ? " armed" : ""}" data-lap="combine">`
-        + `🧬 ${lapState.fuseMode ? "Voltar sem combinar" : "Combinação"}</button>
-    </div>
     <div class="lap-detail">${detailHtml}</div>
-    <div class="lap-rename">
+    ${lapState.tab === "ver" ? `<div class="lap-rename">
       <input id="lap-name-input" class="crystal-name-input" maxlength="40"
         placeholder="Dar um nome a este cristal…" value="${escapeHtml(crystal.name || "")}"
         aria-label="Nome deste cristal">
       <button type="button" class="lap-action" data-lap="rename"
         ${vault.mat >= CRYSTAL_RENAME_COST ? "" : "disabled"}>🏷️ Nomear cristal (${CRYSTAL_RENAME_COST} Mat)</button>
-    </div>
-    <div class="lap-crystal-actions">
+    </div>` : ""}
+    ${lapState.tab === "polir" ? `<div class="lap-crystal-actions">
       ${lapArmedButton("polish",
         `✨ Polir cristal: potências 30% mais fortes, mas depois disso não dá pra mudar mais nada nele (${lapCostText("polimento", crystal.quality)})`,
         !can.ok || polished || !lapAffordable("polimento", crystal.quality))}
-    </div>
+    </div>` : ""}
       </div>
     </div>`;
   }
@@ -3459,9 +3474,9 @@ function renderLapidation() {
       ? `<button type="button" class="lap-fuse-slot filled" data-lap-crystal="${escapeHtml(picked.uid)}" `
         + `title="Toque pra tirar da bandeja"><span class="crystal-mini">`
         + `${crystalSvg(picked, { width: 34, selected: true })}</span>`
-        + `<b>${escapeHtml(crystalLabel(picked))}</b><span>✕ tirar</span></button>`
-      : `<div class="lap-fuse-slot empty"><b>${index + 1}º cristal</b>`
-        + `<span>escolha na grade</span></div>`;
+        + `<b>${escapeHtml(crystalGridLabel(picked))}</b><span>✕ tirar</span></button>`
+      : `<button type="button" class="lap-fuse-slot empty" data-lap-fuse-slot="${index}">`
+        + `<b>${index + 1}º cristal</b><span>tocar pra escolher</span></button>`;
   };
   const fuseResultHtml = fusePreview?.ok
     ? `<div class="lap-fuse-result"><span class="crystal-mini">`
@@ -3541,9 +3556,9 @@ function renderLapidation() {
   const fuseSufficient = lapState.fuseQuality && (vault.fusionCylinders || [])
     .some(c => CRYSTAL_QUALITIES.indexOf(c.quality)
       >= CRYSTAL_QUALITIES.indexOf(lapState.fuseQuality));
-  const fuseCanQueue = !!(fuseSlot.ok && fuseSufficient);
-  const fuseBlocked = fuseCylinder && !fuseCylinder.ok && !fuseCanQueue
-    ? fuseCylinder : !fuseSlot.ok && lapState.fuseQuality ? fuseSlot : null;
+  const fuseWillWait = !!(fuseCylinder && !fuseCylinder.ok && fuseSufficient);
+  const fuseBlocked = fuseWillWait && !fuseSlot.ok ? fuseSlot
+    : fuseCylinder && !fuseCylinder.ok && !fuseSufficient ? fuseCylinder : null;
   const fuseHtml = lapState.fuseMode ? `
     <section class="lap-section lap-fuse">
       <div class="lap-fuse-head">
@@ -3552,7 +3567,7 @@ function renderLapidation() {
           : !lapState.fuseQuality ? "qual qualidade quer usar?"
           : `escolha ${fuseTarget} cristais na grade`}</span>
         <button type="button" class="lap-fuse-back"
-          data-lap="combine">✕ Voltar</button>
+          data-lap-tab="ver">✕ Voltar</button>
       </div>
       <div class="lap-combine-steps" role="group" aria-label="Quantos cristais combinar">
         ${[2, 3].map(count => `<button type="button" class="lap-sort${lapState.fuseCount === count ? " sel" : ""}" data-lap-combine-count="${count}">Combinar ${count}</button>`).join("")}
@@ -3568,8 +3583,8 @@ function renderLapidation() {
       ${fuseResultHtml}
       ${fuseBlocked
         ? `<div class="lap-warn">${cylinderIconSvg(15)} ${escapeHtml(fuseBlocked.reason)}</div>` : ""}
-      ${fuseSlot.ok && fuseSlot.waiting && fuseSufficient
-        ? `<div class="lap-warn">⏳ Já há um trabalho executando: esta combinação entra na fila (${unlockedPilotCount(vault)} vaga(s), 1 por piloto) e começa sozinha quando liberar.</div>` : ""}
+      ${fuseWillWait && fuseSlot.ok
+        ? `<div class="lap-warn">⏳ Cilindro ocupado/fabricando: esta combinação espera na fila dele e começa sozinha quando liberar (esperando = pilotos − 1).</div>` : ""}
       ${lapArmedButton("fuse",
         fusePreview?.ok
           ? `Combinar os ${fuseTarget} no cilindro e criar ${fusePreview.label} (${fmtRemaining(fusionCombineMs(fuseQuality, fuseTarget))}, ${lapCostText("fusao", fuseQuality)})`
@@ -3662,7 +3677,7 @@ function renderLapidation() {
       <h3>⏳ Remoção em andamento</h3>
       ${lapJobs.map(job => {
         const busy = vault.crystalItems.find(c => c.uid === job.crystalUid);
-        return `<div class="lap-job"><span>${job.action === "purificacao" ? "✨ Purificando" : "⛏️ Perfurando"} `
+        return `<div class="lap-job">${busy ? crystalWorkBoxHtml([busy], !job.waiting) : ""}<span>${job.action === "purificacao" ? "✨ Purificando" : "⛏️ Perfurando"} `
           + `${escapeHtml(busy ? crystalLabel(busy) : "cristal")} — `
           + (job.waiting
             ? `⏳ esperando na fila (começa sozinho quando o trabalho atual terminar). `
@@ -3701,10 +3716,10 @@ function renderLapidation() {
     <section class="lap-section lap-cylinders">
       <h3>${cylinderIconSvg(20)} Cilindros de fusão — ${cylinders.length}</h3>
       <p>Combinar exige um cilindro que alcance a qualidade, só a dele ou inferior. `
-      + `O cilindro é permanente. Fila da lapidação: ${unlockedPilotCount(vault)} vaga(s) `
-      + `(1 por piloto desbloqueado) — 1 trabalho executando e o resto esperando.</p>
+      + `O cilindro é permanente e cada um faz a sua combinação em paralelo. `
+      + `Esperando na fila: até ${Math.max(0, unlockedPilotCount(vault) - 1)} (pilotos − 1).</p>
       ${(vault.fusionQueue || []).map(job =>
-        `<div class="lap-job"><span>🧬 Combinação de ${job.ingredients.length} cristais `
+        `<div class="lap-job">${crystalWorkBoxHtml(job.ingredients, false)}<span>🧬 Combinação de ${job.ingredients.length} cristais `
         + `${CRYSTAL_QUALITY_LABEL[job.ingredientQuality]}s — ⏳ esperando na fila `
         + `(começa sozinha quando liberar, leva ${fmtRemaining(job.durationMs || fusionCombineMs(job.ingredientQuality, job.ingredients.length))})</span></div>`).join("")}
       ${cylinders.length ? cylinders.map(cylinder => {
@@ -3718,7 +3733,9 @@ function renderLapidation() {
             ? `🛠️ fabricando — faltam ${fmtRemaining(timerAt - Date.now())}`
             : `🧬 ocupado combinando ${cylinder.job.ingredients.length} cristais `
               + `${CRYSTAL_QUALITY_LABEL[cylinder.job.ingredientQuality]}s — faltam ${fmtRemaining(timerAt - Date.now())}`;
-        return `<div class="lap-job"><span>${cylinderIconSvg()} Cilindro até `
+        return `<div class="lap-job">`
+          + (status === "ocupado" ? crystalWorkBoxHtml(cylinder.job.ingredients) : "")
+          + `<span>${cylinderIconSvg()} Cilindro até `
           + `${CRYSTAL_QUALITY_LABEL[cylinder.quality]} — ${statusText}</span>`
           + (timerAt ? `<button type="button" class="lap-action" `
             + `data-cyl-accelerate="${escapeHtml(cylinder.uid)}" `
@@ -3790,17 +3807,21 @@ function renderLapidation() {
       <span class="res-chip">🧩 <b>${fragments.length}</b> partes</span>
     </div>
     <div class="lap-tabs" role="tablist" aria-label="Lapidação">
-      <button type="button" role="tab" class="lap-tab${lapState.tab === "cristais" ? " sel" : ""}" data-lap-tab="cristais">💎 Cristais</button>
-      <button type="button" role="tab" class="lap-tab${lapState.tab === "partes" ? " sel" : ""}" data-lap-tab="partes">🧩 Partes removidas (${fragments.length})</button>
+      ${[["ver", "💎 Ver cristais"], ["purificar", "✨ Purificar cristais"],
+        ["perfurar", "⛏️ Perfurar cristais"], ["combinar", "🧬 Combinar cristais"],
+        ["polir", "✨ Polir cristais"],
+        ["partes", `🧩 Partes removidas (${fragments.length})`]]
+        .map(([tab, label]) => `<button type="button" role="tab" class="lap-tab${lapState.tab === tab ? " sel" : ""}" data-lap-tab="${tab}">${label}</button>`).join("")}
     </div>
     <div class="lap-warn">Cristal aplicado em arma/mecha ou reservado na `
     + `fabricação não aparece aqui — só o disponível pode ser lapidado.</div>
     <div class="lap-msg-slot">${lapState.msg ? `<div class="lap-msg" aria-live="polite">${escapeHtml(lapState.msg)}</div>` : ""}</div>
     ${lapJobsHtml}
     ${roughPickerHtml}
-    ${cylindersHtml}
+    ${lapState.tab === "combinar" ? cylindersHtml : ""}
     ${lapState.tab === "partes" ? fragmentsHtml : `
     ${fuseHtml}
+    ${lapState.fuseMode && !lapState.fuseGradeOpen ? "" : `
     <div class="lap-grid${lapState.fuseMode ? " lap-grid-fuse" : ""}">
       <div class="lap-list-col">
         <input id="lap-search" type="search" placeholder="${lapState.fuseMode
@@ -3882,7 +3903,7 @@ function renderLapidation() {
               + `${inFuse ? " sel" : ""}${lapState.fuseMode && !inFuse ? " combinavel" : ""}" data-lap-crystal="${escapeHtml(item.uid)}" title="${escapeHtml(crystalLabel(item))} — ${escapeHtml(crystalPotenciesText(item))} • ${escapeHtml(crystalModsText(item))}">`
               + crystalNewBadge(item)
               + `<span class="crystal-mini">${crystalSvg(item, { width: 30, selected: inFuse || (item.uid === lapState.uid && !lapState.fuseMode) })}</span>`
-              + `<span class="crystal-main"><b>${escapeHtml(crystalLabel(item))}</b>`
+              + `<span class="crystal-main"><b>${escapeHtml(crystalGridLabel(item))}</b>`
               + `<span class="copy-sub">${escapeHtml(crystalPotenciesText(item))} • `
               + `${escapeHtml(crystalModsText(item))}</span></span>`
               + `<span class="crystal-check">${lapState.fuseMode ? (inFuse ? "✓" : "＋") : ""}</span></button>`;
@@ -3896,10 +3917,10 @@ function renderLapidation() {
             : `Nenhum cristal disponível${lapState.query.trim() || lapState.colorFilter || lapState.qualityFilter ? " com essa busca/filtro" : ""}.`}</div>`}
         </div>
       </div>
-      <div class="lap-stage-col">${stageHtml}</div>
-    </div>
+      ${lapState.fuseMode ? "" : `<div class="lap-stage-col">${stageHtml}</div>`}
+    </div>`}
     ${fuseDoneHtml}
-    ${berloqueHtml}`}`;
+    ${lapState.tab === "ver" ? berloqueHtml : ""}`}`;
 
   // Restaura o scroll onde estava: selecionar cristal não pode
   // fazer a lista nem o painel pularem.
@@ -4089,7 +4110,15 @@ function renderLapidation() {
     if (target.dataset.lapTab) {
       lapState.tab = target.dataset.lapTab;
       lapState.armed = null;
+      if (lapState.tab !== "combinar") lapState.fuseGradeOpen = false;
       renderLapidation();
+      return;
+    }
+    if (target.dataset.lapFuseSlot != null) {
+      lapState.fuseGradeOpen = true;
+      renderLapidation();
+      body.querySelector(".lap-list-col")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     if (target.dataset.lapFragmentPerola || target.dataset.lapFragmentGema) {
@@ -4179,7 +4208,7 @@ function renderLapidation() {
       lapDo(() => polish(vault, uid),
         "Cristal polido: potências 30% mais fortes e sem poder mudar mais nada nele.");
     else if (action === "combine") {
-      lapState.fuseMode = !lapState.fuseMode;
+      lapState.tab = "combinar";
       lapState.fuseCount = null;
       lapState.fuseQuality = null;
       lapState.fuseSel.clear();
@@ -4390,6 +4419,14 @@ const LAPIDATION_CSS = `
 .lap-combine-steps { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; }
 .lap-combine-steps .lap-sort { flex:1 1 140px; }
 .lap-job { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.crystal-work-box { position:relative; flex:0 0 64px; width:64px; height:64px;
+  border:1.5px solid rgba(148,197,255,.55); border-radius:10px;
+  background:rgba(56,89,122,.25); overflow:hidden; }
+.crystal-work-x { position:absolute; inset:0; }
+.crystal-work-x.spinning { animation:crystal-work-spin 3.2s linear infinite; }
+.crystal-work-item { position:absolute; transform:translate(-50%,-50%); line-height:0; }
+@keyframes crystal-work-spin { from { transform:rotate(0deg); } to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .crystal-work-x.spinning { animation:none; } }
 .lap-job span { flex:1 1 260px; }
 .lap-job .lap-action { flex:0 1 280px; }
 /* Cilindros: listas de escolha rolam por dentro, alvos grandes. */

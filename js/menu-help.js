@@ -57,7 +57,7 @@ export const MENU_HELP = {
       // ascender, o jogador vê quais cristais existem — as 10 cores,
       // cada uma tocável, abrindo as potências daquela cor.
       { t: "As cores que existem", colors: true, b: "Aqui você trabalha os seus cristais: cada um guarda potências que melhoram armas e mechas. São 10 cores — toque numa pra ver as potências dela." },
-      { t: "Combinação", b: "No cilindro de fusão: 2 misturam como tinta; 3 cores viram variante; 3 iguais sobem. 5% divergente. Combinar 3 leva o dobro." },
+      { t: "Combinação", b: "Guia Combinar cristais, no cilindro de fusão: 2 misturam como tinta; 3 cores viram variante; 3 iguais sobem de qualidade. 5% divergente. Combinar 3 leva o dobro. Cada cilindro faz a sua em paralelo." },
       { t: "Mexer num cristal", b: "Faixa 5,0–15,0 / 15,0–25,0 / 25,0–35,0%. Purificar: some, outras +5 a +10. Áspero sem modificação adianta fila em 30min." },
       { t: "Partes removidas", b: "Parte perfurada fica guardada e pode virar pérola ou gema. Engaste é definitivo: pra liberar o furo, só quebrando a peça e perdendo a potência." },
     ],
