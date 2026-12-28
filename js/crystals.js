@@ -2,9 +2,11 @@
 // própria — cor, qualidade e potências sorteadas. Sem DOM aqui.
 //
 // Regras desenhadas por Ygor (design-potencias-cristais.md):
-// - áspero: 3 potências, base 10%, só cores primárias;
-// - perfeito: 4 potências, base 20%, primárias + secundárias;
-// - rutilado: 5 potências, base 30%, todas (variantes só aqui).
+// - áspero: 3 potências, base 10%, drop só de cores primárias;
+// - perfeito: 4 potências, base 20%, drop primárias + secundárias;
+// - rutilado: 5 potências, base 30%, drop de todas.
+// Combinando 3, variante sai também áspera/perfeita (Ygor
+// 2026-12-28) — colorsForQuality é só o nascimento por drop.
 // Cada potência nasce com valor próprio na faixa base ±5, com uma
 // casa decimal (Ygor 2026-12-28). Cristal antigo sem valor guardado
 // assume a base da qualidade, sem quebrar save.
@@ -352,7 +354,7 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
   const rule = CRYSTAL_QUALITY_RULE[q];
   // Cor conhecida fica, mesmo fora do nascimento da qualidade:
-  // fusão gera secundária áspera, junção gera variante áspera e
+  // fusão gera secundária, junção gera variante na qualidade dos pais e
   // ascendência sobe essas peças (Ygor 2026-12-28). Só cor
   // ausente/desconhecida sorteia uma válida pra qualidade.
   const color = raw && typeof raw === "object" && CRYSTAL_COLORS[raw.color]

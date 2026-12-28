@@ -28,8 +28,8 @@
 // - combinação (nome único na tela, Ygor 2026-12-28): 2 como tinta;
 //   3 da mesma cor viram a qualidade seguinte; 3 cores quentes →
 //   Obsidiana, frias → Opala, secundárias → Opaco, primárias →
-//   Ágata (perfeitos geram variante rutilada; ásperos geram a
-//   mesma variante áspera). Potências do cristal novo são
+//   Ágata (a variante sai na qualidade dos 3 combinados —
+//   áspera, perfeita ou rutilada; Ygor 2026-12-28). Potências do cristal novo são
 //   HERDADAS com peso e cada uma nasce com valor próprio na faixa
 //   da qualidade ±5, uma casa decimal. Combinar exige um
 //   CILINDRO DE FUSÃO permanente livre (Ygor 2026-12-28): 1
@@ -1139,10 +1139,11 @@ export const paintMixColor = (a, b) =>
 export const FUSION_PATH_SIZE = { ascendencia: 3, melhoria: 3, juncao: 3, subir: 3, misturar: 3, tinta: 2 };
 export const FUSION_PATH_KIND = { ascendencia: "subir", melhoria: "subir", juncao: "misturar",
   subir: "subir", misturar: "misturar", tinta: "tinta" };
-// Qualidades permitidas por caminho (Ygor 2026-12-26): Fusão (2,
-// tinta) aceita áspero, perfeito e rutilado — sai na mesma
-// qualidade dos pais. Junção (3) e ascendência aceitam áspero e
-// perfeito — rutilado não entra, já é a qualidade máxima.
+// Qualidades permitidas por caminho: Fusão (2, tinta) e Junção
+// (3 cores -> variante) aceitam áspero, perfeito e rutilado —
+// sai na mesma qualidade dos pais (variante áspera/perfeita/
+// rutilada, Ygor 2026-12-28). Ascendência (3 iguais) aceita
+// áspero e perfeito — rutilado não sobe, já é a qualidade máxima.
 export const FUSION_QUALITIES = ["aspero", "perfeito", "rutilado"];
 export const JUNCTION_QUALITIES = ["aspero", "perfeito"];
 
@@ -1162,20 +1163,18 @@ function fusionResult(crystals) {
   const [first] = crystals;
   if (crystals.some(c => c.quality !== first.quality))
     return fail("qualidades-diferentes", "combinar 3 pede cristais da mesma qualidade");
-  if (!JUNCTION_QUALITIES.includes(first.quality))
-    return fail("qualidade-maxima",
-      "combinar 3 aceita cristal áspero ou perfeito: rutilado já é a qualidade máxima, combine 2 com ele");
   const colors = crystals.map(c => c.color);
   if (colors.every(color => color === first.color)) {
     const next = CRYSTAL_QUALITIES[CRYSTAL_QUALITIES.indexOf(first.quality) + 1];
     if (!next)
-      return fail("qualidade-maxima", "cristal rutilado já é a qualidade máxima");
+      return fail("qualidade-maxima",
+        "3 iguais rutilados não sobem: rutilado já é a qualidade máxima");
     return { ok: true, color: first.color, quality: next };
   }
-  // Junção com ásperos (Ygor 2026-12-28): três ásperos de cores
-  // que misturam geram a variante na qualidade áspera; três
-  // perfeitos continuam gerando a variante rutilada.
-  const junctionQuality = first.quality === "aspero" ? "aspero" : "rutilado";
+  // Junção (Ygor 2026-12-28): a variante sai na qualidade dos 3
+  // combinados — 3 ásperos -> variante áspera, 3 perfeitos ->
+  // perfeita, 3 rutilados -> rutilada.
+  const junctionQuality = first.quality;
   // Precedência assumida: quentes/frias antes de primárias/secundárias.
   if (colors.every(color => FUSION_WARM_COLORS.includes(color)))
     return { ok: true, color: "obsidiana", quality: junctionQuality };
@@ -1191,7 +1190,7 @@ function fusionResult(crystals) {
 
 // Prévia das três funções: Ascendência (3 iguais → mesma cor,
 // qualidade acima), Junção (3 cores que combinam → variante
-// Obsidiana/Opala/Ágata/Opaco, áspera ou rutilada) e Fusão (2 como
+// Obsidiana/Opala/Ágata/Opaco, na qualidade dos 3) e Fusão (2 como
 // tinta). A prévia diz o que SAI antes de confirmar, e
 // fusionCandidates filtra quem combina com o que já foi escolhido
 // dentro da função aberta.
@@ -1522,8 +1521,8 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
     } else return availability;
   }
   const slot = { ok: true, waiting };
-  // Tinta gera secundária áspera e junção gera variante áspera
-  // (cores que não nascem sozinhas nessa qualidade): exceção
+  // Tinta gera secundária e junção gera variante na qualidade dos
+  // pais (cores que não nascem sozinhas nessa qualidade): exceção
   // declarada, é o ganho de misturar cedo (Ygor 2026-12-28).
   const cost = LAPIDATION_COSTS.fusao[ingredientQuality];
   const chargeError = charge(vault, cost);

@@ -27,8 +27,8 @@ export const potencyShapeName = letter => POTENCY_SHAPES[letter]?.name || "forma
 // tudo sumia no cristal amarelo. Primária rutilada = fios de cobre
 // (tom avermelhado escuro, lê no vermelho/azul e principalmente no
 // amarelo); secundária = fios prateados (prata clara, lê no
-// verde/roxo/laranja); só as variantes, que só existem rutiladas,
-// ficam douradas. Vale pras agulhas E pra borda do rutilado, no
+// verde/roxo/laranja); variante rutilada fica dourada (áspera/
+// perfeita não tem fio, igual às outras cores). Vale pras agulhas E pra borda do rutilado, no
 // cristal inteiro, na pérola e na gema. Áspero/perfeito não mudam.
 export const RUTILADO_WIRE = {
   primaria: { name: "cobre", hex: "#8c4a2f" },
