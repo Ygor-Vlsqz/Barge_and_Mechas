@@ -203,6 +203,11 @@ export function playSkill(mechType, n, buffSel = 0) {
 // meio, secundárias um passo acima, variantes nos extremos —
 // obsidiana/opaco graves, ágata/opala agudas. Deslocamento em semitons.
 // Furo/pérola sem forma cai na posição; sem cor, registro do meio.
+// A qualidade muda o timbre (decisão do Ygor, 2026-12-28): áspero soa
+// mais grave (uma oitava abaixo, parciais abafadas), perfeito é o som
+// de sempre, rutilado é mais sutil e cintilante (fundamental mais
+// leve, parciais agudas brilhando mais e decaindo devagar, sem ficar
+// mais alto). Qualidade desconhecida cai no perfeito.
 const CRYSTAL_NOTES = { a: 1046.5, b: 1174.7, c: 1318.5, d: 1568, e: 1760 };
 const CRYSTAL_COLOR_SEMITONES = {
   obsidiana: -12, opaco: -7,
@@ -211,7 +216,7 @@ const CRYSTAL_COLOR_SEMITONES = {
   agata: 9, opala: 12
 };
 let lastCrystalTapAt = 0;
-export function playCrystalTap(letter, index = 0, color = null) {
+export function playCrystalTap(letter, index = 0, color = null, quality = null) {
   const now = performance.now();
   if (now - lastCrystalTapAt < 45) return; // toque repetido não vira metralhadora
   lastCrystalTapAt = now;
@@ -220,9 +225,25 @@ export function playCrystalTap(letter, index = 0, color = null) {
     || steps[Math.abs(Number(index) || 0) % steps.length];
   const semis = CRYSTAL_COLOR_SEMITONES[color] || 0;
   const f0 = base * Math.pow(2, semis / 12);
-  tone({ type: "sine", f0, dur: 0.55, vol: 0.16 });
-  tone({ type: "sine", f0: f0 * 2.76, dur: 0.22, vol: 0.045 });
-  tone({ type: "sine", f0: f0 * 5.4, dur: 0.08, vol: 0.015 });
+  if (quality === "aspero") {
+    // Grave e fechado: oitava abaixo, brilho quase sumindo.
+    const g = f0 / 2;
+    tone({ type: "sine", f0: g, dur: 0.6, vol: 0.16 });
+    tone({ type: "sine", f0: g * 2.76, dur: 0.14, vol: 0.018 });
+    tone({ type: "sine", f0: g * 5.4, dur: 0.05, vol: 0.004 });
+  } else if (quality === "rutilado") {
+    // Sutil e cintilante: fundamental mais leve, parciais agudas
+    // relativamente mais presentes e com cauda fina mais longa.
+    tone({ type: "sine", f0, dur: 0.7, vol: 0.13 });
+    tone({ type: "sine", f0: f0 * 2.76, dur: 0.35, vol: 0.05 });
+    tone({ type: "sine", f0: f0 * 5.4, dur: 0.18, vol: 0.025 });
+    tone({ type: "sine", f0: f0 * 8.9, dur: 0.1, vol: 0.008 });
+  } else {
+    // Perfeito (e qualidade desconhecida): o som de sempre.
+    tone({ type: "sine", f0, dur: 0.55, vol: 0.16 });
+    tone({ type: "sine", f0: f0 * 2.76, dur: 0.22, vol: 0.045 });
+    tone({ type: "sine", f0: f0 * 5.4, dur: 0.08, vol: 0.015 });
+  }
 }
 
 // Clique seco: tentar atirar recarregando (arma vazia), sem cancelar recarga.

@@ -47,7 +47,7 @@ export const MENU_HELP = {
       { t: "O que é", b: "Essa é a tela de fabricação: aqui você fabrica armas e mechas novos." },
       { t: "Diagramas", b: "Só dá pra fabricar arma cujo diagrama já liberou. Fragmentos de diagrama caem na expedição e revelam ao sair da missão." },
       { t: "Cristais na receita", b: "Antes de fabricar, escolha os cristais que vão na arma: pequena leva 1, média 2, grande 3. A exaltada usa os cristais do mecha." },
-      { t: "Tempo e reforja", b: "Fabricar leva tempo (dá pra acelerar com Mat). Mecha que já é seu pode ser reforjado: os ingredientes viram bônus." },
+      { t: "Tempo e reforja", b: "Fabricar leva tempo: acelera com Mat ou gastando áspero sem modificação (-30min). Mecha seu pode ser reforjado: ingredientes viram bônus." },
     ],
   },
   lapidacao: {
@@ -57,9 +57,27 @@ export const MENU_HELP = {
       // ascender, o jogador vê quais cristais existem — as 10 cores,
       // cada uma tocável, abrindo as potências daquela cor.
       { t: "As cores que existem", colors: true, b: "Aqui você trabalha os seus cristais: cada um guarda potências que melhoram armas e mechas. São 10 cores — toque numa pra ver as potências dela." },
-      { t: "Fusão, junção e ascendência", b: "Primeiro pegue o cristal da cor que você quer. Fusão mistura 2 como tinta (azul + amarelo = verde), junção mistura 3 cores perfeitas e ascendência junta 3 iguais num melhor." },
-      { t: "Mexer num cristal", b: "Com o cristal certo na mão: potência vale 10/20/30% (áspero/perfeito/rutilado). Purificar primeiro: ela some e as outras ganham +10%. Perfurar depois: guarda a parte mais forte." },
-      { t: "Partes removidas", b: "Potência tirada perfurando fica guardada com a força que tinha e pode virar uma pérola ou uma gema. Potência purificada some pra sempre." },
+      { t: "Combinação", b: "No cilindro de fusão: 2 misturam como tinta; 3 cores viram variante; 3 iguais sobem. 5% divergente. Combinar 3 leva o dobro." },
+      { t: "Mexer num cristal", b: "Faixa 5,0–15,0 / 15,0–25,0 / 25,0–35,0%. Purificar: some, outras +5 a +10. Áspero sem modificação adianta fila em 30min." },
+      { t: "Partes removidas", b: "Parte perfurada fica guardada e pode virar pérola ou gema. Engaste é definitivo: pra liberar o furo, só quebrando a peça e perdendo a potência." },
+    ],
+  },
+  biolaboratorio: {
+    title: "🧬 Biolaboratório",
+    cards: [
+      { t: "O que é", b: "Aqui ficam suas glândulas e, em breve, os extratos. O estoque é o mesmo do Cofre." },
+      { t: "Glândulas", b: "Apática +3% de velocidade, perfeita +5% de dano, mutagênica +5% de vida e +3% de velocidade no mecha." },
+      { t: "Usar", b: "Aplique no mecha pelo Cofre ou leve até 3 na fabricação de um mecha novo." },
+      { t: "Extratos", b: "Extrato ainda está em preparação: por enquanto nada pra preparar aqui." },
+    ],
+  },
+  agroarea: {
+    title: "🌱 Agroárea",
+    cards: [
+      { t: "O que é", b: "Cultive frutos nas suas áreas: plante 1 fruto e colha vários depois de 30 minutos." },
+      { t: "Criar área", b: "Cada área custa 10 frutos podres + 300 Mat + 200 de material do bioma. Máximo de 10 áreas." },
+      { t: "Colheita", b: "Colhe 3–7 frutos, cada um com 25% de subir de nível: podre, perfeito, raro. Pai nível 3 dá fruto extra." },
+      { t: "Bioma certo e fertilizante", b: "No bioma que o fruto prefere, colhe o dobro e a chance vai a 50%. Fertilizante soma +5% por 5 minutos." },
     ],
   },
   aparencia: {
@@ -162,7 +180,7 @@ function buildHelp(doc) {
   };
   // Lista das potências da cor escolhida: as 5 formas com o desenho
   // novo e o efeito nos 3 contextos, texto da tabela do jogo
-  // (potencyText) com a força base 10/20/30% por qualidade.
+  // (potencyText) com a faixa de força de cada qualidade.
   const renderColorPotencies = color => {
     clearExtra();
     const info = CRYSTAL_COLORS[color];
@@ -192,7 +210,7 @@ function buildHelp(doc) {
         // {p} da tabela vira a força base das 3 qualidades.
         fx.textContent = `${icons[context]} `
           + potencyText(color, letter, context, "rutilado")
-            .replaceAll("30%", "10/20/30%");
+            .replaceAll("30,0%", "5,0–15,0 / 15,0–25,0 / 25,0–35,0%");
         main.append(fx);
       }
       row.append(ico, main);
@@ -216,7 +234,7 @@ function buildHelp(doc) {
         : info.group === "secundaria" ? "nasce perfeito e rutilado"
         : "só existe rutilado";
       body.textContent = `Foco: ${info.focus}; ${nasce}. `
-        + "Potência vale 10% no áspero, 20% no perfeito e 30% no rutilado.";
+        + "Cada potência nasce na faixa da qualidade: 5,0–15,0% no áspero, 15,0–25,0% no perfeito e 25,0–35,0% no rutilado.";
       renderColorPotencies(helpState.color);
     } else {
       cardTitle.textContent = cardDef.t;
@@ -287,7 +305,7 @@ export const __menuHelpForTest = () => ({ el: helpEl, refs: helpRefs, state: hel
 // O visto mora no cofre (vault.menuSeen). Save antigo sem o campo:
 // o que já existe entra como visto na primeira leitura — só o que
 // chegar depois ganha exclamação, nunca tudo de uma vez.
-export function menuNoveltyIds(vault, visitedWorldCodes = []) {
+export function menuNoveltyIds(vault, visitedWorldCodes = [], now = Date.now()) {
   const copies = Object.values(vault.weaponCopies || {})
     .flatMap(list => (Array.isArray(list) ? list : []).map(c => c?.uid).filter(Boolean));
   return {
@@ -298,6 +316,13 @@ export function menuNoveltyIds(vault, visitedWorldCodes = []) {
       ...(vault.unlockedMechBlueprints || []).map(id => `mecha:${id}`),
     ],
     lapidacao: (vault.crystalItems || []).map(c => c?.uid).filter(Boolean),
+    // Biolaboratório: qualidade de glândula que chegou pela primeira
+    // vez. Agroárea: cultivo pronto pra colher (some ao abrir e ver).
+    biolaboratorio: ["apatica", "perfeita", "mutagenica"]
+      .filter(q => (vault.glands?.[q] || 0) > 0).map(q => `glandula:${q}`),
+    agroarea: (Array.isArray(vault.agroAreas) ? vault.agroAreas : [])
+      .filter(area => area?.crop && (Number(area.crop.readyAt) || 0) <= now)
+      .map(area => `pronta:${area.uid}:${area.crop.plantedAt}`),
     mundo: [...visitedWorldCodes],
   };
 }
@@ -305,8 +330,8 @@ export function menuNoveltyIds(vault, visitedWorldCodes = []) {
 // Garante vault.menuSeen. Retorna true se acabou de criar (primeira
 // leitura: existente = visto). Chaves novas que surgirem depois
 // também nascem como vistas, pelo mesmo motivo.
-export function ensureMenuSeen(vault, visitedWorldCodes = []) {
-  const ids = menuNoveltyIds(vault, visitedWorldCodes);
+export function ensureMenuSeen(vault, visitedWorldCodes = [], now = Date.now()) {
+  const ids = menuNoveltyIds(vault, visitedWorldCodes, now);
   let created = false;
   if (!vault.menuSeen || typeof vault.menuSeen !== "object" || Array.isArray(vault.menuSeen)) {
     vault.menuSeen = {};
@@ -322,9 +347,9 @@ export function ensureMenuSeen(vault, visitedWorldCodes = []) {
 }
 
 // Quais menus têm novidade não vista agora.
-export function menuNovelties(vault, visitedWorldCodes = []) {
-  ensureMenuSeen(vault, visitedWorldCodes);
-  const ids = menuNoveltyIds(vault, visitedWorldCodes);
+export function menuNovelties(vault, visitedWorldCodes = [], now = Date.now()) {
+  ensureMenuSeen(vault, visitedWorldCodes, now);
+  const ids = menuNoveltyIds(vault, visitedWorldCodes, now);
   const out = {};
   for (const [key, list] of Object.entries(ids)) {
     const seen = new Set(vault.menuSeen[key]);
@@ -335,9 +360,9 @@ export function menuNovelties(vault, visitedWorldCodes = []) {
 
 // Abrir o menu = viu. Marca tudo daquele menu como visto (e poda ids
 // que não existem mais, pra lista não crescer pra sempre).
-export function markMenuSeen(vault, key, visitedWorldCodes = []) {
-  ensureMenuSeen(vault, visitedWorldCodes);
-  const ids = menuNoveltyIds(vault, visitedWorldCodes);
+export function markMenuSeen(vault, key, visitedWorldCodes = [], now = Date.now()) {
+  ensureMenuSeen(vault, visitedWorldCodes, now);
+  const ids = menuNoveltyIds(vault, visitedWorldCodes, now);
   if (!(key in ids)) return false;
   vault.menuSeen[key] = [...ids[key]];
   return true;

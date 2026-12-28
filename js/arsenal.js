@@ -2,9 +2,15 @@
 // dano flutuante crítico. Sem DOM aqui: dá pra testar headless e o
 // game.js só desenha o resultado.
 
-import { normalizeCrystal, returnCrystals } from "./crystals.js";
+import { normalizeCrystal, returnCrystals, nextCrystalUid,
+  syncCrystalCounts, CRYSTAL_QUALITY_RULE, POTENCY_LETTERS,
+  rollPotencyPct } from "./crystals.js";
 
-export const CRYSTAL_BONUS = { aspero: 0.03, perfeito: 0.06, rutilado: 0.12 };
+// Bônus genérico de cristal por qualidade ACABOU (Ygor
+// 2026-12-28): cristal vale só pelas potências que tem nele, no
+// valor guardado em cada uma. Constante zerada só pra leitura
+// antiga não quebrar; nada soma isso mais.
+export const CRYSTAL_BONUS = { aspero: 0, perfeito: 0, rutilado: 0 };
 export const GLAND_BONUS = { apatica: 0.02, perfeita: 0.04, mutagenica: 0.06 };
 export const CRYSTAL_QUALITIES = ["aspero", "perfeito", "rutilado"];
 
@@ -29,7 +35,11 @@ export function applyCrystalToCopy(def, copy, crystal) {
 // Capacidade de cristais do MECHA por footprint (design 2026-12-22):
 // pequeno (1x1) 2, médio (2x2) 4, grande (3x3) 6. Roamer 2x2 → 4,
 // Juggler 3x3 → 6 (tamanhos corrigidos por Ygor em 2026-12-25).
-export const MECH_CRYSTAL_HP_BONUS = { aspero: 0.02, perfeito: 0.04, rutilado: 0.08 };
+// HP genérico de cristal no mecha também acabou: HP vem da
+// potência azul ▲ do cristal, no valor dela. Zerado; a tabela
+// antiga só serve pra descontar o que save velho já somou.
+export const MECH_CRYSTAL_HP_BONUS = { aspero: 0, perfeito: 0, rutilado: 0 };
+const LEGACY_MECH_CRYSTAL_HP = { aspero: 0.02, perfeito: 0.04, rutilado: 0.08 };
 export function mechCrystalCapacity(mechOrTiles) {
   const tiles = typeof mechOrTiles === "number" ? mechOrTiles
     : (mechOrTiles?.size?.w || 1);
@@ -46,10 +56,6 @@ export function trimMechCrystals(vault, mechs) {
     if (list.length <= capacity) continue;
     const excess = list.slice(capacity);
     vault.mechCrystals[mechType] = list.slice(0, capacity);
-    const bonus = vault.mechBonus[mechType] || (vault.mechBonus[mechType] = {});
-    for (const c of excess)
-      bonus.hp = Math.max(0, Math.round(
-        ((bonus.hp || 0) - (MECH_CRYSTAL_HP_BONUS[c?.quality] || 0)) * 1e6) / 1e6);
     returnCrystals(vault, excess);
   }
   return vault;
@@ -119,11 +125,13 @@ export const damageFxText = (amount, critLevel = 0) =>
 // Cada cópia é um item próprio: uid estável, cristais/glândulas dela e
 // bônus dela. O loadout guarda { id, copy: uid }; formato antigo
 // (string com o id) migra escolhendo uma cópia livre daquela arma.
+// Bônus de dano da cópia: só glândula. Cristal não dá bônus
+// genérico mais (Ygor 2026-12-28) — ele vale pelas potências
+// dele, aplicadas pelo computeCrystalEffects. legacyBonus de
+// save antigo é ignorado (e apagado na migração).
 export function copyBonus(copy) {
   if (!copy) return 0;
-  let bonus = Number(copy.legacyBonus) || 0;
-  for (const c of copy.crystals || [])
-    bonus += CRYSTAL_BONUS[typeof c === "string" ? c : c?.quality] || 0;
+  let bonus = 0;
   for (const q of copy.glands || []) bonus += GLAND_BONUS[q] || 0;
   return Math.round(bonus * 1e6) / 1e6;
 }
@@ -140,8 +148,7 @@ export function syncWeaponBonus(vault) {
 }
 // Normaliza cópias + loadouts sem perder arma/cristal:
 // - cópia antiga sem registro vira cópia sem cristal (não inventa);
-// - bônus antigo sem dono (weaponBonus maior que a soma dos registros)
-//   fica como legacyBonus da primeira cópia, pra não sumir da expedição;
+// - bônus antigo sem dono some (legado acabou, Ygor 2026-12-28);
 // - loadout antigo (string) ganha uma cópia; a mesma cópia pode estar
 //   em mechas e configs diferentes (ele não usa dois mechas ao mesmo
 //   tempo, Ygor 2026-12-25), mas nunca duplicada dentro da MESMA
@@ -167,8 +174,7 @@ export function normalizeVaultWeapons(vault, known = () => true, weaponDefOf = n
         crystals: (Array.isArray(copy.crystals) ? copy.crystals : [])
           .map(raw => normalizeCrystal(raw, vault)),
         glands: Array.isArray(copy.glands) ? [...copy.glands] : [],
-        paid: copy.paid && typeof copy.paid === "object" ? copy.paid : null,
-        ...(Number(copy.legacyBonus) ? { legacyBonus: Number(copy.legacyBonus) } : {})
+        paid: copy.paid && typeof copy.paid === "object" ? copy.paid : null
       }));
     copies.forEach(copy => { // uid repetido no save ganha uid novo
       if (seenUids.has(copy.uid)) copy.uid = nextCopyUid(vault, id);
@@ -186,24 +192,16 @@ export function normalizeVaultWeapons(vault, known = () => true, weaponDefOf = n
     const def = typeof weaponDefOf === "function" ? weaponDefOf(id) : null;
     if (def) {
       const capacity = weaponCrystalCapacity(def);
-      let excessBonus = 0;
       for (const copy of copies) {
         if ((copy.crystals || []).length <= capacity) continue;
         const excess = copy.crystals.slice(capacity);
         copy.crystals = copy.crystals.slice(0, capacity);
-        excessBonus += excess.reduce(
-          (sum, c) => sum + (CRYSTAL_BONUS[c?.quality] || 0), 0);
         returnCrystals(vault, excess);
       }
-      if (excessBonus > 0 && Number(vault.weaponBonus[id]))
-        vault.weaponBonus[id] = Math.max(0, Math.round(
-          (vault.weaponBonus[id] - excessBonus) * 1e6) / 1e6);
     }
-    // Bônus antigo sem registro: preserva na primeira cópia.
-    const recorded = copies.reduce((sum, copy) => sum + copyBonus(copy), 0);
-    const orphan = Math.round(((vault.weaponBonus[id] || 0) - recorded) * 1e6) / 1e6;
-    if (orphan > 0 && copies.length)
-      copies[0].legacyBonus = Math.round(((copies[0].legacyBonus || 0) + orphan) * 1e6) / 1e6;
+    // Bônus antigo sem registro NÃO vira legacyBonus mais: o
+    // legado acabou (Ygor 2026-12-28) e weaponBonus é recalculado
+    // das cópias no syncWeaponBonus abaixo.
     vault.weaponCopies[id] = copies;
   }
   for (const id of Object.keys(vault.weaponCopies))
@@ -326,23 +324,92 @@ export function dismantleWeaponCopy(vault, def, recipe, fallbackColor, uid = nul
   for (const quality of glands)
     vault.glands[quality] = (vault.glands[quality] || 0) + 1;
 
-  // O bônus da cópia desmanchada sai junto (cristais dela + legacyBonus
-  // dela, se houver); bônus antigo sem dono continua com as cópias que
-  // sobraram, sem sumir nem ser inventado como cristal.
-  if (vault.weaponCopies?.[def.id]) {
-    const orphan = Math.round(((vault.weaponBonus?.[def.id] || 0)
-      - copies.reduce((sum, copy) => sum + copyBonus(copy), 0)
-      - (record ? copyBonus(record) : 0)) * 1e6) / 1e6;
-    if (orphan > 0 && copies.length)
-      copies[0].legacyBonus = Math.round(
-        ((copies[0].legacyBonus || 0) + orphan) * 1e6) / 1e6;
-    syncWeaponBonus(vault);
-    if (orphan > 0 && !copies.length)
-      vault.weaponBonus[def.id] = orphan;
-  }
+  // Bônus recalculado das cópias que sobraram (só glândula conta;
+  // cristal vale pelas potências, sem legado).
+  if (vault.weaponCopies?.[def.id]) syncWeaponBonus(vault);
 
   return {
     ok: true, legacy: !record, paidKnown: !!record?.paid, removedFrom,
     returned: { mat, parts, crystals, glands }
   };
+}
+
+// ===== Reset dos cristais antigos (Ygor 2026-12-28) =====
+// Uma vez só: todo cristal que já existia no save é tirado de onde
+// estiver (estoque, cópia de arma, mecha, fila de fabricação) e
+// volta pro cofre como cristal NOVO aleatório, mesma cor e mesma
+// qualidade. O bônus legado 3/6/12% some junto, e o HP genérico
+// que cristal de mecha já tinha somado no mechBonus é descontado.
+// Daí em diante cristal vale só pelas potências que tem nele, no
+// valor guardado em cada uma. A marca crystalLegacyResetDone faz
+// a migração rodar uma vez; save novo nasce com a marca e nenhum
+// cristal futuro é resetado.
+export function resetLegacyCrystals(vault, rng = Math.random) {
+  if (vault.crystalLegacyResetDone) return { reset: 0, refunded: 0 };
+  vault.crystalLegacyResetDone = true;
+  if (!Array.isArray(vault.crystalItems)) vault.crystalItems = [];
+  const roll01 = () => Math.max(0, Math.min(0.999999, Number(rng()) || 0));
+  const freshLike = raw => {
+    const old = normalizeCrystal(raw, vault, rng);
+    const rule = CRYSTAL_QUALITY_RULE[old.quality];
+    const slots = Array.from({ length: rule.potencies }, () => ({
+      letter: POTENCY_LETTERS[
+        Math.min(POTENCY_LETTERS.length - 1,
+          Math.floor(roll01() * POTENCY_LETTERS.length))],
+      pct: rollPotencyPct(old.quality, rng)
+    }));
+    return {
+      uid: nextCrystalUid(vault), color: old.color, quality: old.quality,
+      potencies: slots.map(slot => slot.letter), slots,
+      powerMult: 1, mods: {}, revealed: true, novo: true
+    };
+  };
+  let reset = 0;
+  const resetList = list => {
+    const out = [];
+    for (const raw of list || []) { out.push(freshLike(raw)); reset++; }
+    return out;
+  };
+  // Estoque.
+  vault.crystalItems = resetList(vault.crystalItems);
+  // Cópias de arma: cristal sai da arma e volta resetado pro cofre.
+  for (const copies of Object.values(vault.weaponCopies || {}))
+    for (const copy of copies || []) {
+      if (!copy || typeof copy !== "object") continue;
+      delete copy.legacyBonus;
+      vault.crystalItems.push(...resetList(copy.crystals));
+      copy.crystals = [];
+    }
+  // Mechas: idem, descontando o HP genérico já somado.
+  vault.mechBonus = vault.mechBonus || {};
+  for (const [mechType, list] of Object.entries(vault.mechCrystals || {})) {
+    const bonus = vault.mechBonus[mechType];
+    if (bonus && Number(bonus.hp))
+      for (const raw of list || [])
+        bonus.hp = Math.max(0, Math.round(
+          (bonus.hp - (LEGACY_MECH_CRYSTAL_HP[raw?.quality] || 0)) * 1e6) / 1e6);
+    vault.crystalItems.push(...resetList(list));
+    vault.mechCrystals[mechType] = [];
+  }
+  // Fila de fabricação: cristal reservado volta resetado pro cofre;
+  // a fabricação continua sem ele.
+  for (const job of vault.craftQueue || []) {
+    if (!job || typeof job !== "object" || !Array.isArray(job.crystals))
+      continue;
+    vault.crystalItems.push(...resetList(job.crystals));
+    job.crystals = [];
+  }
+  // Remoção em andamento sobre cristal antigo: cancela e devolve o
+  // custo (o cristal dela foi resetado e ganhou uid novo).
+  let refunded = 0;
+  for (const job of vault.lapidationJobs || []) {
+    refunded += Math.max(0, Math.floor(Number(job?.cost) || 0));
+  }
+  if (Array.isArray(vault.lapidationJobs) && vault.lapidationJobs.length) {
+    vault.mat = (Number(vault.mat) || 0) + refunded;
+    vault.lapidationJobs = [];
+  }
+  syncCrystalCounts(vault);
+  syncWeaponBonus(vault);
+  return { reset, refunded };
 }

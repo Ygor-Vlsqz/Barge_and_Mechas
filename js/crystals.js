@@ -2,17 +2,17 @@
 // própria — cor, qualidade e potências sorteadas. Sem DOM aqui.
 //
 // Regras desenhadas por Ygor (design-potencias-cristais.md):
-// - áspero: 3 potências, 10% cada, só cores primárias;
-// - perfeito: 4 potências, 20% cada, primárias + secundárias;
-// - rutilado: 5 potências, 30% cada, todas (variantes só aqui).
-// (Forças fechadas por Ygor em 2026-12-27; cristal antigo gravado
-// na regra 11/22/33 é tratado pela qualidade, sem quebrar save.)
-// A tabela de efeitos por letra/contexto é a PROPOSTA v2
-// (proposta-potencias-cristais-v2.md), aguardando revisão dele: as
-// potências são sorteadas e registradas, mas o efeito fino de cada
-// letra ainda NÃO é aplicado na simulação — o bônus aplicado continua
-// o atual por qualidade (CRYSTAL_BONUS em arsenal.js), pra não
-// inventar efeito antes de ele fechar a tabela.
+// - áspero: 3 potências, base 10%, só cores primárias;
+// - perfeito: 4 potências, base 20%, primárias + secundárias;
+// - rutilado: 5 potências, base 30%, todas (variantes só aqui).
+// Cada potência nasce com valor próprio na faixa base ±5, com uma
+// casa decimal (Ygor 2026-12-28). Cristal antigo sem valor guardado
+// assume a base da qualidade, sem quebrar save.
+// Todas as potências do cristal valem, no valor guardado em cada
+// uma (Ygor 2026-12-28): sem sorteio de potência ao aplicar e sem
+// bônus genérico por qualidade — o legado 3/6/12% acabou. Pérola/
+// gema engastada vale pelo valor dela (ex.: potência 10% + pérola
+// 20% + pérola 60% = esses três efeitos, nesses valores).
 
 export const CRYSTAL_QUALITIES = ["aspero", "perfeito", "rutilado"];
 export const CRYSTAL_QUALITY_LABEL = {
@@ -46,12 +46,12 @@ export function colorsForQuality(quality) {
 }
 
 export const POTENCY_LETTERS = ["a", "b", "c", "d", "e"];
-// Jogador vê forma, não letra (Ygor 2026-12-26; desenhos novos
-// 2026-12-27): a triângulo, b dois triângulos sem se tocar,
-// c estrela de três pontas, d estrela de quatro pontas (faísca),
-// e dois triângulos opostos. Círculo = pérola/furo "o".
+// Jogador vê forma, não letra (Ygor 2026-12-26; direções
+// 2026-12-28): a três pontas pra cima, b pra direita, c pra
+// baixo, d estrela de quatro pontas (faísca), e pra esquerda.
+// Círculo = pérola/furo "o".
 // Letras seguem internas/save.
-export const POTENCY_GLYPHS = { a: "▲", b: "⋈", c: "▼", d: "✦", e: "⇵" };
+export const POTENCY_GLYPHS = { a: "▲", b: "▶", c: "▼", d: "✦", e: "◀" };
 export const potencyGlyph = letter => POTENCY_GLYPHS[letter] || "?";
 export const POTENCY_CONTEXTS = ["mech", "ranged", "melee"];
 export const POTENCY_CONTEXT_LABEL = {
@@ -135,15 +135,15 @@ export const POTENCY_TABLE = {
 export const POTENCY_TABLE_STATUS =
   "proposta v2 — aguardando revisão do Ygor (efeito fino ainda não aplicado)";
 
+export const formatPotencyPct = value =>
+  (Math.round(Number(value || 0) * 10) / 10).toFixed(1).replace(".", ",");
 export function potencyText(color, letter, context, quality, pctOverride = null) {
   const cell = POTENCY_TABLE[color]?.[letter];
   if (!cell) return "";
   const index = Math.max(0, POTENCY_CONTEXTS.indexOf(context));
   const raw = Number.isFinite(Number(pctOverride)) && pctOverride !== null
     ? Number(pctOverride) : CRYSTAL_QUALITY_RULE[quality]?.pct ?? 0;
-  const pct = Math.round(raw * 10) / 10;
-  return cell[index].replaceAll("{p}",
-    String(pct).replace(".", ","));
+  return cell[index].replaceAll("{p}", formatPotencyPct(raw));
 }
 
 const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
@@ -154,17 +154,17 @@ const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * li
 // (aceita pérola), "-" é purificação (aceita gema); socketed é a
 // pérola/gema engastada ou null. `potencies` continua derivada dos
 // slots (só as letras naturais presentes), pra UI atual seguir
-// funcionando. `powerMult` é a força das potências naturais:
-// cada purificação (máx. 2) soma +10 PONTOS percentuais à força
-// das que sobram (Ygor 2026-12-27: rutilado 30% → 40% → 50%), e
-// polimento multiplica por 1,30 (e trava modificações pra sempre).
-// powerMult guarda isso como razão sobre a base da qualidade
-// (50% num rutilado = 50/30), pra parte removida herdar a força.
+// funcionando. Cada slot natural guarda `pct`, o valor próprio com
+// que aquela potência nasceu (base da qualidade ±5, uma casa
+// decimal). Purificação (máx. 2) soma o MESMO valor sorteado de
+// +5 a +10 pontos a todas as que sobram (Ygor 2026-12-28); o total
+// acumulado mora em `purifyBonusPct`, pra divergente também ganhar
+// exatamente o mesmo tanto. Polimento multiplica por 1,30.
 // Pérola/gema engastada vale pela própria cor/qualidade/powerMult
 // herdados na perfuração — NÃO multiplica de novo pela força do
 // cristal hospedeiro (senão voltar pro mesmo cristal dobraria o bônus).
 export const LAPIDATION_BONUS_CAP_PCT = 20;
-export const LAPIDATION_BONUS_STEP_PCT = 10;
+export const LAPIDATION_BONUS_STEP_PCT = 10; // legado: purificação antiga
 // Ampliação de refino avulso de save antigo (ação que não existe
 // mais): cada uma continua valendo +5 pontos, sem passar do teto.
 export const LEGACY_REFINE_BONUS_PCT = 5;
@@ -192,10 +192,27 @@ export function normalizeSocketedItem(raw) {
   return item;
 }
 
-function normalizeSlot(raw) {
+export const rollPotencyPct = (quality, rng = Math.random) => {
+  const base = CRYSTAL_QUALITY_RULE[quality]?.pct ?? 10;
+  const roll = Math.min(0.999999, Math.max(0, Number(rng()) || 0));
+  return Math.round((base - 5 + roll * 10) * 10) / 10;
+};
+function normalizeSlot(raw, ownColor = null, quality = "aspero") {
+  const base = CRYSTAL_QUALITY_RULE[quality]?.pct ?? 10;
   if (raw && typeof raw === "object" && POTENCY_LETTERS.includes(raw.letter)
-    && raw.hole === undefined)
-    return { letter: raw.letter };
+    && raw.hole === undefined) {
+    const rawPct = Number(raw.pct);
+    const slot = { letter: raw.letter,
+      pct: Number.isFinite(rawPct)
+        ? Math.round(Math.min(base + 5, Math.max(base - 5, rawPct)) * 10) / 10
+        : base };
+    // Potência divergente (Ygor 2026-12-28): herdada de um pai na
+    // fusão/junção, guarda a cor do pai no próprio espaço. Cor
+    // desconhecida ou igual à do cristal não é divergência.
+    if (CRYSTAL_COLORS[raw.divergentColor] && raw.divergentColor !== ownColor)
+      slot.divergentColor = raw.divergentColor;
+    return slot;
+  }
   if (raw && typeof raw === "object" && (raw.hole === "o" || raw.hole === "-"))
     return { hole: raw.hole, socketed: normalizeSocketedItem(raw.socketed) };
   // Slot corrompido vira furo "-" vazio: nunca ressuscita potência.
@@ -239,21 +256,54 @@ export function crystalModCounters(raw) {
   };
 }
 
-// Bônus em PONTOS percentuais sobre a base da qualidade: +10 por
-// purificação (máx. 2 = +20), mais o legado do refino avulso.
+// Bônus acumulado das purificações, em pontos percentuais. Save
+// novo guarda o total sorteado em purifyBonusPct; save antigo sem
+// o campo mantém o que já tinha (+10 por purificação antiga e o
+// legado do refino avulso, no teto antigo).
 export const crystalBonusPct = raw => {
+  const saved = Number(raw?.purifyBonusPct);
+  if (Number.isFinite(saved) && saved >= 0)
+    return Math.round(Math.min(30, saved) * 10) / 10;
   const counters = crystalModCounters(raw);
   return Math.min(LAPIDATION_BONUS_CAP_PCT,
     LAPIDATION_BONUS_STEP_PCT * Math.min(2, counters.purificacao)
     + LEGACY_REFINE_BONUS_PCT * counters.refinoAmplificacoes);
 };
 
-// Força de cada potência natural em %: base da qualidade + bônus.
+// Força de referência do cristal (base da qualidade + bônus).
+// A força de verdade de cada potência é crystalSlotPotencyPct,
+// porque cada uma nasce com valor próprio na faixa.
 export function crystalPotencyPct(raw) {
   const quality = CRYSTAL_QUALITIES.includes(raw?.quality)
     ? raw.quality : "aspero";
   const counters = crystalModCounters(raw);
   const pct = CRYSTAL_QUALITY_RULE[quality].pct + crystalBonusPct(raw);
+  return counters.polimento ? pct * POLISH_MULT : pct;
+}
+
+// Divergente (Ygor 2026-12-28): potência herdada de um pai na
+// fusão/junção vale pela cor do pai e é 50% melhor — o ×1,5
+// aplica sobre o valor sorteado daquela potência; a purificação
+// soma o mesmo tanto que nas outras e o polimento multiplica.
+export const DIVERGENT_POTENCY_MULT = 1.5;
+export const slotDivergentColor = slot =>
+  CRYSTAL_COLORS[slot?.divergentColor] ? slot.divergentColor : null;
+export const crystalDivergentSlots = crystal =>
+  (normalizeCrystal(crystal).slots || [])
+    .map((slot, slotIndex) => ({ slot, slotIndex,
+      color: slotDivergentColor(slot) }))
+    .filter(entry => entry.slot.letter && entry.color);
+export const isDivergentCrystal = crystal =>
+  crystalDivergentSlots(crystal).length > 0;
+export function crystalSlotPotencyPct(raw, slot) {
+  const quality = CRYSTAL_QUALITIES.includes(raw?.quality)
+    ? raw.quality : "aspero";
+  const counters = crystalModCounters(raw);
+  const own = Number(slot?.pct);
+  const birth = Number.isFinite(own) ? own : CRYSTAL_QUALITY_RULE[quality].pct;
+  const base = birth
+    * (slotDivergentColor(slot) ? DIVERGENT_POTENCY_MULT : 1);
+  const pct = base + crystalBonusPct(raw);
   return counters.polimento ? pct * POLISH_MULT : pct;
 }
 
@@ -276,7 +326,7 @@ export function rollCrystal(quality, rng = Math.random) {
     color: pick(colorsForQuality(q), rng),
     quality: q,
     potencies,
-    slots: potencies.map(letter => ({ letter })),
+    slots: potencies.map(letter => ({ letter, pct: rollPotencyPct(q, rng) })),
     powerMult: 1,
     mods: {}
   };
@@ -301,18 +351,22 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   const quality = typeof raw === "string" ? raw : raw?.quality;
   const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
   const rule = CRYSTAL_QUALITY_RULE[q];
-  const color = raw && typeof raw === "object" && colorsForQuality(q).includes(raw.color)
+  // Cor conhecida fica, mesmo fora do nascimento da qualidade:
+  // fusão gera secundária áspera, junção gera variante áspera e
+  // ascendência sobe essas peças (Ygor 2026-12-28). Só cor
+  // ausente/desconhecida sorteia uma válida pra qualidade.
+  const color = raw && typeof raw === "object" && CRYSTAL_COLORS[raw.color]
     ? raw.color : pick(colorsForQuality(q), rng);
   let slots;
   if (raw && typeof raw === "object" && Array.isArray(raw.slots) && raw.slots.length) {
-    slots = raw.slots.slice(0, rule.potencies).map(normalizeSlot);
+    slots = raw.slots.slice(0, rule.potencies).map(slot => normalizeSlot(slot, color, q));
     // Registro truncado: completa com furo vazio, nunca com letra nova.
     while (slots.length < rule.potencies) slots.push({ hole: "-", socketed: null });
   } else {
     let potencies = raw && typeof raw === "object" && Array.isArray(raw.potencies)
       ? raw.potencies.filter(letter => POTENCY_LETTERS.includes(letter)) : [];
     while (potencies.length < rule.potencies) potencies.push(pick(POTENCY_LETTERS, rng));
-    slots = potencies.slice(0, rule.potencies).map(letter => ({ letter }));
+    slots = potencies.slice(0, rule.potencies).map(letter => ({ letter, pct: rule.pct }));
   }
   const counters = crystalModCounters(raw);
   const mods = {};
@@ -345,12 +399,15 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
     // no início da grade até o jogador tocar nele. Save antigo sem
     // o campo não ganha "novo" de repente.
     if (raw.novo === true) out.novo = true;
+    const purifyBonus = Number(raw.purifyBonusPct);
+    if (Number.isFinite(purifyBonus) && purifyBonus >= 0)
+      out.purifyBonusPct = Math.round(Math.min(30, purifyBonus) * 10) / 10;
   }
   return out;
 }
 
-// Padrão dos slots em formas: "▲ ○ — ⇵", engastado entre
-// parênteses — "▲ ○(⋈) ▼(▼) ⇵". Furo "o" vira ○, "-" vira —.
+// Padrão dos slots em formas: "▲ ○ — ◀", engastado entre
+// parênteses — "▲ ○(▶) ▼(▼) ◀". Furo "o" vira ○, "-" vira —.
 export function crystalSlotsText(crystal) {
   const c = normalizeCrystal(crystal);
   return c.slots.map(slot => slot.letter ? potencyGlyph(slot.letter)
@@ -367,9 +424,9 @@ const CRYSTAL_MOD_DEFS = [
   ["purificacao", "purificação", ["purificacoes", "purifications", "purificacao"]],
   ["refino", "refino", ["refinos", "refinements", "refino"]],
   ["berloque", "berloque", ["berloques", "berloque"]],
-  ["fusao", "nasceu de fusão", ["fusoes", "fusao"]],
-  ["juncao", "nasceu de junção", ["juncoes", "juncao"]],
-  ["ascendencia", "nasceu de ascendência", ["ascendencias", "ascendencia"]],
+  ["fusao", "nasceu de combinação de 2", ["fusoes", "fusao"]],
+  ["juncao", "nasceu de combinação de 3 cores", ["juncoes", "juncao"]],
+  ["ascendencia", "nasceu de combinação de 3 iguais", ["ascendencias", "ascendencia"]],
   ["polimento", "polimento", ["polished", "polido", "polimento"]]
 ];
 export function crystalMods(raw) {
@@ -421,13 +478,20 @@ export const crystalName = crystal => {
 export function crystalLabel(crystal) {
   const c = normalizeCrystal(crystal);
   const base = `${CRYSTAL_COLORS[c.color].emoji} ${CRYSTAL_COLORS[c.color].label} `
-    + CRYSTAL_QUALITY_LABEL[c.quality];
+    + CRYSTAL_QUALITY_LABEL[c.quality]
+    + (isDivergentCrystal(c) ? " divergente" : "");
   return c.name ? `“${c.name}” (${base})` : base;
 }
 export function crystalPotenciesText(crystal) {
   const c = normalizeCrystal(crystal);
-  const pct = Math.round(crystalPotencyPct(c) * 10) / 10;
-  return `potências ${crystalSlotsText(c)} (${String(pct).replace(".", ",")}% cada)`;
+  const values = c.slots.map(slot => slot.letter
+    ? `${potencyGlyph(slot.letter)} ${formatPotencyPct(crystalSlotPotencyPct(c, slot))}%`
+    : slot.socketed
+      ? `${slot.hole === "o" ? "○" : "■"} ${formatPotencyPct(
+          CRYSTAL_QUALITY_RULE[slot.socketed.quality].pct * slot.socketed.powerMult)}%`
+      : slot.hole === "o" ? "○" : "—");
+  return `potências ${values.join(" · ")}`
+    + (isDivergentCrystal(c) ? " · divergente" : "");
 }
 export const crystalGroupKey = crystal => {
   const c = normalizeCrystal(crystal);
@@ -562,6 +626,17 @@ export function usedCrystalUids(vault) {
     for (const copy of copies || []) collect(copy.crystals);
   for (const list of Object.values(vault.mechCrystals || {})) collect(list);
   for (const job of vault.craftQueue || []) collect(job.crystals);
+  // Cristal em remoção (perfuração/purificação com tempo) fica
+  // ocupado: não aparece pra aplicar, combinar nem mexer de novo.
+  for (const job of vault.lapidationJobs || [])
+    if (job?.crystalUid) used.add(job.crystalUid);
+  // Ingrediente dentro do cilindro de fusão também está ocupado
+  // (ele sai do estoque ao entrar; isto cobre save duplicado).
+  for (const cylinder of vault.fusionCylinders || [])
+    collect(cylinder?.job?.ingredients);
+  // Ingrediente de combinação esperando na fila por piloto também
+  // está ocupado (saiu do estoque ao entrar na fila).
+  for (const job of vault.fusionQueue || []) collect(job?.ingredients);
   return used;
 }
 export function availableCrystals(vault) {
@@ -628,20 +703,28 @@ export function crystalMatchesSearch(crystal, query) {
     ...socketed.flatMap(item => [item.kind === "perola" ? "perola" : "gema",
       CRYSTAL_COLORS[item.color].label, item.letter]),
     ...c.potencies.flatMap(letter => POTENCY_CONTEXTS.map(context =>
-      potencyText(c.color, letter, context, c.quality)))
+      potencyText(c.color, letter, context, c.quality))),
+    ...(isDivergentCrystal(c) ? ["divergente"] : []),
+    ...crystalDivergentSlots(c).flatMap(({ slot, color }) => [
+      CRYSTAL_COLORS[color].label, color,
+      ...POTENCY_CONTEXTS.map(context =>
+        potencyText(color, slot.letter, context, c.quality,
+          crystalSlotPotencyPct(c, slot)))])
   ].join(" "));
   return needle.split(/\s+/).every(word => haystack.includes(word));
 }
 
 // Lista pronta pra tela de escolha: só disponíveis, filtrada pela
-// busca e/ou pela cor escolhida no dropdown, organizada do jeito
-// que o jogador escolheu. Cor vazia/desconhecida = todas as cores.
+// busca e/ou pela cor/qualidade escolhida nos dropdowns, organizada
+// do jeito que o jogador escolheu. Vazio/desconhecido = tudo.
 export function listAvailableCrystals(vault,
-  { sort = "padrao", query = "", color = "" } = {}) {
+  { sort = "padrao", query = "", color = "", quality = "" } = {}) {
   const colorFilter = CRYSTAL_COLORS[color] ? color : "";
+  const qualityFilter = CRYSTAL_QUALITIES.includes(quality) ? quality : "";
   return sortCrystals(
     availableCrystals(vault).filter(c =>
       (!colorFilter || c.color === colorFilter)
+      && (!qualityFilter || c.quality === qualityFilter)
       && crystalMatchesSearch(c, query)), sort);
 }
 

@@ -4,6 +4,8 @@ import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
 import { addMatToInventory, boardingStatus, difficultyScale, extractionPlan, normalizeWorld } from "./worlds.js";
 import { BARGE_W, BARGE_D, BARGE_BASE_Z } from "./barge-structure.js";
+import { rollWavePacks, rollWavePartsBonus, partsBonusPackFor,
+  packLabel, PACK_MIN_CARCASSES } from "./resource-packs.js";
 
 // Coleta de Mat (Ygor 2026-12-26): 30% vira material do bioma atual
 // (inventory.biomeMat), o resto é Mat genérico. Vale pra toda coleta
@@ -11,6 +13,15 @@ import { BARGE_W, BARGE_D, BARGE_BASE_Z } from "./barge-structure.js";
 export function grantMat(ctx, amount, players = ctx.G.players) {
   for (const player of players)
     addMatToInventory(player.inventory, amount, ctx.MAP?.biome);
+}
+
+// Contribuição de carcaças na wave (Ygor 2026-12-28): pacote de
+// recursos da wave exige pelo menos 10 carcaças contribuídas pelo
+// jogador (entregues na barcaça ou no cultivo, rebocadas por ele).
+export function creditWaveCarcass(ctx, playerId, count = 1) {
+  const player = ctx.G.players.find(entry => entry.id === playerId);
+  if (player) player.waveCarcasses = (player.waveCarcasses || 0) + count;
+  return player?.waveCarcasses || 0;
 }
 
 // ===== Pacote B (regras de movimento e carcaças) =====
@@ -123,6 +134,7 @@ function sanitizeInventory(raw, Wep) {
     mat: 0, biomeMat: {}, diag: 0, wildDiag: 0,
     diagFragments: { S: 0, M: 0, L: 0, X: 0 },
     mobParts: {},
+    packs: [], // pacotes fechados ganhos por wave (abrir/trocar depois)
     planetary: { rude: 0, normal: 0, special: 0 },
     unlockedWeapons: [...new Set(["blaster-a", "blaster-b", ...unlocked])],
     pendingDiag: 0
@@ -2849,6 +2861,7 @@ function updateLoot(ctx, dt) {
       if (distance < (carcass.by ? 1.4 : 0.9)) {
         const value = carcass.mat || 10;
         awardXp(ctx, carcass.by, value);
+        creditWaveCarcass(ctx, carcass.by);
         grantMat(ctx, value);
         rollMobParts(ctx, carcass);
         for (const player of G.players) player.tow = towIds(player).filter(id => id !== carcass.id);
@@ -2878,6 +2891,7 @@ export function collectAllLoot(ctx, collector = ctx.G.players[0]) {
     const value = carcass.mat || 10;
     mat += value;
     awardXp(quiet, carcass.by || collector?.id, value);
+    creditWaveCarcass(ctx, carcass.by || collector?.id);
     for (const player of G.players) player.inventory.mat += value;
     rollMobParts(quiet, carcass);
   }
@@ -3079,6 +3093,7 @@ function feedCrop(ctx, carcass) {
   if (!target) return false;
   const mul = carcass.elite ? Math.max(1, carcass.mul || 1) : 1;
   awardXp(ctx, carcass.by, (carcass.mat || 10) * mul);
+  creditWaveCarcass(ctx, carcass.by);
   target.fed += mul;
   target.carcasses = (target.carcasses || 0) + mul;
   target.matGenerated += (carcass.mat || 10) * mul;
@@ -4278,6 +4293,7 @@ export function startWave(ctx, number) {
   const { G, say } = ctx;
   const prepAngle = G.pulseAngle; // direção já avisada durante o prep
   G.wave = number;
+  for (const player of G.players) player.waveCarcasses = 0;
   G.phase = "combat";
   setupWavePulses(ctx, Math.round((4 + number * 2) * (0.6 + 0.4 * G.players.length)));
   say(`⚠️ Onda ${number} iniciada!`, "#fbbf24");
@@ -4321,6 +4337,25 @@ function updateWaves(ctx, dt) {
     }
     if (G.toSpawn === 0 && !G.enemies.length) {
       clearPulse(G);
+      // Pacotes da wave (Ygor 2026-12-28): pacote de recursos é
+      // 100% pra quem contribuiu com pelo menos 10 carcaças na
+      // wave (50% de 10, 35% de 50, 15% de 100). A cada 3 waves o
+      // bônus de partes é um sorteio só: 50% de vir, e se vier
+      // vem pra todos. Ficam fechados no inventário e vão pro
+      // cofre ao extrair.
+      const partsBonus = rollWavePartsBonus({ wave: G.wave });
+      for (const player of G.players) {
+        const packs = rollWavePacks({ wave: G.wave, biome: ctx.MAP?.biome,
+          carcasses: player.waveCarcasses || 0, includeParts: false });
+        if (partsBonus) packs.push(partsBonusPackFor(partsBonus));
+        if (!packs.length) {
+          say(`🎁 ${player.name} ficou sem pacote: contribuiu `
+            + `${player.waveCarcasses || 0}/${PACK_MIN_CARCASSES} carcaças nesta wave`, "#94a3b8");
+          continue;
+        }
+        (player.inventory.packs ||= []).push(...packs);
+        say(`🎁 ${player.name} ganhou ${packs.map(packLabel).join(" + ")}`, "#fbbf24");
+      }
       if (G.wave % 3 === 0) {
         G.phase = "vote";
         G.timer = 45;

@@ -16,35 +16,53 @@
 //   fragmento vira pérola (redondinha, encaixa no furo "o" e no
 //   berloque) ou gema (corte radiante, encaixa no espaço "-"),
 //   pagando transformarParte. É essa a origem de pérola/gema;
-// - purificação (máx. 2, Ygor 2026-12-27): remove a potência e ela
-//   é PERDIDA pra sempre — não vira parte removida. Slot vira "-"
-//   (encaixa gema) e cada purificação soma +10 pontos percentuais
-//   à força das que sobram (rutilado 30% → 40% → 50%). É a única
+// - purificação (máx. 2, Ygor 2026-12-27/28): remove a potência e
+//   ela é PERDIDA pra sempre — não vira parte removida. Slot vira
+//   "-" (encaixa gema) e todas as que sobram melhoram pelo mesmo
+//   valor sorteado, de +5 a +10 pontos. É a única
 //   ação de retirar perdendo e amplificando: o "refinar removendo"
 //   saiu por ser a mesma coisa. Cristal antigo com ampliação de
 //   refino avulso mantém o bônus legado (crystals.js);
 // - slot "o" aceita pérola, slot "-" aceita gema;
 // - polimento: +30% e trava modificações pra sempre;
-// - fusão: 3 da mesma cor viram a qualidade seguinte; 3 perfeitos de
-//   cores quentes → Obsidiana, frias → Opala, secundárias → Opaco,
-//   primárias → Ágata (variantes nascem rutiladas). Potências do
-//   cristal novo são HERDADAS com peso (Ygor 2026-12-26): cristais
-//   parecidos geram cristal parecido, não sorteio puro;
+// - combinação (nome único na tela, Ygor 2026-12-28): 2 como tinta;
+//   3 da mesma cor viram a qualidade seguinte; 3 cores quentes →
+//   Obsidiana, frias → Opala, secundárias → Opaco, primárias →
+//   Ágata (perfeitos geram variante rutilada; ásperos geram a
+//   mesma variante áspera). Potências do cristal novo são
+//   HERDADAS com peso e cada uma nasce com valor próprio na faixa
+//   da qualidade ±5, uma casa decimal. Combinar exige um
+//   CILINDRO DE FUSÃO permanente livre (Ygor 2026-12-28): 1
+//   combinação por vez em cada cilindro, e o cilindro só combina
+//   a qualidade dele ou inferior. Sem cilindro livre da qualidade
+//   certa não combina — espera um liberar ou usa outro;
+// - cilindro de fusão: fabricar custa 5000 materiais (1000 de um
+//   bioma + 1000 de outro bioma + o restante genérico, assumido
+//   3000 de Mat) e 6 cristais da qualidade do cilindro; leva 6h
+//   e acelera igual à fabricação (1000 Mat = -1h). O material de
+//   bioma é o vault.biomeMat que já existia (30% da coleta) e
+//   agora é gastável aqui (receita confirmada por ele em
+//   2026-12-28: 3000 genérico + 1000 + 1000 de biomas, 6h);
+// - cristal áspero SEM nenhuma modificação pode ser gasto pra
+//   adiantar 30min de uma fila (remoção, fabricação ou cilindro,
+//   fabricando ou combinando);
 // - berloque do piloto: 1 → +2 → +4 = 7 pérolas, cada uma valendo
 //   50% em cada contexto (mecha/tiro/corpo a corpo).
 //
 // Assumidos aqui (Ygor ainda não fechou; fácil de ajustar):
-// - custos em Mat abaixo, por qualidade; engastar/desengastar e
-//   pôr/tirar pérola do berloque são grátis (o berloque em si é caro);
+// - custos em Mat abaixo, por qualidade; engastar é grátis mas
+//   DEFINITIVO (Ygor 2026-12-28): pérola/gema engastada não sai de
+//   volta — pra liberar o furo tem que QUEBRAR a peça e perder a
+//   potência dela. Pôr/tirar pérola do berloque continua grátis;
 // - cores quentes = vermelho/laranja/amarelo, frias =
 //   azul/verde/roxo;
 // - refino removendo conta como purificação: slot "-", potência
 //   perdida, +5% nas outras (respeitando o teto) e consome um dos
 //   2 usos de purificação — sem isso o refino furaria o limite;
-// - precedência na fusão de 3 perfeitos: mesma cor primeiro, depois
+// - precedência na junção de 3 cores: mesma cor primeiro, depois
 //   quentes/frias, depois primárias/secundárias (ex.: verde+verde+
 //   roxo é fria → Opala, não secundária → Opaco);
-// - polido trava tudo, inclusive engastar/desengastar e fundir;
+// - polido trava tudo, inclusive engastar/quebrar engaste e fundir;
 // - pérola/gema engastada vale pela própria força herdada, sem
 //   multiplicar de novo pelo powerMult do cristal hospedeiro;
 // - cristal com pérola/gema engastada não funde (não destrói o item);
@@ -52,9 +70,11 @@
 
 import {
   CRYSTAL_COLORS, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL, CRYSTAL_QUALITY_RULE,
-  POTENCY_LETTERS, POTENCY_CONTEXTS, colorsForQuality,
+  POTENCY_LETTERS, POTENCY_CONTEXTS,
   normalizeCrystal, normalizeSocketedItem, normalizeVaultCrystals,
-  crystalModCounters, deriveCrystalPowerMult,
+  crystalModCounters, crystalModCount, isDivergentCrystal,
+  deriveCrystalPowerMult, crystalSlotPotencyPct,
+  crystalBonusPct, rollPotencyPct, slotDivergentColor,
   nextCrystalUid, syncCrystalCounts, usedCrystalUids,
   LAPIDATION_BONUS_CAP_PCT
 } from "./crystals.js";
@@ -66,16 +86,49 @@ export const LAPIDATION_COSTS = {
   perfuracao: { aspero: 30, perfeito: 60, rutilado: 120 },
   purificacao: { aspero: 25, perfeito: 50, rutilado: 100 },
   polimento: { aspero: 50, perfeito: 100, rutilado: 200 },
-  fusao: { aspero: 40, perfeito: 90, rutilado: 150 }, // rutilado: só mistura de 2 (tinta), custo assumido
-  // Transformar parte removida em pérola/gema (assumido, Ygor ainda
-  // não fechou): mais barato que remover, é só lapidar o fragmento.
-  transformarParte: { aspero: 15, perfeito: 30, rutilado: 60 },
+  // Combinar ×10 sobre a tabela assumida (Ygor 2026-12-28,
+  // confirmado pra todas as qualidades).
+  fusao: { aspero: 400, perfeito: 900, rutilado: 1500 },
+  // Transformar parte removida em pérola/gema também ×10
+  // (Ygor 2026-12-28): 150/300/600 por qualidade.
+  transformarParte: { aspero: 150, perfeito: 300, rutilado: 600 },
   berloqueUnlock: [300, 600, 1200]
 };
 export const LAPIDATION_LIMITS = {
   perfuracao: 2, purificacao: 2, bonusCapPct: LAPIDATION_BONUS_CAP_PCT
 };
 export const BERLOQUE_STAGES = [0, 1, 3, 7];
+// Remoção leva tempo (Ygor 2026-12-28): meia hora no áspero, 1h no
+// perfeito, 2h no rutilado. Acelerar é igual à fabricação:
+// 1000 Mat tira 1h do relógio.
+export const LAPIDATION_REMOVAL_MS = {
+  aspero: 30 * 60000, perfeito: 60 * 60000, rutilado: 120 * 60000
+};
+export const LAPIDATION_ACCELERATE_MAT = 1000;
+export const LAPIDATION_ACCELERATE_MS = 3600000;
+// Cilindro de fusão (Ygor 2026-12-28): permanente, 1 combinação
+// por vez, só combina a qualidade dele ou inferior. Fabricar:
+// 5000 materiais no total — 1000 de um bioma, 1000 de outro
+// bioma e o restante assumido como 3000 de Mat genérico (ele só
+// detalhou as duas parcelas de bioma) — mais 6 cristais da
+// qualidade do cilindro. Fabricação leva 6h, acelerável igual à
+// fabricação comum (1000 Mat = -1h) ou com áspero sem modificação.
+export const FUSION_CYLINDER_COST = {
+  totalMaterials: 5000, genericMat: 3000,
+  biomeMatEach: 1000, biomeCount: 2, crystals: 6
+};
+export const FUSION_CYLINDER_BUILD_MS = 6 * 3600000;
+// Tempo da combinação no cilindro (Ygor 2026-12-28): combinar 2
+// leva o tempo da remoção pela qualidade dos ingredientes
+// (áspero 30min, perfeito 1h, rutilado 2h); combinar 3 DOBRA
+// (1h/2h/4h). Remoção mantém o tempo dela.
+export const FUSION_COMBINE_MS = { ...LAPIDATION_REMOVAL_MS };
+export const fusionCombineMs = (quality, count = 2) =>
+  (FUSION_COMBINE_MS[quality] || FUSION_COMBINE_MS.aspero)
+  * (Number(count) === 3 ? 2 : 1);
+// Áspero sem nenhuma modificação gasto numa fila adianta 30min.
+export const ROUGH_ACCELERATE_MS = 30 * 60000;
+export const qualityRank = quality => CRYSTAL_QUALITIES.indexOf(quality);
 export const BERLOQUE_CONTEXT_FACTOR = 0.5;
 // Assumido: quentes/frias pra fusão de variantes.
 export const FUSION_WARM_COLORS = ["vermelho", "laranja", "amarelo"];
@@ -141,6 +194,156 @@ export function normalizeLapidationVault(vault) {
     if (match)
       vault.fragmentSeq = Math.max(Number(vault.fragmentSeq) || 0, Number(match[1]));
   }
+  // Remoções em andamento: cristal ocupado até o relógio zerar.
+  if (!Array.isArray(vault.lapidationJobs)) vault.lapidationJobs = [];
+  const jobSeen = new Set();
+  vault.lapidationJobs = vault.lapidationJobs.flatMap(raw => {
+    if (!raw || typeof raw !== "object") return [];
+    if (!["perfuracao", "purificacao"].includes(raw.action)) return [];
+    if (typeof raw.crystalUid !== "string" || !raw.crystalUid) return [];
+    if (!vault.crystalItems.some(c => c.uid === raw.crystalUid)) return [];
+    if (jobSeen.has(raw.crystalUid)) return [];
+    const slotIndex = Math.floor(Number(raw.slotIndex));
+    if (!Number.isFinite(slotIndex) || slotIndex < 0) return [];
+    jobSeen.add(raw.crystalUid);
+    // Reusa o objeto (referência de quem chamou continua valendo).
+    Object.assign(raw, {
+      uid: typeof raw.uid === "string" && raw.uid ? raw.uid : null,
+      slotIndex,
+      waiting: raw.waiting === true,
+      enqueuedAt: Number(raw.enqueuedAt) || Number(raw.startedAt) || 0,
+      durationMs: Number(raw.durationMs) > 0 ? Number(raw.durationMs) : null,
+      startedAt: Number(raw.startedAt) || 0,
+      readyAt: Number(raw.readyAt) || 0,
+      cost: Math.max(0, Math.floor(Number(raw.cost) || 0))
+    });
+    return [raw];
+  });
+  for (const job of vault.lapidationJobs) {
+    if (!job.uid) job.uid = nextLapidationJobUid(vault);
+    const match = /^lapidacao#(\d+)$/.exec(job.uid);
+    if (match) vault.lapidationJobSeq =
+      Math.max(Number(vault.lapidationJobSeq) || 0, Number(match[1]));
+  }
+  // Cilindros de fusão permanentes (save antigo não tem nenhum:
+  // combinar fica bloqueado até fabricar o primeiro — nada é
+  // concedido de graça na migração). Job de combinação guarda os
+  // ingredientes consumidos e o cristal filho já sorteado; ele só
+  // entra no estoque quando o relógio zera.
+  if (!Array.isArray(vault.fusionCylinders)) vault.fusionCylinders = [];
+  if (!vault.biomeMat || typeof vault.biomeMat !== "object"
+      || Array.isArray(vault.biomeMat)) vault.biomeMat = {};
+  const cylinderSeen = new Set();
+  vault.fusionCylinders = vault.fusionCylinders.flatMap(raw => {
+    if (!raw || typeof raw !== "object") return [];
+    if (!CRYSTAL_QUALITIES.includes(raw.quality)) return [];
+    let uid = typeof raw.uid === "string" && raw.uid ? raw.uid : null;
+    if (!uid || cylinderSeen.has(uid)) uid = nextCylinderUid(vault, cylinderSeen);
+    cylinderSeen.add(uid);
+    // Reusa o objeto: quem guardou a referência (tela/teste) vê
+    // o estado novo depois de normalizar de novo.
+    const cylinder = raw;
+    cylinder.uid = uid;
+    cylinder.waiting = raw.waiting === true;
+    cylinder.enqueuedAt = Number(raw.enqueuedAt) || Number(raw.startedAt) || 0;
+    cylinder.buildDurationMs = Number(raw.buildDurationMs) > 0
+      ? Number(raw.buildDurationMs) : FUSION_CYLINDER_BUILD_MS;
+    cylinder.startedAt = Number(raw.startedAt) || 0;
+    cylinder.readyAt = Number(raw.readyAt) || 0;
+    cylinder.ready = !cylinder.waiting
+      && (raw.ready === true || !(Number(raw.readyAt) > 0));
+    cylinder.biomes = Array.isArray(raw.biomes)
+      ? raw.biomes.filter(b => typeof b === "string" && b).slice(0, 2) : [];
+    const rawJob = raw.job;
+    cylinder.job = null;
+    const job = rawJob;
+    if (job && typeof job === "object"
+        && Array.isArray(job.ingredients) && job.child
+        && typeof job.child === "object") {
+      cylinder.job = job;
+      Object.assign(job, {
+        uid: typeof job.uid === "string" && job.uid ? job.uid : `combinacao#${uid}`,
+        waiting: job.waiting === true,
+        enqueuedAt: Number(job.enqueuedAt) || Number(job.startedAt) || 0,
+        durationMs: Number(job.durationMs) > 0 ? Number(job.durationMs) : null,
+        startedAt: Number(job.startedAt) || 0,
+        readyAt: Number(job.readyAt) || 0,
+        cost: Math.max(0, Math.floor(Number(job.cost) || 0)),
+        kind: typeof job.kind === "string" ? job.kind : null,
+        path: typeof job.path === "string" ? job.path : null,
+        ingredientQuality: CRYSTAL_QUALITIES.includes(job.ingredientQuality)
+          ? job.ingredientQuality : raw.quality,
+        ingredients: job.ingredients.map(c => normalizeCrystal(c)),
+        child: normalizeCrystal(job.child),
+        divergent: Array.isArray(job.divergent) ? job.divergent : [],
+        inheritanceWeights: job.inheritanceWeights || null,
+        inheritanceChances: job.inheritanceChances || null
+      });
+    } else if (job && typeof job === "object"
+        && Array.isArray(job.ingredients)) {
+      // Job corrompido (sem filho): devolve os ingredientes ao
+      // estoque em vez de sumir com eles.
+      const stockUids = new Set(vault.crystalItems.map(c => c.uid));
+      for (const rawIngredient of job.ingredients) {
+        const ingredient = normalizeCrystal(rawIngredient);
+        if (ingredient.uid && !stockUids.has(ingredient.uid)) {
+          vault.crystalItems.push(ingredient);
+          stockUids.add(ingredient.uid);
+        }
+      }
+      syncCrystalCounts(vault);
+    }
+    return [cylinder];
+  });
+  for (const uid of cylinderSeen) {
+    const match = /^cilindro#(\d+)$/.exec(uid);
+    if (match) vault.fusionCylinderSeq =
+      Math.max(Number(vault.fusionCylinderSeq) || 0, Number(match[1]));
+  }
+  // Combinações esperando na fila por piloto (ainda sem cilindro
+  // atribuído): ingredientes e filho já sorteados, igual ao job
+  // dentro do cilindro. Job corrompido devolve os ingredientes.
+  if (!Array.isArray(vault.fusionQueue)) vault.fusionQueue = [];
+  vault.fusionQueue = vault.fusionQueue.flatMap(raw => {
+    if (!raw || typeof raw !== "object") return [];
+    if (!Array.isArray(raw.ingredients)) return [];
+    if (!raw.child || typeof raw.child !== "object") {
+      const stockUids = new Set(vault.crystalItems.map(c => c.uid));
+      for (const rawIngredient of raw.ingredients) {
+        const ingredient = normalizeCrystal(rawIngredient);
+        if (ingredient.uid && !stockUids.has(ingredient.uid)) {
+          vault.crystalItems.push(ingredient);
+          stockUids.add(ingredient.uid);
+        }
+      }
+      syncCrystalCounts(vault);
+      return [];
+    }
+    Object.assign(raw, {
+      uid: typeof raw.uid === "string" && raw.uid ? raw.uid : null,
+      waiting: true,
+      enqueuedAt: Number(raw.enqueuedAt) || Number(raw.startedAt) || 0,
+      durationMs: Number(raw.durationMs) > 0 ? Number(raw.durationMs) : null,
+      startedAt: 0, readyAt: 0,
+      cost: Math.max(0, Math.floor(Number(raw.cost) || 0)),
+      kind: typeof raw.kind === "string" ? raw.kind : null,
+      path: typeof raw.path === "string" ? raw.path : null,
+      ingredientQuality: CRYSTAL_QUALITIES.includes(raw.ingredientQuality)
+        ? raw.ingredientQuality : "aspero",
+      ingredients: raw.ingredients.map(c => normalizeCrystal(c)),
+      child: normalizeCrystal(raw.child),
+      divergent: Array.isArray(raw.divergent) ? raw.divergent : [],
+      inheritanceWeights: raw.inheritanceWeights || null,
+      inheritanceChances: raw.inheritanceChances || null,
+      preferredCylinderUid: typeof raw.preferredCylinderUid === "string"
+        ? raw.preferredCylinderUid : null
+    });
+    if (!raw.uid) {
+      vault.fusionJobSeq = (Number(vault.fusionJobSeq) || 0) + 1;
+      raw.uid = `combinacao#${vault.fusionJobSeq}`;
+    }
+    return [raw];
+  });
   // Sequências de uid acompanham o que já existe no save.
   for (const uid of seen) {
     const match = /^(perola|gema)#(\d+)$/.exec(uid);
@@ -149,6 +352,81 @@ export function normalizeLapidationVault(vault) {
     vault[field] = Math.max(Number(vault[field]) || 0, Number(match[2]));
   }
   return vault;
+}
+
+function nextLapidationJobUid(vault) {
+  vault.lapidationJobSeq = (Number(vault.lapidationJobSeq) || 0) + 1;
+  return `lapidacao#${vault.lapidationJobSeq}`;
+}
+function nextCylinderUid(vault, seen = new Set()) {
+  let uid;
+  do {
+    vault.fusionCylinderSeq = (Number(vault.fusionCylinderSeq) || 0) + 1;
+    uid = `cilindro#${vault.fusionCylinderSeq}`;
+  } while (seen.has(uid));
+  return uid;
+}
+export const lapidationJobFor = (vault, crystalUid) =>
+  (vault.lapidationJobs || []).find(job => job.crystalUid === crystalUid) || null;
+
+// ===== Fila por piloto (Ygor 2026-12-28) =====
+// Pilotos são desbloqueados na campanha; cada piloto disponível é
+// UMA vaga na fila de trabalhos da lapidação (remoção, combinação
+// e fabricação de cilindro). NÃO roda em paralelo: 1 executando e
+// o resto esperando. Com 1 piloto: uma coisa fazendo, nada
+// esperando (a segunda é recusada). Com o 2º piloto: uma fazendo
+// e outra esperando, começando sozinha quando a primeira termina.
+// Hoje só existe 1 piloto no código: a contagem lê do save
+// (unlockedPilots / pilotCount / unlockedPilotCount), default 1,
+// sem inventar campanha.
+export function unlockedPilotCount(vault) {
+  if (Array.isArray(vault?.unlockedPilots))
+    return Math.max(1, vault.unlockedPilots.length);
+  const n = Math.floor(Number(vault?.pilotCount
+    ?? vault?.unlockedPilotCount) || 0);
+  return Math.max(1, n || 1);
+}
+export const lapidationQueueCapacity = vault => unlockedPilotCount(vault);
+
+// Trabalhos da lapidação em andamento ou esperando, em ordem de
+// entrada. kind: "remocao" | "combinacao" | "cilindro" (fabricar).
+export function lapidationWorkQueue(vault) {
+  const work = [];
+  for (const job of vault.lapidationJobs || [])
+    work.push({ kind: "remocao", job, waiting: job.waiting === true,
+      enqueuedAt: Number(job.enqueuedAt) || Number(job.startedAt) || 0 });
+  for (const cylinder of vault.fusionCylinders || []) {
+    if (!cylinder.ready)
+      work.push({ kind: "cilindro", cylinder,
+        waiting: cylinder.waiting === true,
+        enqueuedAt: Number(cylinder.enqueuedAt)
+          || Number(cylinder.startedAt) || 0 });
+    if (cylinder.job)
+      work.push({ kind: "combinacao", cylinder, job: cylinder.job,
+        waiting: cylinder.job.waiting === true,
+        enqueuedAt: Number(cylinder.job.enqueuedAt)
+          || Number(cylinder.job.startedAt) || 0 });
+  }
+  for (const job of vault.fusionQueue || [])
+    work.push({ kind: "combinacao", job, waiting: true,
+      enqueuedAt: Number(job.enqueuedAt) || 0 });
+  return work.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+}
+const executingWork = vault =>
+  lapidationWorkQueue(vault).filter(entry => !entry.waiting);
+
+// Pode entrar trabalho novo? Vagas = pilotos desbloqueados.
+// Devolve { ok, waiting } — waiting=true quando já há um
+// executando e este vai esperar na fila.
+export function lapidationQueueSlot(vault) {
+  const capacity = lapidationQueueCapacity(vault);
+  const work = lapidationWorkQueue(vault);
+  if (work.length >= capacity)
+    return fail("fila-cheia",
+      capacity <= 1
+        ? "só há 1 piloto: uma coisa por vez na lapidação, sem fila de espera. Desbloqueie outro piloto na campanha pra enfileirar."
+        : `fila da lapidação cheia: ${capacity} vagas (1 por piloto desbloqueado), espera uma terminar.`);
+  return { ok: true, capacity, waiting: work.some(entry => !entry.waiting) };
 }
 
 // Fragmento = potência removida guardada, esperando virar pérola
@@ -176,11 +454,17 @@ function nextFragmentUid(vault, seen = new Set()) {
   return uid;
 }
 // Guarda a potência que saiu do cristal como fragmento no estoque.
-function stashRemovedPotency(vault, crystal, letter, origin) {
+function stashRemovedPotency(vault, crystal, letter, origin, slot = null) {
   const fragment = {
-    uid: nextFragmentUid(vault), color: crystal.color,
+    uid: nextFragmentUid(vault),
+    // Perfurar a potência divergente: a parte sai na cor do pai e
+    // com a força dela (base ×1,5 + bônus do momento).
+    color: slotDivergentColor(slot) || crystal.color,
     quality: crystal.quality, letter,
-    powerMult: deriveCrystalPowerMult(crystal),
+    powerMult: slot
+      ? crystalSlotPotencyPct(crystal, slot)
+        / CRYSTAL_QUALITY_RULE[crystal.quality].pct
+      : deriveCrystalPowerMult(crystal),
     origin, fromCrystalUid: crystal.uid, novo: true
   };
   // Parte recém-removida aparece primeiro na aba (Ygor 2026-12-27).
@@ -220,6 +504,9 @@ export function canLapidate(crystal) {
 // com motivo próprio. Devolve a referência viva em crystalItems.
 function findStockCrystal(vault, uid) {
   normalizeLapidationVault(vault);
+  if (lapidationJobFor(vault, uid))
+    return fail("ocupado",
+      "cristal ocupado numa remoção em andamento: espera terminar ou acelera com Mat");
   if (usedCrystalUids(vault).has(uid))
     return fail("indisponivel",
       "cristal aplicado ou reservado na fabricação: tire do item antes de lapidar");
@@ -253,23 +540,461 @@ function letterSlot(crystal, slotIndex) {
 // Perfurar: remove a potência e abre o furo redondo "o". Não nasce
 // pérola/gema daqui (coisas separadas): a potência removida fica
 // guardada como fragmento pra transformar depois na aba de partes.
-export function perforate(vault, uid, slotIndex) {
+function startRemoval(vault, uid, slotIndex, action, options = {}) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
   const counters = crystalModCounters(crystal);
-  if (counters.perfuracao >= LAPIDATION_LIMITS.perfuracao)
-    return fail("limite-perfuracao",
-      `dá pra perfurar no máximo ${LAPIDATION_LIMITS.perfuracao} vezes o mesmo cristal`);
+  if (counters[action] >= LAPIDATION_LIMITS[action])
+    return fail(`limite-${action}`,
+      action === "perfuracao"
+        ? `dá pra perfurar no máximo ${LAPIDATION_LIMITS.perfuracao} vezes o mesmo cristal`
+        : `dá pra purificar no máximo ${LAPIDATION_LIMITS.purificacao} vezes o mesmo cristal`);
   const target = letterSlot(crystal, slotIndex);
   if (!target.ok) return target;
-  const cost = LAPIDATION_COSTS.perfuracao[crystal.quality];
+  // Fila por piloto: sem vaga livre recusa sem cobrar nada.
+  const slot = lapidationQueueSlot(vault);
+  if (!slot.ok) return slot;
+  const cost = LAPIDATION_COSTS[action][crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
-  const fragment = stashRemovedPotency(vault, crystal, target.slot.letter, "perfuracao");
-  crystal.slots[slotIndex] = { hole: "o", socketed: null };
-  crystal.mods = { ...crystal.mods, perfuracao: counters.perfuracao + 1 };
-  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
+  const now = Number(options.now) || Date.now();
+  const durationMs = LAPIDATION_REMOVAL_MS[crystal.quality];
+  const job = {
+    uid: nextLapidationJobUid(vault), crystalUid: crystal.uid,
+    action, slotIndex, waiting: slot.waiting, enqueuedAt: now, durationMs,
+    startedAt: slot.waiting ? 0 : now,
+    readyAt: slot.waiting ? 0 : now + durationMs, cost
+  };
+  vault.lapidationJobs.push(job);
+  return { ok: true, queued: true, waiting: slot.waiting, cost, durationMs,
+    readyAt: job.readyAt, job, crystal };
+}
+
+// Perfurar/purificar não é instantâneo: entra na fila de remoção e
+// o cristal fica ocupado até readyAt (ou até acelerar com Mat).
+export function perforate(vault, uid, slotIndex, options = {}) {
+  return startRemoval(vault, uid, slotIndex, "perfuracao", options);
+}
+export function purify(vault, uid, slotIndex, options = {}) {
+  return startRemoval(vault, uid, slotIndex, "purificacao", options);
+}
+
+function applyRemoval(vault, job, rng) {
+  const crystal = vault.crystalItems.find(c => c.uid === job.crystalUid);
+  if (!crystal) return fail("nao-encontrado", "cristal não está no estoque");
+  const check = canLapidate(crystal);
+  if (!check.ok) return check;
+  const counters = crystalModCounters(crystal);
+  if (counters[job.action] >= LAPIDATION_LIMITS[job.action])
+    return fail(`limite-${job.action}`, "limite dessa remoção já atingido");
+  const target = letterSlot(crystal, job.slotIndex);
+  if (!target.ok) return target;
+  if (job.action === "perfuracao") {
+    const fragment = stashRemovedPotency(vault, crystal,
+      target.slot.letter, "perfuracao", target.slot);
+    crystal.slots[job.slotIndex] = { hole: "o", socketed: null };
+    crystal.mods = { ...crystal.mods, perfuracao: counters.perfuracao + 1 };
+    return { ok: true, action: job.action, cost: job.cost, fragment,
+      crystal: commitCrystal(vault, crystal) };
+  }
+  const lostLetter = target.slot.letter;
+  // Todas as restantes melhoram pelo mesmo valor sorteado
+  // (+5 a +10, uma casa decimal) — inclusive a divergente.
+  const roll = Math.min(0.999999, Math.max(0, Number(rng()) || 0));
+  const bonusRoll = Math.round((5 + roll * 5) * 10) / 10;
+  crystal.purifyBonusPct = Math.round(
+    (crystalBonusPct(crystal) + bonusRoll) * 10) / 10;
+  crystal.slots[job.slotIndex] = { hole: "-", socketed: null };
+  crystal.mods = { ...crystal.mods, purificacao: counters.purificacao + 1 };
+  return { ok: true, action: job.action, cost: job.cost, lostLetter,
+    bonusRoll, crystal: commitCrystal(vault, crystal) };
+}
+
+// Aplica as remoções vencidas (e avança a fila por piloto: o
+// próximo esperando começa sozinho). Job que não dá mais pra
+// aplicar (save mexido na mão) devolve o custo e sai da fila.
+export function completeLapidationJobs(vault, now = Date.now(),
+  rng = Math.random) {
+  return advanceLapidationQueue(vault, now, rng).removals;
+}
+
+// Acelerar igual à fabricação: 1000 Mat = -1h. Se zerar, aplica já.
+export function accelerateLapidationJob(vault, jobUid,
+  now = Date.now(), rng = Math.random) {
+  normalizeLapidationVault(vault);
+  const job = vault.lapidationJobs.find(j => j.uid === jobUid);
+  if (!job) return fail("nao-encontrado", "essa remoção não está em andamento");
+  if (job.waiting)
+    return fail("na-fila", "essa remoção ainda está esperando na fila: só dá pra acelerar a que está executando");
+  const chargeError = charge(vault, LAPIDATION_ACCELERATE_MAT);
+  if (chargeError) return chargeError;
+  job.readyAt -= LAPIDATION_ACCELERATE_MS;
+  const completed = completeLapidationJobs(vault, now, rng)
+    .find(entry => entry.job.uid === jobUid) || null;
+  return { ok: true, cost: LAPIDATION_ACCELERATE_MAT, job,
+    readyAt: job.readyAt, completed };
+}
+
+// ===== Cilindros de fusão =====
+// Estado derivado do relógio: fabricando (readyAt no futuro),
+// ocupado (combinação em andamento) ou livre. Permanente: depois
+// de pronto nunca some nem gasta.
+export function fusionCylinderStatus(cylinder, now = Date.now()) {
+  if (!cylinder) return "inexistente";
+  if (cylinder.waiting || cylinder.job?.waiting) return "na-fila";
+  if (!cylinder.ready && (Number(cylinder.readyAt) || 0) > now)
+    return "fabricando";
+  if (cylinder.job) return "ocupado";
+  if (!cylinder.ready) return "fabricando";
+  return "livre";
+}
+export function fusionCylinderTimerAt(cylinder, now = Date.now()) {
+  const status = fusionCylinderStatus(cylinder, now);
+  if (status === "fabricando") return Number(cylinder.readyAt) || 0;
+  if (status === "ocupado") return Number(cylinder.job.readyAt) || 0;
+  return null;
+}
+
+// Tem cilindro livre pra combinar essa qualidade? Prefere o de
+// menor qualidade suficiente (não gasta o rutilado numa
+// combinação áspera se há um áspero livre), depois o mais antigo.
+export function fusionCylinderAvailability(vault, quality, now = Date.now()) {
+  normalizeLapidationVault(vault);
+  const cylinders = vault.fusionCylinders;
+  const sufficient = cylinders
+    .filter(c => qualityRank(c.quality) >= qualityRank(quality));
+  const free = sufficient
+    .filter(c => fusionCylinderStatus(c, now) === "livre")
+    .sort((a, b) => qualityRank(a.quality) - qualityRank(b.quality)
+      || (a.startedAt || 0) - (b.startedAt || 0));
+  if (free.length) return { ok: true, cylinder: free[0] };
+  const label = CRYSTAL_QUALITY_LABEL[quality] || quality;
+  if (!cylinders.length)
+    return fail("sem-cilindro",
+      `combinar exige um cilindro de fusão: fabrique um de qualidade ${label} ou maior`);
+  if (!sufficient.length)
+    return fail("cilindro-qualidade",
+      `nenhum cilindro alcança ${label}: o cilindro só combina a qualidade dele ou inferior`);
+  if (sufficient.some(c => ["fabricando", "na-fila"]
+      .includes(fusionCylinderStatus(c, now))))
+    return fail("cilindro-fabricando",
+      `o cilindro pra ${label} ainda está fabricando: espera ficar pronto ou acelera`);
+  return fail("cilindro-ocupado",
+    `cilindro ocupado combinando: espera liberar, acelera ou usa outro cilindro`);
+}
+export const freeFusionCylinder = (vault, quality, now = Date.now()) =>
+  fusionCylinderAvailability(vault, quality, now).cylinder || null;
+
+// Fabricar cilindro: 3000 Mat genérico + 1000 de material de um
+// bioma + 1000 de outro bioma (5000 no total) + 6 cristais
+// escolhidos da qualidade do cilindro. Tudo validado antes de
+// debitar qualquer coisa — recusa não consome nada. Cristal com
+// pérola/gema engastada não entra (não destrói o engaste);
+// polido pode ser consumido como material, é escolha do jogador.
+export function buildFusionCylinder(vault,
+  { quality, crystalUids, biomes, now = Date.now() } = {}) {
+  normalizeLapidationVault(vault);
+  if (!CRYSTAL_QUALITIES.includes(quality))
+    return fail("qualidade-invalida", "escolha a qualidade do cilindro");
+  const cost = FUSION_CYLINDER_COST;
+  if (!Array.isArray(crystalUids) || crystalUids.length !== cost.crystals
+      || new Set(crystalUids).size !== cost.crystals)
+    return fail("quantidade-invalida",
+      `fabricar o cilindro consome ${cost.crystals} cristais ${CRYSTAL_QUALITY_LABEL[quality]}s escolhidos`);
+  if (!Array.isArray(biomes) || biomes.length !== cost.biomeCount
+      || new Set(biomes).size !== cost.biomeCount
+      || biomes.some(b => typeof b !== "string" || !b))
+    return fail("biomas-invalidos",
+      `escolha ${cost.biomeCount} biomas diferentes (${cost.biomeMatEach} de material de cada um)`);
+  const used = usedCrystalUids(vault);
+  const crystals = [];
+  for (const uid of crystalUids) {
+    const crystal = vault.crystalItems.find(c => c.uid === uid);
+    if (!crystal || used.has(uid))
+      return fail("indisponivel",
+        "cristal aplicado, reservado ou fora do estoque não vira cilindro");
+    if (crystal.quality !== quality)
+      return fail("qualidade-diferente",
+        `os ${cost.crystals} cristais precisam ser ${CRYSTAL_QUALITY_LABEL[quality]}s, igual ao cilindro`);
+    if (crystal.revealed === false)
+      return fail("nao-revelado", "cristal ainda não revelado não vira cilindro");
+    if (crystal.slots.some(slot => slot.socketed))
+      return fail("com-engaste",
+        "cristal com pérola/gema engastada não vira cilindro: quebre o engaste antes (a peça se perde)");
+    crystals.push(crystal);
+  }
+  if (!Number.isFinite(vault.mat) || vault.mat < cost.genericMat)
+    return fail("sem-mat",
+      `Mat genérico insuficiente: precisa de ${cost.genericMat}, tem ${Math.floor(vault.mat || 0)}`);
+  for (const biome of biomes) {
+    const have = Math.floor(Number(vault.biomeMat[biome]) || 0);
+    if (have < cost.biomeMatEach)
+      return fail("sem-material-bioma",
+        `material de bioma insuficiente: precisa de ${cost.biomeMatEach} de cada um dos dois biomas escolhidos`);
+  }
+  // Fila por piloto: sem vaga livre recusa sem consumir nada.
+  const slot = lapidationQueueSlot(vault);
+  if (!slot.ok) return slot;
+  vault.mat -= cost.genericMat;
+  for (const biome of biomes) vault.biomeMat[biome] -= cost.biomeMatEach;
+  vault.crystalItems = vault.crystalItems
+    .filter(c => !crystalUids.includes(c.uid));
+  syncCrystalCounts(vault);
+  const cylinder = {
+    uid: nextCylinderUid(vault), quality,
+    waiting: slot.waiting, enqueuedAt: now,
+    buildDurationMs: FUSION_CYLINDER_BUILD_MS,
+    startedAt: slot.waiting ? 0 : now,
+    readyAt: slot.waiting ? 0 : now + FUSION_CYLINDER_BUILD_MS,
+    ready: false, biomes: [...biomes], job: null
+  };
+  vault.fusionCylinders.push(cylinder);
+  return { ok: true, waiting: slot.waiting, cylinder, cost: { ...cost },
+    durationMs: FUSION_CYLINDER_BUILD_MS, readyAt: cylinder.readyAt,
+    consumed: [...crystalUids],
+    consumedCrystals: crystals.map(c => structuredClone(c)) };
+}
+
+// Avança a fila por piloto: conclui o que venceu (remoção,
+// cilindro fabricado, combinação) e promove o próximo esperando,
+// que começa sozinho no instante em que o anterior terminou
+// (tempo offline conta). Só 1 executa por vez; trabalhos antigos
+// em paralelo terminam nos relógios deles e a fila só promove
+// quando nenhum estiver executando.
+function promoteNextLapidationWork(vault, startAt) {
+  const waiting = lapidationWorkQueue(vault).filter(e => e.waiting);
+  for (const entry of waiting) {
+    if (entry.kind === "remocao") {
+      const job = entry.job;
+      const crystal = vault.crystalItems.find(c => c.uid === job.crystalUid);
+      const duration = Number(job.durationMs) > 0 ? Number(job.durationMs)
+        : LAPIDATION_REMOVAL_MS[crystal?.quality] || LAPIDATION_REMOVAL_MS.aspero;
+      job.waiting = false; job.startedAt = startAt;
+      job.readyAt = startAt + duration;
+      return entry;
+    }
+    if (entry.kind === "cilindro") {
+      const cylinder = entry.cylinder;
+      cylinder.waiting = false; cylinder.startedAt = startAt;
+      cylinder.readyAt = startAt
+        + (Number(cylinder.buildDurationMs) || FUSION_CYLINDER_BUILD_MS);
+      return entry;
+    }
+    // Combinação esperando: precisa de cilindro livre suficiente.
+    if (entry.cylinder) { // job já dentro de um cilindro (save antigo)
+      const job = entry.job;
+      job.waiting = false; job.startedAt = startAt;
+      job.readyAt = startAt + (Number(job.durationMs) > 0
+        ? Number(job.durationMs)
+        : fusionCombineMs(job.ingredientQuality, job.ingredients?.length));
+      return entry;
+    }
+    const job = entry.job;
+    const cylinder = vault.fusionCylinders
+      .filter(c => c.ready && !c.job
+        && (!job.preferredCylinderUid || c.uid === job.preferredCylinderUid)
+        && qualityRank(c.quality) >= qualityRank(job.ingredientQuality))
+      .sort((a, b) => qualityRank(a.quality) - qualityRank(b.quality)
+        || (a.startedAt || 0) - (b.startedAt || 0))[0];
+    if (!cylinder) continue; // espera um cilindro liberar/fabricar
+    vault.fusionQueue = vault.fusionQueue.filter(j => j.uid !== job.uid);
+    job.waiting = false; job.startedAt = startAt;
+    job.readyAt = startAt + (Number(job.durationMs) > 0
+      ? Number(job.durationMs)
+      : fusionCombineMs(job.ingredientQuality, job.ingredients?.length));
+    cylinder.job = job;
+    return { ...entry, cylinder };
+  }
+  return null;
+}
+
+function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
+  normalizeLapidationVault(vault);
+  const removals = [], built = [], combinations = [];
+  for (let guard = 0; guard < 200; guard++) {
+    const due = [];
+    for (const job of vault.lapidationJobs)
+      if (!job.waiting && job.readyAt <= now)
+        due.push({ kind: "remocao", job, readyAt: job.readyAt });
+    for (const cylinder of vault.fusionCylinders) {
+      if (!cylinder.ready && !cylinder.waiting && cylinder.readyAt <= now)
+        due.push({ kind: "cilindro", cylinder, readyAt: cylinder.readyAt });
+      const job = cylinder.job;
+      if (job && !job.waiting && job.readyAt <= now)
+        due.push({ kind: "combinacao", cylinder, job, readyAt: job.readyAt });
+    }
+    due.sort((a, b) => a.readyAt - b.readyAt);
+    if (!due.length) {
+      // Nada vencido: se ninguém está executando, o próximo da
+      // fila começa agora (ex.: acelerou o anterior até zerar).
+      if (!executingWork(vault).length
+          && promoteNextLapidationWork(vault, now)) continue;
+      break;
+    }
+    const entry = due[0];
+    if (entry.kind === "remocao") {
+      vault.lapidationJobs = vault.lapidationJobs
+        .filter(j => j.uid !== entry.job.uid);
+      const result = applyRemoval(vault, entry.job, rng);
+      if (!result.ok)
+        vault.mat = (Number(vault.mat) || 0) + entry.job.cost;
+      removals.push({ job: entry.job, ...result });
+    } else if (entry.kind === "cilindro") {
+      entry.cylinder.ready = true;
+      built.push(entry.cylinder);
+    } else {
+      const { cylinder, job } = entry;
+      cylinder.job = null;
+      const child = normalizeCrystal(job.child, vault);
+      if (!vault.crystalItems.some(c => c.uid === child.uid))
+        vault.crystalItems.push(child);
+      syncCrystalCounts(vault);
+      combinations.push({ ok: true, job, cylinder,
+        cylinderUid: cylinder.uid, crystal: child,
+        divergent: job.divergent || [],
+        consumed: job.ingredients.map(c => c.uid),
+        consumedCrystals: job.ingredients.map(c => structuredClone(c)),
+        kind: job.kind, cost: job.cost,
+        inheritanceWeights: job.inheritanceWeights,
+        inheritanceChances: job.inheritanceChances });
+    }
+    // O próximo esperando começa quando este terminou.
+    if (!executingWork(vault).length)
+      promoteNextLapidationWork(vault, entry.readyAt || now);
+  }
+  return { removals, built, combinations };
+}
+
+// Conclui o que venceu: cilindro fabricado vira "pronto" (uma vez,
+// pra tela avisar) e combinação pronta entrega o cristal filho ao
+// estoque e libera o cilindro. Também avança a fila por piloto.
+export function completeFusionCylinders(vault, now = Date.now()) {
+  const { built, combinations } = advanceLapidationQueue(vault, now);
+  return { built, combinations };
+}
+export const completeFusionJobs = (vault, now = Date.now()) =>
+  completeFusionCylinders(vault, now).combinations;
+
+// Acelerar cilindro igual à fabricação: 1000 Mat = -1h, no timer
+// que estiver correndo (fabricando ou combinando). Zerar conclui.
+export function accelerateFusionCylinder(vault, cylinderUid,
+  now = Date.now()) {
+  normalizeLapidationVault(vault);
+  completeFusionCylinders(vault, now);
+  const cylinder = vault.fusionCylinders.find(c => c.uid === cylinderUid);
+  if (!cylinder) return fail("nao-encontrado", "esse cilindro não existe");
+  const status = fusionCylinderStatus(cylinder, now);
+  if (status === "livre")
+    return fail("cilindro-livre", "esse cilindro já está livre, sem fila pra adiantar");
+  if (status === "na-fila")
+    return fail("na-fila", "esse cilindro ainda está esperando na fila: só dá pra acelerar o trabalho que está executando");
+  const chargeError = charge(vault, LAPIDATION_ACCELERATE_MAT);
+  if (chargeError) return chargeError;
+  if (status === "fabricando") cylinder.readyAt -= LAPIDATION_ACCELERATE_MS;
+  else cylinder.job.readyAt -= LAPIDATION_ACCELERATE_MS;
+  const done = completeFusionCylinders(vault, now);
+  return { ok: true, cost: LAPIDATION_ACCELERATE_MAT, cylinder,
+    status, readyAt: status === "fabricando"
+      ? cylinder.readyAt : cylinder.job?.readyAt ?? now,
+    built: done.built.find(c => c.uid === cylinderUid) || null,
+    completed: done.combinations
+      .find(entry => entry.cylinderUid === cylinderUid) || null };
+}
+
+// ===== Áspero sem modificação adianta fila em 30min =====
+// "Sem nenhuma modificação" = áspero revelado, sem contador de
+// modificação (perfuração/purificação/refino/berloque/origem de
+// combinação/polimento), sem furo, sem engaste, sem potência
+// divergente e sem bônus de purificação. Cristal novo (recém-
+// ganho, ainda não visto) conta como sem modificação. Nome dado
+// pelo jogador não é modificação do cristal e não bloqueia.
+export function isUnmodifiedRoughCrystal(crystal) {
+  if (!crystal || typeof crystal !== "object") return false;
+  const c = normalizeCrystal(crystal);
+  return c.quality === "aspero" && c.revealed !== false
+    && crystalModCount(c) === 0
+    && !isDivergentCrystal(c)
+    && !(Number(c.purifyBonusPct) > 0)
+    && c.slots.length === CRYSTAL_QUALITY_RULE.aspero.potencies
+    && c.slots.every(slot => slot.letter && !slot.socketed && !slot.hole);
+}
+export function listRoughAccelerators(vault) {
+  normalizeLapidationVault(vault);
+  const used = usedCrystalUids(vault);
+  return vault.crystalItems.filter(c =>
+    !used.has(c.uid) && isUnmodifiedRoughCrystal(c));
+}
+
+// Gasta um áspero sem modificação pra adiantar 30min de uma fila:
+// { kind: "remocao", jobUid } (perfuração/purificação),
+// { kind: "cilindro", cylinderUid } (fabricando ou combinando) ou
+// { kind: "fabricacao", jobUid } (fila de fabricação do cofre).
+// Também aceita "remocao:<uid>" / "cilindro:<uid>" /
+// "fabricacao:<uid>". Fila inválida ou já pronta recusa SEM
+// consumir o cristal.
+export function accelerateWithRoughCrystal(vault, target, roughUid,
+  now = Date.now(), rng = Math.random) {
+  normalizeLapidationVault(vault);
+  const parsed = typeof target === "string"
+    ? { kind: target.split(":")[0],
+        jobUid: target.split(":").slice(1).join(":"),
+        cylinderUid: target.split(":").slice(1).join(":") }
+    : target || {};
+  const kind = { remocao: "remocao", lapidacao: "remocao",
+    cilindro: "cilindro", fabricacao: "fabricacao" }[parsed.kind];
+  if (!kind) return fail("fila-invalida", "fila desconhecida pra adiantar");
+  // Conclui o que já venceu antes de gastar cristal à toa.
+  completeFusionCylinders(vault, now);
+  completeLapidationJobs(vault, now, rng);
+  let timer = null, cylinder = null, job = null;
+  if (kind === "remocao") {
+    job = vault.lapidationJobs.find(j => j.uid === parsed.jobUid);
+    if (!job) return fail("nao-encontrado", "essa remoção não está em andamento");
+    if (job.waiting)
+      return fail("na-fila", "essa remoção ainda está esperando na fila: só dá pra adiantar a que está executando");
+    timer = job;
+  } else if (kind === "cilindro") {
+    cylinder = vault.fusionCylinders
+      .find(c => c.uid === (parsed.cylinderUid || parsed.jobUid));
+    if (!cylinder) return fail("nao-encontrado", "esse cilindro não existe");
+    const status = fusionCylinderStatus(cylinder, now);
+    if (status === "livre")
+      return fail("cilindro-livre", "esse cilindro já está livre, sem fila pra adiantar");
+    if (status === "na-fila")
+      return fail("na-fila", "esse cilindro ainda está esperando na fila: só dá pra adiantar o trabalho que está executando");
+    timer = status === "fabricando" ? cylinder : cylinder.job;
+    job = cylinder.job;
+  } else {
+    job = (vault.craftQueue || []).find(j => j && j.uid === parsed.jobUid);
+    if (!job) return fail("nao-encontrado", "essa fabricação não está na fila");
+    timer = job;
+  }
+  if (!(Number(timer.readyAt) > now))
+    return fail("ja-pronto", "essa fila já terminou: nada pra adiantar");
+  const rough = listRoughAccelerators(vault).find(c => c.uid === roughUid);
+  if (!rough)
+    return fail("aspero-invalido",
+      "só cristal áspero sem nenhuma modificação adianta fila");
+  vault.crystalItems = vault.crystalItems.filter(c => c.uid !== roughUid);
+  syncCrystalCounts(vault);
+  timer.readyAt -= ROUGH_ACCELERATE_MS;
+  let completed = null, built = null;
+  if (kind === "remocao")
+    completed = completeLapidationJobs(vault, now, rng)
+      .find(entry => entry.job.uid === job.uid) || null;
+  else if (kind === "cilindro") {
+    const done = completeFusionCylinders(vault, now);
+    built = done.built.find(c => c.uid === cylinder.uid) || null;
+    completed = done.combinations
+      .find(entry => entry.cylinderUid === cylinder.uid) || null;
+  }
+  // Fabricação: quem entrega é completeCraftQueue da tela; aqui só
+  // o relógio anda (readyAt pode ficar no passado = pronto).
+  return { ok: true, kind, consumed: roughUid,
+    consumedCrystal: structuredClone(rough),
+    advancedMs: ROUGH_ACCELERATE_MS, readyAt: timer.readyAt,
+    cylinder, job, built, completed };
 }
 
 // Porta de entrada de pérola/gema nova. A origem fechada pelo Ygor
@@ -291,27 +1016,6 @@ export function grantSocketedItem(vault, { kind, color, quality, letter, powerMu
   // aparecer de primeira na grade de encaixe (Ygor 2026-12-27).
   (kind === "perola" ? vault.pearls : vault.gems).unshift(item);
   return { ok: true, item };
-}
-
-export function purify(vault, uid, slotIndex) {
-  const found = findStockCrystal(vault, uid);
-  if (!found.ok) return found;
-  const { crystal } = found;
-  const counters = crystalModCounters(crystal);
-  if (counters.purificacao >= LAPIDATION_LIMITS.purificacao)
-    return fail("limite-purificacao",
-      `dá pra purificar no máximo ${LAPIDATION_LIMITS.purificacao} vezes o mesmo cristal`);
-  const target = letterSlot(crystal, slotIndex);
-  if (!target.ok) return target;
-  const cost = LAPIDATION_COSTS.purificacao[crystal.quality];
-  const chargeError = charge(vault, cost);
-  if (chargeError) return chargeError;
-  // Potência purificada é perdida pra sempre (Ygor 2026-12-27):
-  // nada vai pra aba de partes removidas.
-  const lostLetter = target.slot.letter;
-  crystal.slots[slotIndex] = { hole: "-", socketed: null };
-  crystal.mods = { ...crystal.mods, purificacao: counters.purificacao + 1 };
-  return { ok: true, cost, lostLetter, crystal: commitCrystal(vault, crystal) };
 }
 
 // ===== Aba de partes: fragmento vira pérola ou gema =====
@@ -355,7 +1059,7 @@ export function polish(vault, uid) {
   return { ok: true, cost, crystal: commitCrystal(vault, crystal) };
 }
 
-// ===== Engastar / desengastar =====
+// ===== Engastar (definitivo) / quebrar engaste =====
 // Slot "o" aceita pérola, slot "-" aceita gema. Grátis (assumido).
 export function socket(vault, uid, slotIndex, itemUid) {
   const found = findStockCrystal(vault, uid);
@@ -384,19 +1088,25 @@ export function socket(vault, uid, slotIndex, itemUid) {
   return { ok: true, cost: 0, crystal: commitCrystal(vault, crystal), item };
 }
 
-export function unsocket(vault, uid, slotIndex) {
+// Engaste é DEFINITIVO (Ygor 2026-12-28): pérola/gema engastada
+// NÃO volta pro estoque. Pra liberar o furo tem que QUEBRAR a
+// peça — ela e a potência dela se perdem pra sempre.
+export function unsocket() {
+  return fail("engaste-definitivo",
+    "engaste é definitivo: a peça não volta pro estoque. Pra liberar o furo, quebre a pérola/gema engastada — ela e a potência dela se perdem.");
+}
+export function breakSocketed(vault, uid, slotIndex) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
   const slot = crystal.slots[slotIndex];
   if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (!slot.socketed)
-    return fail("slot-vazio", "não tem nada encaixado aqui pra tirar");
-  const item = slot.socketed;
-  delete item.novo;
+    return fail("slot-vazio", "não tem nada encaixado aqui pra quebrar");
+  const broken = slot.socketed;
   crystal.slots[slotIndex] = { hole: slot.hole, socketed: null };
-  (item.kind === "perola" ? vault.pearls : vault.gems).push(item);
-  return { ok: true, cost: 0, crystal: commitCrystal(vault, crystal), item };
+  return { ok: true, cost: 0, broken,
+    crystal: commitCrystal(vault, crystal) };
 }
 
 // ===== Fusão =====
@@ -411,7 +1121,7 @@ export const PAINT_MIX = {
 export const paintMixColor = (a, b) =>
   PAINT_MIX[[a, b].sort().join("+")] || null;
 // Três funções com nomes próprios (Ygor 2026-12-27): Fusão (2,
-// tinta), Junção (3 cores perfeitas -> variante) e Ascendência
+// tinta), Junção (3 cores -> variante) e Ascendência
 // (3 iguais, mesma cor e qualidade -> qualidade maior).
 // "subir"/"misturar"/"melhoria" são nomes internos antigos de
 // ascendência/junção, aceitos como apelido.
@@ -420,9 +1130,8 @@ export const FUSION_PATH_KIND = { ascendencia: "subir", melhoria: "subir", junca
   subir: "subir", misturar: "misturar", tinta: "tinta" };
 // Qualidades permitidas por caminho (Ygor 2026-12-26): Fusão (2,
 // tinta) aceita áspero, perfeito e rutilado — sai na mesma
-// qualidade dos pais. Junção (3) aceita áspero e perfeito —
-// rutilado não entra, porque subiria além da qualidade máxima
-// (e misturar cores já pede 3 perfeitos).
+// qualidade dos pais. Junção (3) e ascendência aceitam áspero e
+// perfeito — rutilado não entra, já é a qualidade máxima.
 export const FUSION_QUALITIES = ["aspero", "perfeito", "rutilado"];
 export const JUNCTION_QUALITIES = ["aspero", "perfeito"];
 
@@ -430,21 +1139,21 @@ function fusionResult(crystals) {
   if (crystals.length === 2) {
     const [a, b] = crystals;
     if (a.quality !== b.quality)
-      return fail("qualidades-diferentes", "misturar como tinta pede 2 cristais da mesma qualidade");
+      return fail("qualidades-diferentes", "combinar 2 pede cristais da mesma qualidade");
     if (!FUSION_QUALITIES.includes(a.quality))
-      return fail("qualidade-invalida", "fusão aceita cristal áspero, perfeito ou rutilado");
+      return fail("qualidade-invalida", "combinar 2 aceita cristal áspero, perfeito ou rutilado");
     const color = paintMixColor(a.color, b.color);
     if (!color)
       return fail("combinacao-invalida",
-        "como tinta só mistura primária com primária diferente: azul+amarelo=verde, vermelho+azul=roxo, vermelho+amarelo=laranja");
+        "combinar 2 só mistura primária com primária diferente: azul+amarelo=verde, vermelho+azul=roxo, vermelho+amarelo=laranja");
     return { ok: true, color, quality: a.quality };
   }
   const [first] = crystals;
   if (crystals.some(c => c.quality !== first.quality))
-    return fail("qualidades-diferentes", "junção e ascendência pedem 3 cristais da mesma qualidade");
+    return fail("qualidades-diferentes", "combinar 3 pede cristais da mesma qualidade");
   if (!JUNCTION_QUALITIES.includes(first.quality))
     return fail("qualidade-maxima",
-      "junção e ascendência aceitam cristal áspero ou perfeito: rutilado já é a qualidade máxima, use a fusão de 2 com ele");
+      "combinar 3 aceita cristal áspero ou perfeito: rutilado já é a qualidade máxima, combine 2 com ele");
   const colors = crystals.map(c => c.color);
   if (colors.every(color => color === first.color)) {
     const next = CRYSTAL_QUALITIES[CRYSTAL_QUALITIES.indexOf(first.quality) + 1];
@@ -452,41 +1161,42 @@ function fusionResult(crystals) {
       return fail("qualidade-maxima", "cristal rutilado já é a qualidade máxima");
     return { ok: true, color: first.color, quality: next };
   }
-  if (first.quality !== "perfeito")
-    return fail("combinacao-invalida",
-      "cores diferentes só fundem sendo 3 perfeitos (quentes/frias/primárias/secundárias)");
+  // Junção com ásperos (Ygor 2026-12-28): três ásperos de cores
+  // que misturam geram a variante na qualidade áspera; três
+  // perfeitos continuam gerando a variante rutilada.
+  const junctionQuality = first.quality === "aspero" ? "aspero" : "rutilado";
   // Precedência assumida: quentes/frias antes de primárias/secundárias.
   if (colors.every(color => FUSION_WARM_COLORS.includes(color)))
-    return { ok: true, color: "obsidiana", quality: "rutilado" };
+    return { ok: true, color: "obsidiana", quality: junctionQuality };
   if (colors.every(color => FUSION_COLD_COLORS.includes(color)))
-    return { ok: true, color: "opala", quality: "rutilado" };
+    return { ok: true, color: "opala", quality: junctionQuality };
   if (colors.every(color => CRYSTAL_COLORS[color].group === "primaria"))
-    return { ok: true, color: "agata", quality: "rutilado" };
+    return { ok: true, color: "agata", quality: junctionQuality };
   if (colors.every(color => CRYSTAL_COLORS[color].group === "secundaria"))
-    return { ok: true, color: "opaco", quality: "rutilado" };
+    return { ok: true, color: "opaco", quality: junctionQuality };
   return fail("combinacao-invalida",
-    "combinação sem fusão: precisa ser 3 quentes, 3 frias, 3 primárias ou 3 secundárias");
+    "essa combinação não fecha: precisa ser 3 iguais, 3 quentes, 3 frias, 3 primárias ou 3 secundárias");
 }
 
 // Prévia das três funções: Ascendência (3 iguais → mesma cor,
-// qualidade acima), Junção (3 perfeitos de cores que combinam →
-// variante rutilada: Obsidiana/Opala/Ágata/Opaco) e Fusão (2 como
+// qualidade acima), Junção (3 cores que combinam → variante
+// Obsidiana/Opala/Ágata/Opaco, áspera ou rutilada) e Fusão (2 como
 // tinta). A prévia diz o que SAI antes de confirmar, e
 // fusionCandidates filtra quem combina com o que já foi escolhido
 // dentro da função aberta.
 export function fusionPreview(crystals, path = null) {
   if (!Array.isArray(crystals) || ![2, 3].includes(crystals.length))
-    return fail("quantidade-invalida", "juntar pede 3 cristais, ou 2 pra misturar como tinta");
+    return fail("quantidade-invalida", "combinar pede 2 ou 3 cristais");
   const result = fusionResult(crystals.map(c => normalizeCrystal(c)));
   if (!result.ok) return result;
   const kind = crystals.length === 2 ? "tinta"
     : crystals.every(c => c.color === crystals[0].color) ? "subir" : "misturar";
   if (path && FUSION_PATH_KIND[path] !== kind)
     return fail("caminho-errado", kind === "tinta"
-      ? "2 primárias diferentes é a fusão como tinta"
+      ? "2 primárias diferentes misturam como tinta"
       : kind === "subir"
-        ? "3 iguais é ascendência, não junção"
-        : "cores diferentes é junção, não ascendência");
+        ? "3 iguais sobem de qualidade"
+        : "3 cores diferentes combinam como variante");
   return { ...result, kind,
     label: `${CRYSTAL_COLORS[result.color].label} ${CRYSTAL_QUALITY_LABEL[result.quality]}` };
 }
@@ -706,27 +1416,114 @@ function drawInheritedPotency(weights, rng) {
   return POTENCY_LETTERS[POTENCY_LETTERS.length - 1];
 }
 
-export function fuseCrystals(vault, uids, rng = Math.random, path = null) {
+// Cristal divergente (Ygor 2026-12-28): filho de fusão ou junção
+// tem 5% de chance de nascer com uma ou duas potências herdadas
+// de um pai — forma e cor do pai naquele espaço (ex.: 🔴+🟡 → 🟠
+// com uma potência amarela). A força ×1,5 mora em crystals.js.
+// Ascendência (3 iguais, mesma cor) e drop não rolam divergente.
+export const DIVERGENT_CHANCE = 0.05;
+export function rollDivergentSlots(slots, parents, childColor, rng = Math.random) {
+  const roll = () => {
+    const value = Number(rng());
+    return Number.isFinite(value) ? Math.min(0.999999, Math.max(0, value)) : 0.999999;
+  };
+  if (roll() >= DIVERGENT_CHANCE) return [];
+  const count = Math.min(slots.length, roll() < 0.5 ? 1 : 2);
+  const parentSlots = (parents || []).flatMap(parent =>
+    normalizeCrystal(parent).slots
+      .filter(slot => slot.letter)
+      .map(slot => ({ letter: slot.letter,
+        color: slotDivergentColor(slot) || parent.color })))
+    .filter(entry => entry.color !== childColor);
+  if (!parentSlots.length) return [];
+  const free = slots.map((_, index) => index);
+  const divergent = [];
+  for (let i = 0; i < count && free.length; i++) {
+    const at = Math.min(free.length - 1, Math.floor(roll() * free.length));
+    const slotIndex = free.splice(at, 1)[0];
+    const inherited = parentSlots[
+      Math.min(parentSlots.length - 1, Math.floor(roll() * parentSlots.length))];
+    slots[slotIndex] = { ...slots[slotIndex], letter: inherited.letter,
+      divergentColor: inherited.color };
+    divergent.push({ slotIndex, letter: inherited.letter,
+      color: inherited.color });
+  }
+  return divergent;
+}
+
+// Combinar entra na fila de um cilindro de fusão livre que
+// alcance a qualidade dos ingredientes (1 por vez em cada um).
+// Sem cilindro livre da qualidade certa recusa sem consumir nada
+// — não há caminho instantâneo por fora. O filho é sorteado na
+// entrada (herança/divergente dos pais) e só entra no estoque
+// quando completeFusionCylinders conclui o job. Tempo: combinar
+// 2 = tempo da remoção pela qualidade; combinar 3 = o dobro.
+// Fila por piloto vale aqui também (ver lapidationQueueSlot).
+export function fuseCrystals(vault, uids, rng = Math.random, path = null,
+  options = {}) {
   if (!Array.isArray(uids) || ![2, 3].includes(uids.length)
     || new Set(uids).size !== uids.length)
-    return fail("quantidade-invalida", "juntar pede 3 cristais diferentes, ou 2 pra misturar como tinta");
+    return fail("quantidade-invalida", "combinar pede 2 ou 3 cristais diferentes");
+  const now = Number.isFinite(Number(options.now)) && options.now != null
+    ? Number(options.now) : Date.now();
+  normalizeLapidationVault(vault);
+  completeFusionCylinders(vault, now);
   const crystals = [];
   for (const uid of uids) {
     const found = findStockCrystal(vault, uid);
     if (!found.ok) return found;
     if (found.crystal.slots.some(slot => slot.socketed))
       return fail("com-engaste",
-        "cristal com pérola/gema engastada não funde: desengaste antes");
+        "cristal com pérola/gema engastada não combina: quebre o engaste antes (a peça se perde)");
     crystals.push(found.crystal);
   }
   const result = fusionPreview(crystals, path);
   if (!result.ok) return result;
-  // Tinta pode gerar secundária áspera (não nasce sozinha): exceção
-  // declarada, é o ganho de misturar cedo.
-  if (result.kind !== "tinta"
-    && !colorsForQuality(result.quality).includes(result.color))
-    return fail("combinacao-invalida", "cor resultante não existe nessa qualidade");
-  const cost = LAPIDATION_COSTS.fusao[crystals[0].quality];
+  const ingredientQuality = crystals[0].quality;
+  // Fila por piloto: sem vaga livre recusa sem consumir nada. Se
+  // já há trabalho executando, a combinação ESPERA na fila (sem
+  // cilindro atribuído ainda) e começa sozinha quando liberar.
+  const slot = lapidationQueueSlot(vault);
+  if (!slot.ok) return slot;
+  let cylinder = null;
+  if (options.cylinderUid) {
+    cylinder = vault.fusionCylinders
+      .find(c => c.uid === options.cylinderUid);
+    if (!cylinder)
+      return fail("sem-cilindro", "esse cilindro de fusão não existe");
+    if (qualityRank(cylinder.quality) < qualityRank(ingredientQuality))
+      return fail("cilindro-qualidade",
+        `esse cilindro só combina até ${CRYSTAL_QUALITY_LABEL[cylinder.quality]}: `
+        + `não alcança ${CRYSTAL_QUALITY_LABEL[ingredientQuality]}`);
+    const status = fusionCylinderStatus(cylinder, now);
+    if (!slot.waiting && status !== "livre")
+      return fail(status === "ocupado" ? "cilindro-ocupado" : "cilindro-fabricando",
+        status === "ocupado"
+          ? "esse cilindro já está combinando: espera liberar, acelera ou usa outro cilindro"
+          : "esse cilindro ainda está fabricando: espera ficar pronto ou acelera");
+    if (slot.waiting && status === "livre") cylinder = null; // fila escolhe na promoção
+  } else if (!slot.waiting) {
+    const availability = fusionCylinderAvailability(
+      vault, ingredientQuality, now);
+    if (!availability.ok) return availability;
+    cylinder = availability.cylinder;
+  } else {
+    // Esperando: basta existir cilindro que alcance a qualidade
+    // (pronto, fabricando ou ocupado) — ele é atribuído quando a
+    // combinação sair da fila.
+    const sufficient = vault.fusionCylinders
+      .some(c => qualityRank(c.quality) >= qualityRank(ingredientQuality));
+    if (!sufficient)
+      return vault.fusionCylinders.length
+        ? fail("cilindro-qualidade",
+            `nenhum cilindro alcança ${CRYSTAL_QUALITY_LABEL[ingredientQuality]}: o cilindro só combina a qualidade dele ou inferior`)
+        : fail("sem-cilindro",
+            `combinar exige um cilindro de fusão: fabrique um de qualidade ${CRYSTAL_QUALITY_LABEL[ingredientQuality]} ou maior`);
+  }
+  // Tinta gera secundária áspera e junção gera variante áspera
+  // (cores que não nascem sozinhas nessa qualidade): exceção
+  // declarada, é o ganho de misturar cedo (Ygor 2026-12-28).
+  const cost = LAPIDATION_COSTS.fusao[ingredientQuality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
   vault.crystalItems = vault.crystalItems.filter(c => !uids.includes(c.uid));
@@ -734,9 +1531,15 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null) {
   const inheritanceWeights = fusionInheritanceWeights(crystals);
   const potencies = Array.from({ length: rule.potencies },
     () => drawInheritedPotency(inheritanceWeights, rng));
+  const slots = potencies.map(letter =>
+    ({ letter, pct: rollPotencyPct(result.quality, rng) }));
+  // Divergente só em fusão/junção, depois do sorteio comum das
+  // potências (ascendência não rola).
+  const divergent = result.kind === "subir" ? []
+    : rollDivergentSlots(slots, crystals, result.color, rng);
   const crystal = {
     uid: nextCrystalUid(vault), color: result.color, quality: result.quality,
-    potencies, slots: potencies.map(letter => ({ letter })),
+    potencies: slots.map(slot => slot.letter), slots,
     powerMult: 1, revealed: true, novo: true,
     // Origem registrada: nasceu de fusão (2, tinta), de junção
     // (3 cores) ou de ascendência (3 iguais) — conta como
@@ -744,14 +1547,33 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null) {
     mods: result.kind === "tinta" ? { fusao: 1 }
       : result.kind === "subir" ? { ascendencia: 1 } : { juncao: 1 }
   };
-  vault.crystalItems.push(crystal);
   syncCrystalCounts(vault);
-  // consumedCrystals: retrato dos 3 consumidos pra tela de resultado
-  // comparar o que entrou com o que saiu.
-  return { ok: true, cost, crystal, consumed: [...uids],
+  // Combinar 3 leva o dobro de combinar 2 (Ygor 2026-12-28).
+  const durationMs = fusionCombineMs(ingredientQuality, crystals.length);
+  vault.fusionJobSeq = (Number(vault.fusionJobSeq) || 0) + 1;
+  const job = {
+    uid: `combinacao#${vault.fusionJobSeq}`,
+    waiting: slot.waiting, enqueuedAt: now, durationMs,
+    startedAt: slot.waiting ? 0 : now,
+    readyAt: slot.waiting ? 0 : now + durationMs, cost,
+    kind: result.kind, path, ingredientQuality,
+    ingredients: crystals.map(c => structuredClone(c)),
+    child: crystal, divergent, inheritanceWeights,
+    inheritanceChances: fusionPotencyChances(crystals),
+    preferredCylinderUid: slot.waiting ? (options.cylinderUid || null) : null
+  };
+  if (slot.waiting) vault.fusionQueue.push(job);
+  else cylinder.job = job;
+  // consumedCrystals: retrato dos consumidos pra tela comparar o
+  // que entrou com o que saiu quando a combinação terminar. O
+  // filho em si só aparece na conclusão (completeFusionCylinders).
+  return { ok: true, queued: true, waiting: slot.waiting, cost, cylinder,
+    cylinderUid: cylinder?.uid || null,
+    job, readyAt: job.readyAt, durationMs,
+    preview: result, consumed: [...uids],
     consumedCrystals: crystals.map(c => structuredClone(c)),
     kind: result.kind, inheritanceWeights,
-    inheritanceChances: fusionPotencyChances(crystals) };
+    inheritanceChances: job.inheritanceChances };
 }
 
 // ===== Berloque do piloto =====
@@ -805,10 +1627,16 @@ export function effectivePotencies(crystal) {
   const out = [];
   c.slots.forEach((slot, slotIndex) => {
     if (slot.letter) {
+      const divergentColor = slotDivergentColor(slot);
+      const pct = round4(crystalSlotPotencyPct(c, slot));
       out.push({
-        letter: slot.letter, color: c.color, quality: c.quality,
-        powerMult: c.powerMult, source: "natural", slotIndex,
-        pct: round4(CRYSTAL_QUALITY_RULE[c.quality].pct * c.powerMult)
+        letter: slot.letter, color: divergentColor || c.color,
+        quality: c.quality,
+        powerMult: pct / CRYSTAL_QUALITY_RULE[c.quality].pct,
+        source: divergentColor ? "divergente" : "natural", slotIndex,
+        divergent: !!divergentColor,
+        ...(divergentColor ? { divergentColor } : {}),
+        pct
       });
     } else if (slot.socketed) {
       const item = slot.socketed;

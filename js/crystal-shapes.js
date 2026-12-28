@@ -1,26 +1,25 @@
 // Formas das potências (Ygor 2026-12-26): jogador não vê letra
 // a/b/c/d/e, vê forma. Mapeamento fixo:
-// Conjunto final (Ygor 2026-12-27):
+// Direções (Ygor 2026-12-28, jogando a v0.225): três pontas
+// apontando pra cada lado + a de quatro pontas:
 //   a = estrela de três pontas pra cima ▲
-//   b = dois triângulos apontando pra dentro, um pro outro,
-//       com folguinha entre as pontas ⋈
+//   b = estrela de três pontas pra direita ▶
 //   c = estrela de três pontas pra baixo ▼
 //   d = estrela de quatro pontas, faísca ✦
-//   e = dois triângulos apontando pra fora, costas um pro
-//       outro, com folga entre as bases (não sobrepostos).
+//   e = estrela de três pontas pra esquerda ◀
 //       O contorno do cristal
 //       inteiro continua o hexágono comprido de sempre.
 // O círculo ● fica pra pérola / furo de perfuração "o".
 // Letras continuam internas no código e no save.
-import { CRYSTAL_COLORS, normalizeCrystal, potencyGlyph } from "./crystals.js";
+import { CRYSTAL_COLORS, normalizeCrystal, potencyGlyph, slotDivergentColor } from "./crystals.js";
 export { potencyGlyph };
 
 export const POTENCY_SHAPES = {
   a: { name: "estrela de três pontas pra cima", glyph: "▲" },
-  b: { name: "dois triângulos pra dentro", glyph: "⋈" },
+  b: { name: "estrela de três pontas pra direita", glyph: "▶" },
   c: { name: "estrela de três pontas pra baixo", glyph: "▼" },
   d: { name: "estrela de quatro pontas", glyph: "✦" },
-  e: { name: "dois triângulos pra fora", glyph: "⇵" }
+  e: { name: "estrela de três pontas pra esquerda", glyph: "◀" }
 };
 export const potencyShapeName = letter => POTENCY_SHAPES[letter]?.name || "forma";
 
@@ -82,18 +81,13 @@ const sparkle = (cx, cy, r, tips, fill, rot = -Math.PI / 2) => {
 // constelação de pontos e linhas.
 export function potencyShapeSvg(letter, cx, cy, r, fill) {
   switch (letter) {
+    // Três pontas apontando pra cada direção (Ygor 2026-12-28):
+    // a cima, b direita, c baixo, e esquerda; d quatro pontas.
     case "a": return sparkle(cx, cy, r * 1.08, 3, fill);
-    case "b": // dois triângulos apontando um pro outro, com uma
-      // folguinha entre as pontas, sem se tocar (Ygor 2026-12-27)
-      return constellation([[cx - r * 0.2, cy], [cx - r, cy - r * 0.85], [cx - r, cy + r * 0.85]], fill)
-        + constellation([[cx + r * 0.2, cy], [cx + r, cy - r * 0.85], [cx + r, cy + r * 0.85]], fill);
+    case "b": return sparkle(cx, cy, r * 1.08, 3, fill, 0);
     case "c": return sparkle(cx, cy, r * 1.08, 3, fill, Math.PI / 2);
     case "d": return sparkle(cx, cy, r * 1.08, 4, fill);
-    case "e": // dois triângulos apontando pra fora, costas um
-      // pro outro, com folga entre as bases (não sobrepostos)
-      return `<g data-two-triangles="outward">`
-        + constellation([[cx, cy - r], [cx - r * 0.82, cy - r * 0.16], [cx + r * 0.82, cy - r * 0.16]], fill)
-        + constellation([[cx, cy + r], [cx + r * 0.82, cy + r * 0.16], [cx - r * 0.82, cy + r * 0.16]], fill) + `</g>`;
+    case "e": return sparkle(cx, cy, r * 1.08, 3, fill, Math.PI);
     default: return constellation(polyPts(cx, cy, r * 0.8, 8, 0), fill);
   }
 }
@@ -102,10 +96,17 @@ export function potencyShapeSvg(letter, cx, cy, r, fill) {
 // Ícone solto da forma, pras listas (lapidação): mesmo desenho da
 // constelação, na cor dada. Selecionado, quem chama põe
 // drop-shadow no SVG e o brilho segue o formato da forma.
-export function potencyIconSvg(letter, fill = "#fff", size = 38) {
+export function potencyIconSvg(letter, fill = "#fff", size = 38, fromFill = null) {
+  // Divergente: a forma vem em degradê da cor do cristal pra cor
+  // do pai (Ygor 2026-12-28), sem quadrinho ao redor.
+  const uid = `pd${Math.random().toString(36).slice(2, 8)}`;
+  const paint = fromFill ? `url(#${uid})` : fill;
   return `<svg viewBox="0 0 40 40" width="${size}" height="${size}" role="img" `
-    + `aria-label="${potencyShapeName(letter)}" style="display:block">`
-    + potencyShapeSvg(letter, 20, 20, 14, fill) + `</svg>`;
+    + `aria-label="${potencyShapeName(letter)}${fromFill ? " divergente" : ""}" style="display:block">`
+    + (fromFill ? `<defs><linearGradient id="${uid}" x1="0" y1="0" x2="1" y2="1">`
+      + `<stop offset="0" stop-color="${fromFill}"/>`
+      + `<stop offset="1" stop-color="${fill}"/></linearGradient></defs>` : "")
+    + potencyShapeSvg(letter, 20, 20, 14, paint) + `</svg>`;
 }
 
 // Ágata (Ygor 2026-12-26): círculos concêntricos ENTRE SI, com centro
@@ -271,6 +272,16 @@ export function crystalSvg(rawCrystal,
     // as bandas claras de creme.
     if (c.color === "agata")
       inner += `<ellipse cx="50" cy="${cy}" rx="25" ry="19" fill="rgba(30,15,5,.42)"/>`;
+    // Compartimento divergente: faixa em degradê da cor do cristal
+    // pra cor do pai, recortada pela borda como o resto (clip).
+    const divergentColor = slot.letter ? slotDivergentColor(slot) : null;
+    if (divergentColor)
+      inner += `<defs><linearGradient id="${uid}d${i}" x1="0" y1="0" x2="1" y2="1">`
+        + `<stop offset="0" stop-color="${color.hex}"/>`
+        + `<stop offset="1" stop-color="${CRYSTAL_COLORS[divergentColor].hex}"/>`
+        + `</linearGradient></defs>`
+        + `<rect data-divergent-slot="${divergentColor}" x="8" y="${y0}" width="84" `
+        + `height="${compH}" fill="url(#${uid}d${i})" opacity=".88"/>`;
     // Selecionado (Ygor 2026-12-27): sem quadrinho ao redor — só a
     // própria forma/peça brilhando no formato dela, em dourado.
     if (i === selectedSlot) {
@@ -335,7 +346,7 @@ export function crystalSvg(rawCrystal,
       `<path d="M${x},${y - 8} L${x + 2.4},${y - 2.4} L${x + 8},${y} L${x + 2.4},${y + 2.4} L${x},${y + 8} L${x - 2.4},${y + 2.4} L${x - 8},${y} L${x - 2.4},${y - 2.4} Z" fill="#fff" opacity=".95"/>`).join("")
     : "";
   return `<svg viewBox="0 0 ${W} ${H}" width="${width}" height="${Math.round(width * H / W)}" role="img" `
-    + `aria-label="Cristal ${color.label} com ${n} espaços" style="display:block;margin:auto;`
+    + `aria-label="Cristal ${color.label}${c.slots.some(slot => slotDivergentColor(slot)) ? " divergente" : ""} com ${n} espaços" style="display:block;margin:auto;`
     + `filter:drop-shadow(0 0 ${4 + glow * 14}px ${color.hex})">`
     + `<defs><linearGradient id="${uid}" x1="0" y1="0" x2="1" y2="1">`
     + `<stop offset="0" stop-color="${color.hex}"/><stop offset=".55" stop-color="${color.hex}" stop-opacity=".72"/>`

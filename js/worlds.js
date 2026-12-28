@@ -250,6 +250,15 @@ export function upsertVisitedWorld(list, world, wave) {
 // votes: { [id]: "leave" | "stay" }. Quem não votou fica.
 // Host votando extrair = host encerrando: todo mundo extrai junto.
 // Senão, quem votou extrair sai junto (subgrupo) e o resto fica.
+// Depois de extrair, quem manda na sala (solo, host que ficou com o
+// grupo ou novo host do subgrupo) pode escolher outro mundo direto da
+// tela de extração, sem passar pelo lobby. Cliente que entra na sala
+// de outro não escolhe: a escolha do host vale pro grupo.
+export function canChooseWorldAfterExtraction(group, isHost) {
+  if (!group || group.role === "solo" || group.role === "host") return true;
+  return group.role === "stay" && !!isHost;
+}
+
 export function extractionPlan(players, votes = {}, hostId = "host") {
   const ids = (players || []).map(player => player.id);
   const hostLeaving = votes[hostId] === "leave";
