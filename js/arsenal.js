@@ -41,13 +41,177 @@ export function applyCrystalToCopy(def, copy, crystal) {
 // 1 executando, o resto esperando, vagas = pilotos. Durante o
 // trabalho a arma SAI do mecha (todas as configs) e fica "em
 // melhoramento": não equipa, não desmancha, cristal só vale
-// quando termina. Cancelar devolve o cristal e libera a arma
-// (sem reequipar sozinha — suposição, ele não fechou).
+// quando termina.
+//
+// Tirar cristal equipado (arma OU mecha) também DEMORA e trava
+// o dono enquanto isso (Ygor 2026-12-28): mesmo 1h de aplicar
+// (suposição — ele disse "um pouquinho", sem número novo),
+// mesma fila por piloto. Arma travada sai das configurações;
+// mecha travado não joga. Ao terminar, o cristal volta ao
+// cofre. Melhorar cristal equipado trava do mesmo jeito — esse
+// trabalho mora na lapidação (js/lapidation.js), e as consultas
+// de trava daqui enxergam ele também.
+//
+// Quando a arma que saiu das configurações fica pronta, o jogo
+// oferece reequipar (Ygor 2026-12-28): o trabalho guarda de
+// onde ela saiu (removedFrom) e a conclusão deixa uma oferta
+// em vault.pendingReequip pra tela perguntar. Aceitando, volta
+// pras mesmas configurações; recusando, fica guardada.
 export const CRYSTAL_APPLY_MS = 3600000;
+export const CRYSTAL_REMOVE_MS = CRYSTAL_APPLY_MS;
+const HOST_JOB_KINDS = ["crystal-apply", "crystal-remove"];
+export const crystalHostJobs = vault =>
+  (vault.craftQueue || []).filter(job => HOST_JOB_KINDS.includes(job?.kind));
 export const crystalApplyJobs = vault =>
   (vault.craftQueue || []).filter(job => job?.kind === "crystal-apply");
+
+// Onde a cópia está equipada agora (antes de sair pras
+// configurações) — é o que a oferta de reequipar restaura.
+// Posição FIXA na montagem (Ygor 2026-12-28): cada entrada do
+// loadout guarda slot (0 = posição 1). Tirou a da posição 1, a
+// posição 1 fica vaga e a da 2 continua na 2 — nada desliza.
+// Save antigo sem slot ganha a posição pela ordem que já tinha.
+export const loadoutSlotOf = (entry, fallback = 0) =>
+  Number.isInteger(entry?.slot) && entry.slot >= 0 ? entry.slot : fallback;
+export function copyPlacesSnapshot(vault, copyUid) {
+  const places = [];
+  for (const [mechType, loadouts] of Object.entries(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      (loadouts[i] || []).forEach((entry, at) => {
+        if (entry?.copy === copyUid)
+          places.push({ mechType, configIndex: i,
+            slot: loadoutSlotOf(entry, at) });
+      });
+  if (vault.pilotWeapon?.copy === copyUid)
+    places.push({ pilot: true });
+  return places;
+}
+function stripCopyFromLoadouts(vault, copyUid) {
+  const places = copyPlacesSnapshot(vault, copyUid);
+  for (const loadouts of Object.values(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      if (Array.isArray(loadouts[i]))
+        loadouts[i] = loadouts[i].filter(entry => entry?.copy !== copyUid);
+  if (vault.pilotWeapon?.copy === copyUid) vault.pilotWeapon = null;
+  return places;
+}
+// Oferta de reequipar: uma por cópia, lugares sem repetir.
+export function queueReequipOffer(vault, weaponId, copyUid, places) {
+  const clean = [];
+  for (const place of places || []) {
+    if (place?.pilot) {
+      if (!clean.some(p => p.pilot)) clean.push({ pilot: true });
+      continue;
+    }
+    if (!place?.mechType || !Number.isInteger(place.configIndex)) continue;
+    const slot = Number.isInteger(place.slot) && place.slot >= 0
+      ? place.slot : null;
+    if (!clean.some(p => p.mechType === place.mechType
+        && p.configIndex === place.configIndex && p.slot === slot))
+      clean.push({ mechType: place.mechType,
+        configIndex: place.configIndex, slot });
+  }
+  if (!weaponId || !copyUid || !clean.length) return null;
+  if (!findCopy(vault, weaponId, copyUid)) return null;
+  vault.pendingReequip = (Array.isArray(vault.pendingReequip)
+    ? vault.pendingReequip : [])
+    .filter(offer => offer?.copyUid !== copyUid);
+  const offer = { uid: `reequipar#${copyUid}`, weaponId, copyUid,
+    places: clean, createdAt: Date.now() };
+  vault.pendingReequip.push(offer);
+  return offer;
+}
+export function pendingReequipOffers(vault) {
+  return (Array.isArray(vault.pendingReequip) ? vault.pendingReequip : [])
+    .filter(offer => offer?.copyUid
+      && findCopy(vault, offer.weaponId, offer.copyUid)
+      && !copyImprovingJob(vault, offer.copyUid));
+}
+// Aceitar: volta pras configurações de onde saiu. equipChecked
+// (opcional) valida tamanho/tipo/composição por lugar — a tela
+// injeta o equipCopyChecked com a config de cada lugar; sem ele,
+// equipa direto onde ainda não está. Lugar que não couber fica
+// de fora e volta no relatório (nada some em silêncio).
+// places (opcional): só as configurações marcadas na caixinha
+// voltam; sem places, todas. Não marcada = não volta naquela.
+export function acceptReequipOffer(vault, offerUid,
+    { equipChecked = null, places = null } = {}) {
+  const offer = (vault.pendingReequip || [])
+    .find(o => o?.uid === offerUid);
+  if (!offer) return { ok: false, reason: "sem-oferta" };
+  vault.pendingReequip = vault.pendingReequip.filter(o => o !== offer);
+  const wanted = Array.isArray(places)
+    ? (offer.places || []).filter(place => places.some(p =>
+        place.pilot ? !!p.pilot
+          : p.mechType === place.mechType
+            && p.configIndex === place.configIndex
+            && (p.slot == null || place.slot == null
+              || p.slot === place.slot)))
+    : (offer.places || []);
+  const equipped = [], skipped = [];
+  for (const place of wanted) {
+    const result = typeof equipChecked === "function"
+      ? equipChecked(place, offer)
+      : place.pilot
+        ? equipPilotWeaponCopy(vault, offer.weaponId, offer.copyUid)
+        : equipWeaponCopy(vault, place.mechType, place.configIndex,
+            offer.weaponId, offer.copyUid, place.slot);
+    (result?.ok ? equipped : skipped).push(
+      { ...place, reason: result?.reason || null });
+  }
+  return { ok: true, offer, equipped, skipped };
+}
+export function declineReequipOffer(vault, offerUid) {
+  const before = (vault.pendingReequip || []).length;
+  vault.pendingReequip = (vault.pendingReequip || [])
+    .filter(o => o?.uid !== offerUid);
+  return { ok: vault.pendingReequip.length < before };
+}
+
+// Trava de cristal equipado enxergando TODOS os trabalhos: fila
+// do cofre (aplicar/tirar), lapidação (melhorar) e combinação
+// (ingrediente que saiu de um dono). host: { type:"weapon",
+// weaponId, copyUid } ou { type:"mech", mechType }.
+const hostMatches = (host, other) => !!host && !!other
+  && host.type === other.type
+  && (host.type === "mech"
+    ? host.mechType === other.mechType
+    : host.copyUid === other.copyUid);
+export function crystalHostLockJob(vault, host) {
+  for (const job of crystalHostJobs(vault)) {
+    const jobHost = job.host || (job.copyUid
+      ? { type: "weapon", weaponId: job.targetId, copyUid: job.copyUid }
+      : null);
+    if (hostMatches(host, jobHost))
+      return { ...job, lockKind: job.kind };
+  }
+  for (const job of vault.lapidationJobs || [])
+    if (hostMatches(host, job.host))
+      return { ...job, lockKind: "crystal-improve", kind: job.kind || "crystal-improve" };
+  const fusionJobs = [
+    ...(vault.fusionCylinders || []).map(c => c?.job).filter(Boolean),
+    ...(vault.fusionQueue || [])];
+  for (const job of fusionJobs)
+    for (const ingredientHost of job.ingredientHosts || [])
+      if (hostMatches(host, ingredientHost?.host))
+        return { ...job, lockKind: "crystal-improve" };
+  return null;
+}
 export const copyImprovingJob = (vault, copyUid) =>
-  crystalApplyJobs(vault).find(job => job.copyUid === copyUid) || null;
+  crystalHostLockJob(vault, { type: "weapon", copyUid });
+export const mechCrystalLockJob = (vault, mechType) =>
+  crystalHostLockJob(vault, { type: "mech", mechType });
+
+function hostQueueSlot(vault) {
+  const pilots = glandPilotCount(vault);
+  const jobs = crystalHostJobs(vault);
+  if (jobs.length >= pilots)
+    return { ok: false, reason: "fila-cheia",
+      message: pilots <= 1
+        ? "Só há 1 piloto: um trabalho de cristal por vez, sem fila de espera. Desbloqueie outro piloto na campanha pra enfileirar."
+        : `Fila de trabalhos de cristal cheia: ${pilots} vagas (1 por piloto desbloqueado), espera um terminar.` };
+  return { ok: true, waiting: jobs.some(job => !job.waiting) };
+}
 
 export function enqueueCrystalApply(vault, def, copyUid, crystals,
     { now = Date.now(), jobUid = null } = {}) {
@@ -56,6 +220,9 @@ export function enqueueCrystalApply(vault, def, copyUid, crystals,
     message: "Essa cópia não está mais no cofre." };
   if (!crystals?.length) return { ok: false, reason: "sem-cristal",
     message: "Escolha pelo menos um cristal." };
+  if (copyImprovingJob(vault, copyUid))
+    return { ok: false, reason: "em-melhoramento",
+      message: "Esta arma já está travada num trabalho de cristal — espera terminar." };
   const pending = crystalApplyJobs(vault)
     .filter(job => job.copyUid === copyUid)
     .reduce((sum, job) => sum + (job.crystals || []).length, 0);
@@ -63,73 +230,143 @@ export function enqueueCrystalApply(vault, def, copyUid, crystals,
       > weaponCrystalCapacity(def))
     return { ok: false, reason: "sem-espaco",
       message: `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais (contando o que está em melhoramento).` };
-  const pilots = glandPilotCount(vault);
-  const jobs = crystalApplyJobs(vault);
-  if (jobs.length >= pilots)
-    return { ok: false, reason: "fila-cheia",
-      message: pilots <= 1
-        ? "Só há 1 piloto: uma modificação por vez, sem fila de espera. Desbloqueie outro piloto na campanha pra enfileirar."
-        : `Fila de modificações cheia: ${pilots} vagas (1 por piloto desbloqueado), espera uma terminar.` };
-  // A arma sai do mecha: slot fica vazio até voltar pronta.
-  for (const loadouts of Object.values(vault.loadouts || {}))
-    for (let i = 0; i < (loadouts || []).length; i++)
-      if (Array.isArray(loadouts[i]))
-        loadouts[i] = loadouts[i].filter(entry => entry?.copy !== copyUid);
-  const waiting = jobs.some(job => !job.waiting);
+  const slot = hostQueueSlot(vault);
+  if (!slot.ok) return slot;
+  // A arma sai do mecha: slot fica vazio até voltar pronta, e os
+  // lugares ficam guardados pra oferta de reequipar.
+  const removedFrom = stripCopyFromLoadouts(vault, copyUid);
   const job = { uid: jobUid, kind: "crystal-apply", targetId: def.id,
-    copyUid, crystals: [...crystals], waiting,
-    enqueuedAt: now, startedAt: waiting ? null : now,
-    readyAt: waiting ? null : now + CRYSTAL_APPLY_MS };
+    copyUid, host: { type: "weapon", weaponId: def.id, copyUid },
+    crystals: [...crystals], removedFrom, waiting: slot.waiting,
+    enqueuedAt: now, startedAt: slot.waiting ? null : now,
+    readyAt: slot.waiting ? null : now + CRYSTAL_APPLY_MS };
   (vault.craftQueue ||= []).push(job);
-  return { ok: true, job, waiting };
+  return { ok: true, job, waiting: slot.waiting };
+}
+
+// Tirar um cristal equipado: entra na fila, o dono fica travado
+// (arma fora das configurações, mecha sem jogar) e o cristal
+// só volta ao cofre quando o trabalho termina.
+export function enqueueCrystalRemoval(vault, host, crystalUid,
+    { now = Date.now(), jobUid = null } = {}) {
+  if (!host || !["weapon", "mech"].includes(host.type))
+    return { ok: false, reason: "sem-dono",
+      message: "Cristal sem dono pra tirar." };
+  if (crystalHostLockJob(vault, host))
+    return { ok: false, reason: "em-melhoramento",
+      message: host.type === "mech"
+        ? "Este mecha já está travado num trabalho de cristal — espera terminar."
+        : "Esta arma já está travada num trabalho de cristal — espera terminar." };
+  let list = null, targetId = null;
+  if (host.type === "weapon") {
+    const copy = findCopy(vault, host.weaponId, host.copyUid);
+    if (!copy) return { ok: false, reason: "sem-copia",
+      message: "Essa cópia não está mais no cofre." };
+    list = copy.crystals || (copy.crystals = []);
+    targetId = host.weaponId;
+  } else {
+    list = vault.mechCrystals?.[host.mechType] || null;
+    targetId = host.mechType;
+  }
+  const index = (list || []).findIndex(c => c?.uid === crystalUid);
+  if (index < 0) return { ok: false, reason: "sem-cristal",
+    message: "Esse cristal não está equipado aí." };
+  const slot = hostQueueSlot(vault);
+  if (!slot.ok) return slot;
+  const [crystal] = list.splice(index, 1);
+  const removedFrom = host.type === "weapon"
+    ? stripCopyFromLoadouts(vault, host.copyUid) : [];
+  const job = { uid: jobUid, kind: "crystal-remove", targetId,
+    copyUid: host.type === "weapon" ? host.copyUid : null,
+    host: { ...host }, crystals: [crystal], removedFrom,
+    waiting: slot.waiting, enqueuedAt: now,
+    startedAt: slot.waiting ? null : now,
+    readyAt: slot.waiting ? null : now + CRYSTAL_REMOVE_MS };
+  (vault.craftQueue ||= []).push(job);
+  syncCrystalCounts(vault);
+  return { ok: true, job, waiting: slot.waiting };
 }
 
 // Conclui o que venceu e promove o próximo esperando (começa a
 // contar 1h na hora da promoção). defsById resolve a capacidade.
+// Arma que ficou pronta ganha oferta de reequipar nos lugares
+// de onde saiu.
 export function completeCrystalApplyJobs(vault, defsById, now = Date.now()) {
   let changed = false;
   for (;;) {
-    const jobs = crystalApplyJobs(vault);
+    const jobs = crystalHostJobs(vault);
     const due = jobs.find(job => !job.waiting
       && job.readyAt != null && job.readyAt <= now);
     if (!due) break;
     vault.craftQueue = vault.craftQueue.filter(job => job !== due);
-    const def = defsById?.[due.targetId];
-    const copy = findCopy(vault, due.targetId, due.copyUid);
-    for (const raw of due.crystals || []) {
-      const crystal = normalizeCrystal(raw, vault);
-      if (!def || !copy || !applyCrystalToCopy(def, copy, crystal))
-        returnCrystals(vault, [crystal]); // sem cópia/espaço: volta
+    if (due.kind === "crystal-remove") {
+      // Cristal tirado volta ao cofre, do jeitinho que estava.
+      returnCrystals(vault, (due.crystals || [])
+        .map(raw => normalizeCrystal(raw, vault)));
+    } else {
+      const def = defsById?.[due.targetId];
+      const copy = findCopy(vault, due.targetId, due.copyUid);
+      for (const raw of due.crystals || []) {
+        const crystal = normalizeCrystal(raw, vault);
+        if (!def || !copy || !applyCrystalToCopy(def, copy, crystal))
+          returnCrystals(vault, [crystal]); // sem cópia/espaço: volta
+      }
     }
+    if (due.copyUid)
+      queueReequipOffer(vault, due.targetId, due.copyUid, due.removedFrom);
     changed = true;
-    const next = crystalApplyJobs(vault).find(job => job.waiting);
+    const next = crystalHostJobs(vault).find(job => job.waiting);
     if (next) {
       next.waiting = false;
       next.startedAt = now;
-      next.readyAt = now + CRYSTAL_APPLY_MS;
+      next.readyAt = now + (next.kind === "crystal-remove"
+        ? CRYSTAL_REMOVE_MS : CRYSTAL_APPLY_MS);
     }
   }
   if (changed) syncWeaponBonus(vault);
   return changed;
 }
+export const completeCrystalHostJobs = completeCrystalApplyJobs;
 
 export function cancelCrystalApply(vault, jobUid, now = Date.now()) {
-  const job = crystalApplyJobs(vault).find(j => j.uid === jobUid);
+  const job = crystalHostJobs(vault).find(j => j.uid === jobUid);
   if (!job) return { ok: false, reason: "sem-trabalho" };
   vault.craftQueue = vault.craftQueue.filter(j => j !== job);
-  returnCrystals(vault, (job.crystals || [])
-    .map(raw => normalizeCrystal(raw, vault)));
+  if (job.kind === "crystal-remove") {
+    // Cancelou a retirada: o cristal volta pro dono (a arma não
+    // reequipa sozinha — vira oferta, igual quando fica pronta).
+    const host = job.host || {};
+    let restored = false;
+    if (host.type === "weapon") {
+      const copy = findCopy(vault, host.weaponId, host.copyUid);
+      if (copy) { (copy.crystals ||= []).push(...(job.crystals || [])); restored = true; }
+    } else if (host.type === "mech") {
+      (vault.mechCrystals[host.mechType] ||= []).push(...(job.crystals || []));
+      restored = true;
+    }
+    if (!restored)
+      returnCrystals(vault, (job.crystals || [])
+        .map(raw => normalizeCrystal(raw, vault)));
+    syncCrystalCounts(vault);
+  } else {
+    returnCrystals(vault, (job.crystals || [])
+      .map(raw => normalizeCrystal(raw, vault)));
+  }
+  if (job.copyUid)
+    queueReequipOffer(vault, job.targetId, job.copyUid, job.removedFrom);
   // Cancelou o que estava executando: o esperando começa agora.
   if (!job.waiting) {
-    const next = crystalApplyJobs(vault).find(j => j.waiting);
+    const next = crystalHostJobs(vault).find(j => j.waiting);
     if (next) {
       next.waiting = false;
       next.startedAt = now;
-      next.readyAt = now + CRYSTAL_APPLY_MS;
+      next.readyAt = now + (next.kind === "crystal-remove"
+        ? CRYSTAL_REMOVE_MS : CRYSTAL_APPLY_MS);
     }
   }
   return { ok: true, job };
 }
+export const cancelCrystalHostJob = cancelCrystalApply;
 // "+" verdinho só onde há melhoramento de verdade (Ygor 2026-12-25):
 // sem melhoramento, nenhum "+0%".
 // Capacidade de cristais do MECHA por footprint (design 2026-12-22):
@@ -311,20 +548,51 @@ export function normalizeVaultWeapons(vault, known = () => true, weaponDefOf = n
     vault.loadouts[mechType] = vault.loadouts[mechType].map(loadout => {
       if (!Array.isArray(loadout)) return [];
       const used = new Set(); // trava só dentro desta config
+      const usedSlots = new Set();
       const out = [];
-      for (const entry of loadout) {
+      loadout.forEach((entry, at) => {
         const id = typeof entry === "string" ? entry : entry?.id;
-        if (!id || !known(id)) continue;
+        if (!id || !known(id)) return;
         const copies = vault.weaponCopies[id] || [];
         let copy = copies.find(c => c.uid === entry?.copy && !used.has(c.uid))
           || copies.find(c => !used.has(c.uid));
-        if (!copy) continue; // sem cópia fora desta config: não duplica nela
+        if (!copy) return; // sem cópia fora desta config: não duplica nela
         used.add(copy.uid);
-        out.push({ id, copy: copy.uid });
-      }
-      return out;
+        // Posição fixa: slot válido e livre fica; save antigo (sem
+        // slot) ou slot repetido ganha a primeira posição vaga a
+        // partir da ordem antiga, sem empurrar quem já tem lugar.
+        let slot = loadoutSlotOf(entry, at);
+        while (usedSlots.has(slot)) slot++;
+        usedSlots.add(slot);
+        out.push({ id, copy: copy.uid, slot });
+      });
+      return out.sort((a, b) => a.slot - b.slot);
     });
   }
+  // Pistola própria do piloto (Ygor 2026-12-28): { id, copy } ou
+  // null (= Blaster Alpha padrão). Só tiro pequeno (S/P) com cópia
+  // existente; o resto volta pra padrão sem quebrar o save.
+  {
+    const pw = vault.pilotWeapon;
+    const def = pw && typeof weaponDefOf === "function"
+      ? weaponDefOf(pw.id) : null;
+    vault.pilotWeapon = pw && known(pw.id)
+      && findCopy(vault, pw.id, pw.copy)
+      && (!def || isPilotPistolDef(def))
+      ? { id: pw.id, copy: pw.copy } : null;
+  }
+  // Arma travada em trabalho de cristal não fica em configuração
+  // nenhuma (save antigo pode ter guardado ela equipada).
+  for (const loadouts of Object.values(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      if (Array.isArray(loadouts[i]))
+        loadouts[i] = loadouts[i]
+          .filter(entry => !copyImprovingJob(vault, entry?.copy));
+  if (vault.pilotWeapon && copyImprovingJob(vault, vault.pilotWeapon.copy))
+    vault.pilotWeapon = null;
+  if (!Array.isArray(vault.pendingReequip)) vault.pendingReequip = [];
+  vault.pendingReequip = vault.pendingReequip.filter(offer =>
+    offer?.copyUid && findCopy(vault, offer.weaponId, offer.copyUid));
   syncWeaponBonus(vault);
   return vault;
 }
@@ -332,12 +600,7 @@ export function findCopy(vault, weaponId, uid) {
   return (vault.weaponCopies?.[weaponId] || []).find(copy => copy.uid === uid) || null;
 }
 export function copyEquippedPlaces(vault, uid) {
-  const places = [];
-  for (const [mechType, loadouts] of Object.entries(vault.loadouts || {}))
-    for (let i = 0; i < (loadouts || []).length; i++)
-      if ((loadouts[i] || []).some(entry => entry?.copy === uid))
-        places.push({ mechType, configIndex: i });
-  return places;
+  return copyPlacesSnapshot(vault, uid);
 }
 export function copyEquippedAt(vault, uid) {
   return copyEquippedPlaces(vault, uid)[0] || null;
@@ -346,22 +609,41 @@ export function copyInConfig(vault, mechType, configIndex, uid) {
   return (vault.loadouts?.[mechType]?.[configIndex] || [])
     .some(entry => entry?.copy === uid);
 }
+// Pistola do piloto: só arma de tiro pequena (S/P), a mesma
+// regra que valia pra pistola que ia com ele ao ejetar.
+export const isPilotPistolDef = def =>
+  !!def && def.kind === "ranged" && (def.size === "S" || def.size === "P");
+export function equipPilotWeaponCopy(vault, weaponId, uid, def = null) {
+  if (!findCopy(vault, weaponId, uid))
+    return { ok: false, reason: "sem-copia" };
+  if (def && !isPilotPistolDef(def))
+    return { ok: false, reason: "nao-e-pistola" };
+  if (copyImprovingJob(vault, uid))
+    return { ok: false, reason: "em-melhoramento" };
+  vault.pilotWeapon = { id: weaponId, copy: uid };
+  return { ok: true };
+}
+export function clearPilotWeapon(vault) {
+  const had = !!vault.pilotWeapon;
+  vault.pilotWeapon = null;
+  return had;
+}
 // Equipar com TODAS as regras reais (hangar e Arsenal): a arma tem que
 // caber no tamanho/tipo/composição da config (weaponFitsConfig +
 // canFitWeapons injetado de weapons.js pra não criar ciclo) e a cópia
 // tem que existir e não estar já NESTA config (em outro mecha/config
 // pode, ele não usa dois mechas ao mesmo tempo). Config trancada NÃO barra aqui: no
 // Arsenal já dava pra equipar em config trancada, comportamento mantido.
-export function equipCopyChecked(vault, mechType, configIndex, def, uid, config, canFitWeapons) {
+export function equipCopyChecked(vault, mechType, configIndex, def, uid, config, canFitWeapons, slot = null) {
   if (!def || !config) return { ok: false, reason: "sem-config" };
   if (!weaponFitsConfig(def, config)) return { ok: false, reason: "nao-cabe" };
   const loadout = vault.loadouts?.[mechType]?.[configIndex] || [];
   const ids = loadout.map(e => typeof e === "string" ? e : e?.id).filter(Boolean);
   if (typeof canFitWeapons === "function" && !canFitWeapons([...ids, def.id], config))
     return { ok: false, reason: "nao-cabe" };
-  return equipWeaponCopy(vault, mechType, configIndex, def.id, uid);
+  return equipWeaponCopy(vault, mechType, configIndex, def.id, uid, slot);
 }
-export function equipWeaponCopy(vault, mechType, configIndex, weaponId, uid) {
+export function equipWeaponCopy(vault, mechType, configIndex, weaponId, uid, slot = null) {
   const copy = findCopy(vault, weaponId, uid);
   if (!copy) return { ok: false, reason: "sem-copia" };
   if (copyImprovingJob(vault, uid))
@@ -370,8 +652,14 @@ export function equipWeaponCopy(vault, mechType, configIndex, weaponId, uid) {
     return { ok: false, reason: "ja-nesta-config" };
   vault.loadouts[mechType] = vault.loadouts[mechType] || [];
   const loadout = vault.loadouts[mechType][configIndex] || (vault.loadouts[mechType][configIndex] = []);
-  loadout.push({ id: weaponId, copy: uid });
-  return { ok: true };
+  const taken = new Set(loadout.map((entry, at) => loadoutSlotOf(entry, at)));
+  let at = Number.isInteger(slot) && slot >= 0 ? slot : 0;
+  if (Number.isInteger(slot) && slot >= 0 && taken.has(at))
+    return { ok: false, reason: "posicao-ocupada" };
+  while (taken.has(at)) at++;
+  loadout.push({ id: weaponId, copy: uid, slot: at });
+  loadout.sort((a, b) => loadoutSlotOf(a) - loadoutSlotOf(b));
+  return { ok: true, slot: at };
 }
 
 // Desmanche de UMA cópia de arma. Muta o cofre e devolve o resumo.
@@ -417,6 +705,7 @@ export function dismantleWeaponCopy(vault, def, recipe, fallbackColor, uid = nul
     for (let i = 0; i < (loadouts || []).length; i++)
       if (Array.isArray(loadouts[i]))
         loadouts[i] = loadouts[i].filter(entry => entry?.copy !== uid);
+  if (uid && vault.pilotWeapon?.copy === uid) vault.pilotWeapon = null;
   vault.mat = (vault.mat || 0) + mat;
   vault.mobParts = vault.mobParts || {};
   for (const part of parts) {

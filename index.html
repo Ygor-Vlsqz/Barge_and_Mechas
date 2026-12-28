@@ -309,7 +309,10 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
   background-size: 28px 28px; border: 2px solid #dbeafe; border-radius: 6px;
   padding: 10px; text-align: center; color: #fff; cursor: pointer; }
 .weapon-blueprint-name { font-size: clamp(20px, 6vw, 34px); font-weight: 900;
-  letter-spacing: 2px; text-align: center; }
+  letter-spacing: 2px; text-align: center; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.weapon-blueprint-img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.arsenal-card > b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .weapon-blueprint-type { font-weight: 800; letter-spacing: 3px; text-align: left; }
 .weapon-3d-stage { height: 180px; display: flex; align-items: center;
   justify-content: center; }
@@ -336,7 +339,50 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
   background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,.7); }
 
 .arsenal-card button { min-height: 40px; }
+/* Em andamento: quadradinhos lado a lado, rolagem lateral (swipe). */
+#craft-queue { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px;
+  scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+#craft-queue .job-card { flex: 0 0 min(320px, 85vw); scroll-snap-align: start; }
+.job-wireframe { height: 140px; }
+.crystal-picker-window { z-index: 55; }
+/* Janelinha larga aproveitando a tela; Aplicar/Selecionar outro
+   em rodapé fixo fora da rolagem, sempre visível (Ygor 2026-12-28). */
+.crystal-picker-box { width: min(1180px, 97vw); max-width: 97vw; height: min(92vh, 900px);
+  overflow: hidden; }
+.crystal-picker-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.crystal-picker-scroll .crystal-list { max-height: none; overflow: visible; }
+.crystal-picker-foot { flex: 0 0 auto; border-top: 1px solid #334155; padding-top: 8px;
+  background: #0f172a; display: flex; flex-direction: column; gap: 8px; }
+.crystal-picker-foot [data-picker-actions] { display: flex; gap: 8px; flex-wrap: wrap; }
+.crystal-picker-foot [data-picker-actions][hidden] { display: none; }
+.crystal-picker-foot [data-picker-apply] { flex: 1 1 240px; min-height: 52px; font-weight: 800; }
+.crystal-picker-foot [data-picker-other] { min-height: 52px; }
+.crystal-browser-detail { display: grid; gap: 6px; }
+.crystal-browser-detail[hidden] { display: none; }
+.crystal-bonus-detail { display: grid; gap: 2px; text-align: left; font-size: 13px;
+  color: #dbeafe; background: #0b1220; border: 1px solid #334155;
+  border-radius: 12px; padding: 8px 10px; }
+button.crystal-slot, button.gland-slot { padding: 0; cursor: pointer; font: inherit; }
+.crystal-slot.clickable, .gland-slot.clickable { width: 26px; height: 26px; flex: 0 0 auto; }
+.crystal-slot-art { display: grid; place-items: center; transform: rotate(-45deg);
+  width: 100%; height: 100%; pointer-events: none; }
+.crystal-slot-art svg { max-width: 15px; max-height: 15px; }
+.hangar-slot-col .crystal-slots { justify-content: center; margin: 5px 0 2px; }
+.hangar-tray-equip { display: flex; align-items: center; gap: 10px; flex: 1 1 auto;
+  min-width: 0; text-align: left; background: none; border: none; color: inherit;
+  cursor: pointer; padding: 0; font: inherit; }
+.weapon-copy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.weapon-copy-open { display: flex; align-items: center; gap: 8px; background: none;
+  border: none; color: inherit; cursor: pointer; padding: 0; font: inherit; text-align: left; }
 .crystal-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.crystal-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.crystal-list .crystal-row { flex-direction: column; align-items: center; text-align: center; position: relative; }
+.crystal-applied-list { grid-template-columns: 1fr; }
+.crystal-applied-list .crystal-row { flex-direction: row; text-align: left; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.filter-bar select, .filter-bar input[type="search"] { flex: 1 1 130px; min-height: 40px; min-width: 0; }
+.filter-bar .filter-toggle { min-height: 40px; }
+.filter-bar .filter-toggle.sel { border-color: #fbbf24; color: #fde68a; }
 .crystal-picks select { flex: 1 1 30%; min-height: 40px; min-width: 0; }
 details.crystal-picks { display: block; }
 details.crystal-picks summary { cursor: pointer; min-height: 40px; padding: 8px 0; font-weight: 700; color: #bae6fd; }
@@ -351,7 +397,7 @@ details.crystal-picks summary { cursor: pointer; min-height: 40px; padding: 8px 
 /* Cristais sempre em grade (Ygor 2026-12-27): mesmo card da
    lapidação — cristal em cima, nome e potências embaixo — no
    cofre, na fabricação, no detalhe/aplicar e nos aplicados. */
-.crystal-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+.crystal-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   gap: 8px; align-content: start; max-height: 440px; overflow-y: auto;
   padding-right: 2px; scrollbar-gutter: stable; }
 .crystal-list > div:not(.crystal-row) { grid-column: 1 / -1; }
@@ -359,14 +405,22 @@ details.crystal-picks summary { cursor: pointer; min-height: 40px; padding: 8px 
 .crystal-row {
   position: relative; display: flex; flex-direction: column; align-items: center;
   justify-content: flex-start; gap: 4px; width: auto;
-  text-align: center; min-height: 132px;
+  text-align: center; min-height: 112px;
   box-sizing: border-box; overflow: hidden; background: #0b1220;
   border: 1px solid #334155; border-radius: 16px; padding: 10px 8px 8px;
   color: inherit;
 }
-.crystal-mini { flex: 0 0 54px; width: 32px; height: 54px; display: grid;
+/* Só o desenho, 50% maior (Ygor 2026-12-28): 32×54 → 48×81. */
+.crystal-mini { flex: 0 0 81px; width: 48px; height: 81px; display: grid;
   place-items: center; overflow: hidden; }
-.crystal-mini svg { max-width: 32px; max-height: 54px; width: auto; height: auto; }
+.crystal-mini svg { max-width: 48px; max-height: 81px; width: auto; height: auto; }
+.crystal-grid-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 13px; font-weight: 700; line-height: 1.2; }
+/* Desenhinho de onde o cristal equipado está (🤖/🔫/🧑). */
+.crystal-host-badge { position: absolute; right: 5px; bottom: 5px; z-index: 1;
+  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 15px; line-height: 1; background: rgba(15,23,42,.88);
+  border: 1px solid #475569; box-shadow: 0 2px 8px #000a; pointer-events: none; }
 button.crystal-row { cursor: pointer; }
 .crystal-row.sel { border-color: #4ade80; box-shadow: inset 0 0 0 1px #4ade80; }
 .crystal-row:disabled { opacity: .45; cursor: default; }
@@ -386,10 +440,10 @@ button.crystal-row { cursor: pointer; }
 .crystal-name-input { min-height: 44px; width: 100%; max-width: none; box-sizing: border-box; }
 .crystal-rename-save { min-height: 44px; width: 100%; }
 @media (max-width: 640px) {
-  .crystal-list { grid-template-columns: repeat(auto-fill, minmax(102px, 1fr));
+  .crystal-list { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
     max-height: min(52vh, 440px); }
   .crystal-applied-list { max-height: none; }
-  .crystal-row { min-height: 124px; }
+  .crystal-row { min-height: 108px; }
   .crystal-main b { font-size: 13px; }
   .crystal-main .copy-sub { font-size: 11.5px; }
 }
@@ -662,7 +716,7 @@ button.crystal-row { cursor: pointer; }
   color: #e2e8f0; font-size: 12px; font-weight: 800; cursor: pointer; padding: 10px 4px; }
 #hangar-rail button:active, #hangar-rail button:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; color: #fde68a; }
 #hangar-rail .rail-ico { display: block; font-size: 26px; margin-bottom: 4px; }
-#hangar-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
+#hangar-panel, #pilot-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
   background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
   padding: 0 16px 24px; overflow-y: auto; box-shadow: -30px 0 60px #000a; }
 /* Voltar grande e fixo no topo (Ygor 2026-12-27: o ✕ pequeno rolava pra
@@ -672,10 +726,20 @@ button.crystal-row { cursor: pointer; }
 #hangar-panel-close { min-height: 52px; padding: 0 22px; border-radius: 14px;
   border: 1px solid #fbbf24; background: #1e293b; color: #fde68a; font-size: 17px; font-weight: 800; cursor: pointer; }
 #hangar-panel-close:active { background: #334155; }
-#hangar-panel h2 { margin: 0 0 4px; font-size: 22px; }
+#hangar-panel h2, #pilot-panel h2 { margin: 0 0 4px; font-size: 22px; }
 .hangar-panel-sub { color: #93c5fd; margin: 0 0 14px; font-size: 14px; }
 .hangar-config { margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
 .hangar-config.sel { border: 1px solid #fbbf24; box-shadow: 0 0 18px #fbbf2444; }
+/* Berloque do piloto mora na área do Piloto (Ygor 2026-12-28). */
+.pilot-berloque h3 { margin: 0; font-size: 18px; }
+.pilot-berloque p { margin: 0; color: #a5c4fc; font-size: 14px; line-height: 1.5; }
+.pilot-berloque-slots { display: flex; flex-wrap: wrap; gap: 8px; }
+.pilot-berloque-slot { flex: 1 1 150px; min-height: 54px; border-radius: 999px; font-weight: 700; cursor: pointer; }
+.pilot-berloque-slot.filled { border-color: #4ade80; box-shadow: 0 0 16px rgba(74,222,128,.35); }
+.pilot-berloque-stock { display: grid; gap: 8px; }
+.pilot-berloque-choice, .pilot-berloque-unlock { min-height: 54px; border-radius: 16px;
+  padding: 10px 14px; text-align: left; font-weight: 700; line-height: 1.35; cursor: pointer; }
+.pilot-berloque-unlock.armed { border-color: #f87171; color: #fecaca; }
 .hangar-slots { display: flex; gap: 10px; flex-wrap: wrap; }
 .hangar-slot-col { display: flex; flex-direction: column; align-items: center; width: 76px; }
 .hangar-slot { width: 68px; height: 68px; border-radius: 14px; border: 2px dashed #475569; background: #0a1122;
@@ -694,8 +758,52 @@ button.crystal-row { cursor: pointer; }
 .hangar-tray-item .copy-sub { display: block; color: #93c5fd; font-size: 12px; }
 .hangar-big { width: 100%; padding: 14px; border: none; border-radius: 14px; font-size: 16px; font-weight: 800;
   background: linear-gradient(180deg, #fbbf24, #d97706); color: #1c1005; cursor: pointer; }
-#hangar-looks { border: 1px solid #2b3a5c; border-radius: 16px; padding: 12px; }
+/* Aparência (Ygor 2026-12-28): painel deslizando da direita igual ao
+   da Montagem, mecha menor no palco à esquerda e piloto junto dele.
+   Largura limitada pra prévia continuar visível ao vivo, também no
+   celular (nada sobrepondo o mecha/piloto). */
+#hangar-looks { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 64vw); z-index: 31;
+  background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
+  padding: 0 16px 24px; overflow-y: auto; overflow-x: hidden; box-shadow: -30px 0 60px #000a;
+  box-sizing: border-box; animation: looksSlideIn .22s ease-out; }
+@keyframes looksSlideIn { from { transform: translateX(48px); opacity: .4; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { #hangar-looks { animation: none; } }
+#hangar-looks h2 { margin: 0 0 4px; font-size: 22px; }
+#looks-panel-close { min-height: 52px; padding: 0 22px; border-radius: 14px;
+  border: 1px solid #fbbf24; background: #1e293b; color: #fde68a; font-size: 17px; font-weight: 800; cursor: pointer; }
+#looks-panel-close:active { background: #334155; }
 #hangar-looks #mech-paint-layout { grid-template-columns: minmax(0, 1fr); }
+#hangar-looks #mech-paint, #pilot-looks { min-inline-size: 0; margin: 0 0 12px; }
+#hangar-looks .row { flex-wrap: wrap; }
+#pilot-color-packs button { flex: 1 1 100%; min-height: 44px; min-width: 0; white-space: normal; }
+#mech-paint-controls .row button, #mech-paint .row button { flex: 1 1 100%; min-width: 0; white-space: normal; }
+/* Palco com a Aparência aberta: caixa encosta na esquerda, some a
+   coluna de áreas e os botões de jogar, mecha menor, piloto embaixo. */
+#lobby.looks-open { justify-content: flex-start; }
+#lobby.looks-open > .box.hangar-box:has(#mech-paint-layout) { width: min(980px, calc(100vw - min(400px, 64vw) - 24px));
+  min-width: 0; margin-left: 12px; }
+#lobby.looks-open #hangar-rail, #lobby.looks-open #hangar-play,
+#lobby.looks-open #hangar-join, #lobby.looks-open #hangar-settings,
+#lobby.looks-open #game-version { display: none; }
+#lobby.looks-open #hangar-main { grid-template-columns: minmax(0, 1fr); }
+#lobby.looks-open #hangar-stage #mech-paint-preview canvas { max-width: min(320px, 34vw); }
+#hangar-pilot-preview { margin: 2px auto 0; text-align: center; }
+#hangar-pilot-preview canvas { width: 84px; height: auto; display: block; margin: 0 auto; }
+#hangar-pilot-preview figcaption { color: #93c5fd; font-weight: 700; font-size: 13px; }
+@media (max-width: 640px) {
+  #hangar-looks { width: 62vw; padding: 0 10px 20px; }
+  #hangar-looks .hangar-panel-head { margin: 0 -10px 10px; padding-left: 10px; padding-right: 10px; }
+  #lobby.looks-open > .box.hangar-box:has(#mech-paint-layout) { width: calc(38vw - 8px); margin-left: 4px; padding: 8px; }
+  #lobby.looks-open #hangar-top h1 { font-size: 15px; }
+  #lobby.looks-open #hangar-res, #lobby.looks-open #in-name,
+  #lobby.looks-open #hangar-hint { display: none; }
+  #lobby.looks-open #hangar-stage { padding: 6px 4px 8px; }
+  #lobby.looks-open .hangar-arrow { width: 30px; height: 30px; font-size: 18px; top: 30%; }
+  #lobby.looks-open #hangar-stage #mech-paint-preview canvas { max-width: 30vw; }
+  #hangar-pilot-preview canvas { width: 56px; }
+  #lobby.looks-open #mech-info { font-size: 12px; overflow-wrap: anywhere; }
+  #lobby.looks-open #hangar-stage #sel-mech { width: 100%; font-size: 13px; }
+}
 #hangar-play { display: flex; gap: 12px; }
 #hangar-play #b-solo { flex: 1.6; padding: 18px; border: none; border-radius: 20px; font-size: 22px; font-weight: 900;
   background: linear-gradient(180deg, #4ade80, #16a34a); color: #04150a; cursor: pointer; box-shadow: 0 10px 30px #16a34a55; }

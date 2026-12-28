@@ -21,7 +21,7 @@ import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
-import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, glandBestForItems } from "./weapon-3d.js";
+import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, mountCrystal3D, unmountCrystal3D, glandBestForItems, weaponBlueprintImage } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
 import { BARGE_W, BARGE_D, BARGE_BASE_Z, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import {
@@ -34,19 +34,23 @@ import {
   critSuffix, dismantleWeaponCopy,
   normalizeVaultWeapons, findCopy, copyBonus, copyEquippedAt, copyEquippedPlaces, copyInConfig,
   equipWeaponCopy, equipCopyChecked, nextCopyUid, syncWeaponBonus,
+  loadoutSlotOf, isPilotPistolDef, equipPilotWeaponCopy, clearPilotWeapon,
   weaponCrystalCapacity, canApplyCrystalToCopy, applyCrystalToCopy,
   enqueueCrystalApply, completeCrystalApplyJobs, cancelCrystalApply,
-  copyImprovingJob, CRYSTAL_APPLY_MS,
+  enqueueCrystalRemoval, mechCrystalLockJob, pendingReequipOffers,
+  acceptReequipOffer, declineReequipOffer,
+  copyImprovingJob, CRYSTAL_APPLY_MS, CRYSTAL_REMOVE_MS,
   improvementText, mechCrystalCapacity, trimMechCrystals
 } from "./arsenal.js";
 import {
   CRYSTAL_COLORS, CRYSTAL_COLOR_ORDER, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL,
   normalizeCrystal, normalizeVaultCrystals, grantCrystal, grantSpecificCrystal, POTENCY_LETTERS, POTENCY_GLYPHS,
-  crystalLabel, crystalGridLabel, crystalPotenciesText, crystalCount, pendingRevealCrystals,
+  crystalLabel, crystalGridLabel, crystalName, crystalPotenciesText, crystalCount, pendingRevealCrystals,
   crystalModsText, listAvailableCrystals, availableCrystals, groupCrystals,
-  crystalSelectionOk, crystalMatchesSearch,
-  takeCrystalsByUid, renameCrystalPaid, CRYSTAL_RENAME_COST, potencyText, returnCrystals, potencyGlyph, slotDivergentColor,
-  markCrystalSeen, markAllCrystalsSeen
+  crystalSelectionOk, crystalMatchesSearch, sortCrystals,
+  takeCrystalsByUid, renameCrystalPaid, CRYSTAL_RENAME_COST, potencyText, formatPotencyPct, returnCrystals, potencyGlyph, slotDivergentColor,
+  markCrystalSeen, markAllCrystalsSeen, markLapidationVisitSeen,
+  lapidationFreshUids
 } from "./crystals.js";
 import { crystalSvg, potencyShapeName, potencyIconSvg, socketedItemSvg } from "./crystal-shapes.js";
 // Lapidação (frente paralela cria js/lapidation.js com esta API):
@@ -810,6 +814,7 @@ function openColorPicker({ title, groups, current, original = false, onPick }) {
     groups.map(group => `<p class="cp-pack">${group.name}</p><div class="cp-grid">` +
       group.colors.map(c => cell(c.value, c.bg, c.label)).join("") + "</div>").join("") +
     `<button type="button" data-cp-close>Fechar</button></div>`;
+  ov.querySelector("[data-detail-slots]")?.append(copySlotsEl(mechType, def, copy));
   const close = () => ov.remove();
   ov.querySelector("[data-detail-help]").onclick = () => openMenuHelp("arsenal");
   ov.addEventListener("click", event => {
@@ -1001,6 +1006,13 @@ function mechLoadouts(mechType) {
 }
 const loadoutIds = loadout => (loadout || []).map(entry =>
   typeof entry === "string" ? entry : entry?.id).filter(Boolean);
+// Posições fixas da montagem: quantas colunas desenhar (a maior
+// composição da config, ou até a última posição ocupada).
+const configPositionCount = (config, loadout) => Math.max(0,
+  ...Wep.configCompositions(config).map(comp => comp.slots || 0),
+  ...(loadout || []).map((entry, at) => loadoutSlotOf(entry, at) + 1));
+const entryAtSlot = (loadout, slot) => (loadout || [])
+  .find((entry, at) => loadoutSlotOf(entry, at) === slot) || null;
 const equippedCount = (mechType, weaponId) =>
   mechLoadouts(mechType).flat().filter(entry => entry?.id === weaponId).length;
 const freeCopies = (mechType, weaponId) =>
@@ -1097,7 +1109,10 @@ const weaponTypeLabel = def => def.kind === "melee" ? "CORPO A CORPO"
 
 // Espaços de cristal da arma seguem a capacidade do tamanho
 // (Ygor 2026-12-27: pequena 1, média 2, grande 3, exaltada 0 — usa
-// os do mecha) + 1 círculo de glândula em todas por enquanto.
+// os do mecha). Círculo de glândula SÓ em arma corpo a corpo
+// (Ygor 2026-12-28): arma de tiro não encaixa glândula. Cópia
+// antiga de tiro que já tinha glândula continua mostrando a dela
+// (dado existente não some), só não oferece espaço vazio.
 // Vazio = contorno tracejado; ocupado = preenchido na cor do cristal.
 // Cópia antiga com mais cristais que a capacidade mostra todos os
 // que já estão aplicados (nunca esconde melhoramento existente).
@@ -1108,33 +1123,57 @@ const CRYSTAL_SLOT_COLORS = {
   aspero: "#9aa3b2", perfeito: "#38bdf8", rutilado: "#a855f7"
 };
 const CRYSTAL_SLOT_LABEL = { aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado" };
-function crystalSlotsEl(def, crystals = [], glands = []) {
+function crystalSlotsEl(def, crystals = [], glands = [], opts = {}) {
   const capacity = weaponCrystalCapacity(def);
   const row = document.createElement("div");
   row.className = "crystal-slots";
+  const melee = def.kind === "melee";
   row.title = capacity > 0
-    ? `Espaços pra cristal (${capacity}) e glândula (1)`
-    : "Sem espaço de cristal próprio (usa os do mecha) • glândula (1)";
+    ? `Espaços pra cristal (${capacity})${melee ? " e glândula (1)" : ""}`
+    : `Sem espaço de cristal próprio (usa os do mecha)${melee ? " • glândula (1)" : ""}`;
   const update = (nextCrystals = [], nextGlands = []) => {
     row.replaceChildren();
     const shown = Math.max(capacity, nextCrystals.length);
     for (let i = 0; i < shown; i++) {
-      const slot = document.createElement("span");
       const crystal = nextCrystals[i];
+      const slot = document.createElement(opts.onCrystalSlot ? "button" : "span");
+      if (opts.onCrystalSlot) slot.type = "button";
       const quality = typeof crystal === "string" ? crystal : crystal?.quality;
       const color = typeof crystal === "object" ? crystal?.color : null;
-      slot.className = "crystal-slot" + (crystal ? " filled" : "");
+      slot.className = "crystal-slot" + (crystal ? " filled" : "")
+        + (opts.onCrystalSlot ? " clickable" : "");
+      slot.dataset.crystalSlot = crystal ? "filled" : "empty";
       if (crystal) {
         slot.style.background = CRYSTAL_SLOT_COLORS[color]
           || CRYSTAL_SLOT_COLORS[quality] || "#38bdf8";
-        slot.title = `Cristal ${CRYSTAL_SLOT_LABEL[quality] || quality || ""}${color ? " " + color : ""}`;
-      } else slot.title = "Espaço de cristal vazio";
+        // Cristalzinho desenhado dentro do espacinho (Ygor
+        // 2026-12-28): visual, sem texto explicativo.
+        if (typeof crystal === "object" && crystal.color)
+          slot.innerHTML = `<span class="crystal-slot-art">${crystalSvg(normalizeCrystal(crystal, vault), { width: 15, floating: false })}</span>`;
+        slot.title = crystal && typeof crystal === "object"
+          ? crystalLabel(normalizeCrystal(crystal, vault))
+          : `Cristal ${CRYSTAL_SLOT_LABEL[quality] || quality || ""}${color ? " " + color : ""}`;
+        slot.setAttribute("aria-label", slot.title);
+      } else {
+        slot.title = "Espaço de cristal vazio — toque pra colocar";
+        slot.setAttribute("aria-label", slot.title);
+      }
+      if (opts.onCrystalSlot)
+        slot.onclick = event => { event.stopPropagation(); opts.onCrystalSlot(crystal || null, i); };
       row.append(slot);
     }
-    const gland = document.createElement("span");
-    gland.className = "gland-slot" + (nextGlands[0] ? " filled" : "");
-    gland.title = nextGlands[0] ? `Glândula ${glandLabel(nextGlands[0])}` : "Espaço de glândula vazio";
-    row.append(gland);
+    if (melee || nextGlands[0]) {
+      const gland = document.createElement(opts.onGlandSlot ? "button" : "span");
+      if (opts.onGlandSlot) gland.type = "button";
+      gland.className = "gland-slot" + (nextGlands[0] ? " filled" : "")
+        + (opts.onGlandSlot ? " clickable" : "");
+      gland.dataset.glandSlot = nextGlands[0] ? "filled" : "empty";
+      gland.title = nextGlands[0] ? `Glândula ${glandLabel(nextGlands[0])}` : "Espaço de glândula vazio";
+      gland.setAttribute("aria-label", gland.title);
+      if (opts.onGlandSlot)
+        gland.onclick = event => { event.stopPropagation(); opts.onGlandSlot(nextGlands[0] || null); };
+      row.append(gland);
+    }
   };
   update(crystals, glands);
   return { row, update };
@@ -1145,6 +1184,9 @@ function blueprintEl(def) {
   const name = document.createElement("div");
   name.className = "weapon-blueprint-name";
   name.textContent = def.name.toUpperCase();
+  // Nome sempre numa fileira só (Ygor 2026-12-28: "Mag/num M"
+  // quebrava): fonte encolhe conforme o comprimento do nome.
+  name.style.fontSize = `clamp(13px, ${Math.max(3.2, 34 / Math.max(8, def.name.length) * 2.2)}vw, 34px)`;
   const stage = document.createElement("div");
   stage.className = "weapon-3d-stage";
   stage.append(weaponIcon(def)); // sprite até selecionar / se o 3D falhar
@@ -1153,9 +1195,17 @@ function blueprintEl(def) {
   type.textContent = weaponTypeLabel(def);
   const slots = crystalSlotsEl(def);
   sheet.append(name, stage, type, slots.row);
-  sheet.title = "Toque pra ver o blueprint";
-  sheet.onclick = () => mountWeapon3D(stage, def, "blueprint",
-    () => stage.replaceChildren(weaponIcon(def)));
+  sheet.title = "Diagrama da arma";
+  // Diagrama em linhas brancas pra toda arma com modelo, sem
+  // precisar tocar (Ygor 2026-12-28).
+  queueMicrotask(() => weaponBlueprintImage(def).then(url => {
+    if (!url || !stage.isConnected) return;
+    const img = document.createElement("img");
+    img.className = "weapon-blueprint-img";
+    img.alt = `Diagrama: ${def.name}`;
+    img.src = url;
+    stage.replaceChildren(img);
+  }));
   return { sheet, stage, slots };
 }
 function spinStageEl(def) {
@@ -1308,6 +1358,46 @@ function crystalCardHtml(crystal, subHtml, extraHtml = "") {
 const crystalNewBadge = crystal => crystal?.novo
   ? `<span class="crystal-new-badge" aria-label="Cristal novo" title="Novo">!</span>` : "";
 
+// Grade de cristais só com o desenho (Ygor 2026-12-28): pelo
+// desenho ele já sabe áspero/perfeito/rutilado, então nada de
+// texto embaixo — só o nome que ele deu, quando tiver. Cristal
+// equipado ganha o desenhinho de onde está (🤖 mecha, 🔫 arma,
+// 🧑 piloto); o nome do dono vai no title, sem texto longo.
+const crystalHostBadge = crystal => crystal?.hostIcon
+  ? `<span class="crystal-host-badge" role="img" `
+    + `aria-label="Equipado: ${escapeHtml(crystal.hostLabel || "")}" `
+    + `title="${escapeHtml(crystal.hostLabel || "")}">${crystal.hostIcon}</span>` : "";
+const crystalGridNameHtml = crystal => crystalName(crystal)
+  ? `<span class="crystal-grid-name">${escapeHtml(crystalGridLabel(crystal))}</span>` : "";
+
+
+// Bônus do cristal em linguagem de jogador (Ygor 2026-12-28):
+// cada forminha ▲▶▼✦◀ com o que faz nos 3 contextos e o valor,
+// reaproveitando as descrições de Ver cristais. Vai no tooltip
+// (mouse) e no detalhe do selecionado (celular).
+function crystalBonusLines(crystal) {
+  const c = normalizeCrystal(crystal, vault);
+  const lines = [];
+  try {
+    for (const eff of effectivePotencies(c)) {
+      const fx = [["mech", "🤖"], ["ranged", "🔫"], ["melee", "⚔️"]]
+        .map(([context, ico]) => `${ico} ${potencyText(eff.color, eff.letter, context, eff.quality, eff.pct)}`)
+        .filter(line => line.trim().length > 2);
+      if (fx.length) lines.push(`${potencyGlyph(eff.letter)} ${fx.join(" · ")}`);
+    }
+  } catch { /* sem bônus legível: tooltip fica só com o nome */ }
+  return lines;
+}
+function crystalBonusTooltip(crystal) {
+  const lines = crystalBonusLines(crystal);
+  return [crystalLabel(crystal), ...lines].join("\n");
+}
+function crystalBonusHtml(crystal) {
+  const lines = crystalBonusLines(crystal);
+  if (!lines.length) return "";
+  return `<span class="crystal-bonus-detail"><b>${escapeHtml(crystalLabel(crystal))} — bônus:</b>`
+    + lines.map(line => `<span>${escapeHtml(line)}</span>`).join("") + `</span>`;
+}
 function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null } = {}) {
   const el = document.createElement("div");
   el.className = "crystal-browser";
@@ -1331,7 +1421,8 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
   for (const color of CRYSTAL_COLOR_ORDER)
     colorSelect.add(new Option(
       `${CRYSTAL_COLORS[color].emoji} ${CRYSTAL_COLORS[color].label}`, color));
-  colorSelect.hidden = true;
+  // Filtros combináveis sempre visíveis (Ygor 2026-12-28): cor +
+  // qualidade + forma + novo ao mesmo tempo.
   // "Por qualidade" abre a escolha da qualidade (Ygor 2026-12-28),
   // no mesmo padrão do dropdown de cores.
   const qualitySelect = document.createElement("select");
@@ -1342,7 +1433,18 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
     qualitySelect.add(new Option(
       `${{ aspero: "◆", perfeito: "◇", rutilado: "✦" }[quality]} ${CRYSTAL_QUALITY_LABEL[quality]}`,
       quality));
-  qualitySelect.hidden = true;
+  const letterSelect = document.createElement("select");
+  letterSelect.className = "crystal-letter-filter";
+  letterSelect.setAttribute("aria-label", "Filtrar cristais por forma");
+  letterSelect.add(new Option("⬟ Todas as formas", ""));
+  for (const letter of POTENCY_LETTERS)
+    letterSelect.add(new Option(`${potencyGlyph(letter)} Forma ${potencyGlyph(letter)}`, letter));
+  const newToggle = document.createElement("button");
+  newToggle.type = "button";
+  newToggle.className = "filter-toggle";
+  newToggle.textContent = "❗ Só novos";
+  newToggle.setAttribute("aria-pressed", "false");
+  let onlyNew = false;
   // Sair dos filtros (Ygor 2026-12-27): volta pra exibição padrão
   // (mais modificado primeiro), limpando cor e ordenação especial.
   const reset = document.createElement("button");
@@ -1350,54 +1452,63 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
   reset.className = "crystal-reset";
   reset.textContent = "↩ Padrão";
   reset.setAttribute("aria-label", "Voltar à exibição padrão dos cristais");
-  controls.append(search, sort, reset, colorSelect, qualitySelect);
+  controls.classList.add("filter-bar");
+  controls.append(search, sort, colorSelect, qualitySelect, letterSelect, newToggle, reset);
   const head = document.createElement("div");
   head.className = "crystal-browser-head";
+  const detail = document.createElement("div");
+  detail.className = "crystal-browser-detail";
+  detail.setAttribute("aria-live", "polite");
   const list = document.createElement("div");
   list.className = "crystal-list";
-  el.append(controls, head, list);
+  el.append(controls, head, list, detail);
   const selected = new Set();
   const render = () => {
-    const colorFilter = sort.value === "cor" ? colorSelect.value : "";
-    const qualityFilter = sort.value === "qualidade" ? qualitySelect.value : "";
-    colorSelect.hidden = sort.value !== "cor";
-    qualitySelect.hidden = sort.value !== "qualidade";
+    const colorFilter = colorSelect.value;
+    const qualityFilter = qualitySelect.value;
     const items = listAvailableCrystals(vault,
       { sort: sort.value, query: search.value, color: colorFilter,
-        quality: qualityFilter });
+        quality: qualityFilter, letter: letterSelect.value, onlyNew });
     // Seleção que deixou de estar disponível sai sozinha.
     const availableUids = new Set(listAvailableCrystals(vault).map(c => c.uid));
     for (const uid of [...selected])
       if (!availableUids.has(uid)) selected.delete(uid);
-    const colorNote = colorFilter
-      ? ` ${CRYSTAL_COLORS[colorFilter].emoji} ${CRYSTAL_COLORS[colorFilter].label}`
-      : qualityFilter ? ` ${CRYSTAL_QUALITY_LABEL[qualityFilter]}` : "";
+    const colorNote = [colorFilter
+        ? `${CRYSTAL_COLORS[colorFilter].emoji} ${CRYSTAL_COLORS[colorFilter].label}` : "",
+      qualityFilter ? CRYSTAL_QUALITY_LABEL[qualityFilter] : "",
+      letterSelect.value ? `forma ${potencyGlyph(letterSelect.value)}` : "",
+      onlyNew ? "novos" : ""].filter(Boolean).join(" + ");
+    const filterNote = colorNote ? ` (${colorNote})` : "";
+    detail.innerHTML = [...selected]
+      .map(uid => items.find(c => c.uid === uid)
+        || listAvailableCrystals(vault).find(c => c.uid === uid))
+      .filter(Boolean).map(crystalBonusHtml).join("");
+    detail.hidden = !detail.innerHTML;
     head.textContent = capacity > 0
-      ? `💎 Cristais disponíveis${colorNote}: ${items.length} — escolha até ${capacity} (${selected.size} escolhido${selected.size === 1 ? "" : "s"})`
-      : `💎 Cristais disponíveis${colorNote}: ${items.length}`;
+      ? `💎 Cristais disponíveis${filterNote}: ${items.length} — escolha até ${capacity} (${selected.size} escolhido${selected.size === 1 ? "" : "s"})`
+      : `💎 Cristais disponíveis${filterNote}: ${items.length}`;
     list.replaceChildren();
     if (!items.length) {
       const empty = document.createElement("div");
-      empty.textContent = search.value.trim() || colorFilter || qualityFilter
+      empty.textContent = search.value.trim() || colorFilter || qualityFilter || letterSelect.value || onlyNew
         ? "Nenhum cristal disponível com essa busca/filtro."
         : "Nenhum cristal disponível.";
       list.append(empty);
       return;
     }
     for (const crystal of items) {
-      const color = CRYSTAL_COLORS[crystal.color];
-      const sub = `${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
-        + (bonusText ? ` • ${bonusText(crystal)}` : "");
-      const main = crystalNewBadge(crystal)
-        + `<span class="crystal-mini">${crystalSvg(crystal, { width: 30, selected: selected.has(crystal.uid) })}</span>`
-        + `<span class="crystal-main"><b>${escapeHtml(crystalGridLabel(crystal))}</b>`
-        + `<span class="copy-sub">${escapeHtml(sub)}</span></span>`;
+      // Só o desenho (+ nome dado, se tiver): bônus e potências
+      // ficam no tooltip e no detalhe do selecionado.
+      const main = crystalNewBadge(crystal) + crystalHostBadge(crystal)
+        + `<span class="crystal-mini">${crystalSvg(crystal, { width: 96, selected: selected.has(crystal.uid) })}</span>`
+        + crystalGridNameHtml(crystal);
       if (capacity > 0) {
         const row = document.createElement("button");
         row.type = "button";
         row.className = "crystal-row" + (selected.has(crystal.uid) ? " sel" : "");
         row.setAttribute("aria-pressed", selected.has(crystal.uid) ? "true" : "false");
         row.disabled = !selected.has(crystal.uid) && selected.size >= capacity;
+        row.title = crystalBonusTooltip(crystal);
         row.innerHTML = main
           + `<span class="crystal-check">${selected.has(crystal.uid) ? "✓" : ""}</span>`;
         row.onclick = () => {
@@ -1412,6 +1523,7 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
       } else {
         const row = document.createElement("div");
         row.className = "crystal-row";
+        row.title = crystalBonusTooltip(crystal);
         row.innerHTML = main;
         // Sem seleção: tocar no card marca como visto.
         row.onclick = () => {
@@ -1422,25 +1534,24 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
     }
   };
   search.oninput = render;
-  sort.onchange = () => {
-    if (sort.value !== "cor") colorSelect.value = "";
-    if (sort.value !== "qualidade") qualitySelect.value = "";
-    render();
-    const picker = sort.value === "cor" ? colorSelect
-      : sort.value === "qualidade" ? qualitySelect : null;
-    if (picker) {
-      picker.focus();
-      // Abre o dropdown na hora onde o navegador deixa; onde não
-      // deixa, ele fica visível e focado pra tocar.
-      try { picker.showPicker?.(); } catch { /* toque manual */ }
-    }
-  };
+  sort.onchange = render;
   colorSelect.onchange = render;
   qualitySelect.onchange = render;
+  letterSelect.onchange = render;
+  newToggle.onclick = () => {
+    onlyNew = !onlyNew;
+    newToggle.classList.toggle("sel", onlyNew);
+    newToggle.setAttribute("aria-pressed", String(onlyNew));
+    render();
+  };
   reset.onclick = () => {
     sort.value = "padrao";
     colorSelect.value = "";
     qualitySelect.value = "";
+    letterSelect.value = "";
+    search.value = "";
+    onlyNew = false;
+    newToggle.classList.remove("sel");
     render();
   };
   render();
@@ -1511,6 +1622,7 @@ const fruitStockChips = () => FRUIT_QUALITIES.map(quality =>
   + `(Nv.${FRUIT_LEVEL[quality]})</span>`).join("");
 
 let biolabSelectedGlandUid = null;
+const biolabFilter = { type: "", quality: "", top: "", focus: "", query: "" };
 function renderBiolab() {
   normalizeAgroVault(vault);
   normalizeMechGlands(vault);
@@ -1583,7 +1695,14 @@ function renderBiolab() {
     + `🛠️ Construir baia (${GLAND_BAY_COST.cylinders} cilindros + ${GLAND_BAY_COST.glands} glândulas)</button></div>`;
   // Lista das peças do cofre, selecionável: tocar escolhe e a forma
   // 3D + as ações seguem a escolhida.
-  const pieceList = items.length ? items.map(gland =>
+  const visibleItems = items.filter(gland =>
+    (!biolabFilter.type || gland.type === biolabFilter.type)
+    && (!biolabFilter.quality || gland.quality === biolabFilter.quality)
+    && (!biolabFilter.top || gland.top === biolabFilter.top)
+    && (!biolabFilter.focus || gland.focus === biolabFilter.focus)
+    && (!biolabFilter.query
+      || glandLabel(gland).toLowerCase().includes(biolabFilter.query.toLowerCase())));
+  const pieceList = visibleItems.length ? visibleItems.map(gland =>
     `<button type="button" class="gland-grid-cell${gland.uid === biolabSelectedGlandUid ? " gland-grid-selected" : ""}" `
     + `data-biolab-gland="${escapeHtml(gland.uid)}" aria-pressed="${gland.uid === biolabSelectedGlandUid}" `
     + `aria-label="${escapeHtml(glandLabel(gland))}">`
@@ -1592,7 +1711,7 @@ function renderBiolab() {
     + `<span class="gland-grid-level">Nv.${GLAND_LEVEL[gland.quality]}`
     + `${gland.focus ? ` • ${escapeHtml(GLAND_FOCUS_LABEL[gland.focus] || gland.focus)}` : ""}`
     + `${gland.betaModified ? " • modificada" : ""}</span></button>`).join("")
-    : `<p>Nenhuma glândula no cofre ainda.</p>`;
+    : `<p>${items.length ? "Nenhuma glândula com esses filtros." : "Nenhuma glândula no cofre ainda."}</p>`;
   let actionsHtml = "";
   if (selected) {
     const applyCheck = canApplyGland(vault, selected.uid, mechType, mech);
@@ -1645,7 +1764,14 @@ function renderBiolab() {
     + `<span class="gland-3d-fallback">🧬</span></div>`
     + `<div class="biolab-content">`
     + bayHtml
-    + `<div class="parts-title">🧬 Suas glândulas (${items.length}) — toque pra ver em 3D</div>`
+    + `<div class="parts-title">🧬 Suas glândulas (${visibleItems.length} de ${items.length}) — toque pra ver em 3D</div>`
+    + `<div class="filter-bar">
+        <input type="search" id="biolab-filter-query" placeholder="🔎 Buscar glândula…" value="${escapeHtml(biolabFilter.query)}" aria-label="Buscar glândula">
+        <select id="biolab-filter-type" aria-label="Filtrar por tipo"><option value="">🧬 Todos os tipos</option>${GLAND_TYPES.map(t => `<option value="${t}"${biolabFilter.type === t ? " selected" : ""}>${GLAND_TYPE_LABEL[t]}</option>`).join("")}</select>
+        <select id="biolab-filter-quality" aria-label="Filtrar por qualidade"><option value="">Todas as qualidades</option>${GLAND_QUALITIES.map(q => `<option value="${q}"${biolabFilter.quality === q ? " selected" : ""}>${GLAND_QUALITY_LABEL[q]}</option>`).join("")}</select>
+        <select id="biolab-filter-top" aria-label="Filtrar por top"><option value="">Todos os tops</option>${GLAND_TOPS.map(t => `<option value="${t}"${biolabFilter.top === t ? " selected" : ""}>${GLAND_TOP_LABEL[t]}</option>`).join("")}</select>
+        <select id="biolab-filter-focus" aria-label="Filtrar por foco"><option value="">Todos os focos</option>${GLAND_FOCUSES.map(f => `<option value="${f}"${biolabFilter.focus === f ? " selected" : ""}>Foco: ${GLAND_FOCUS_LABEL[f]}</option>`).join("")}</select>
+      </div>`
     + `<div class="gland-grid">${pieceList}</div>`
     + actionsHtml + appliedHtml
     + `<div class="parts-title">🧬 Por qualidade</div>`
@@ -1653,6 +1779,18 @@ function renderBiolab() {
     + `<div class="parts-title">🧬 Por tipo</div>`
     + `<div class="parts-grid">${typeCounts}</div>`
     + `</div></div>`;
+  for (const [id, key] of [["biolab-filter-type", "type"],
+      ["biolab-filter-quality", "quality"], ["biolab-filter-top", "top"],
+      ["biolab-filter-focus", "focus"]]) {
+    const el = $(id);
+    if (el) el.onchange = () => { biolabFilter[key] = el.value; renderBiolab(); };
+  }
+  const biolabQuery = $("biolab-filter-query");
+  if (biolabQuery) biolabQuery.oninput = () => {
+    biolabFilter.query = biolabQuery.value; renderBiolab();
+    const again = $("biolab-filter-query");
+    again?.focus(); again?.setSelectionRange(again.value.length, again.value.length);
+  };
   document.querySelectorAll("[data-biolab-gland]").forEach(button => {
     button.onclick = () => {
       biolabSelectedGlandUid = button.dataset.biolabGland;
@@ -1716,6 +1854,7 @@ function renderBiolab() {
   });
 }
 
+const agroFilter = { biome: "", quality: "", state: "", query: "" };
 function renderAgroarea() {
   normalizeAgroVault(vault);
   const now = Date.now();
@@ -1727,7 +1866,16 @@ function renderAgroarea() {
     return same.length > 1
       ? `${biomeName(area.biome)} ${same.indexOf(area) + 1}` : biomeName(area.biome);
   };
-  const areaCards = areas.map((area, index) => {
+  const visibleAreas = areas.filter(area => {
+    const { state } = agroCropState(area, now);
+    return (!agroFilter.biome || area.biome === agroFilter.biome)
+      && (!agroFilter.quality || area.crop?.quality === agroFilter.quality)
+      && (!agroFilter.state || state === agroFilter.state)
+      && (!agroFilter.query
+        || biomeName(area.biome).toLowerCase().includes(agroFilter.query.toLowerCase()));
+  });
+  const areaCards = visibleAreas.map(area => {
+    const index = areas.indexOf(area);
     const { state, msLeft } = agroCropState(area, now);
     let body = "";
     if (state === "vazia") {
@@ -1818,8 +1966,15 @@ function renderAgroarea() {
     + `${(vault.fruits.perfeito || 0) > 0 ? "" : "disabled"}>`
     + `♻️ Destruir 1 fruto perfeito → ${FERTILIZER_PER_PERFECT_FRUIT} fertilizantes</button>`
     + `<p class="agro-hint">Fertilizante usado numa área soma +5% na chance de subir de nível por 5 minutos; acabou, pode usar de novo.</p>`
-    + `<div class="parts-title">🌱 Suas áreas (${areas.length}/${AGRO_MAX_AREAS})</div>`
-    + (areas.length ? `<div class="agro-grid">${areaCards}</div>`
+    + `<div class="parts-title">🌱 Suas áreas (${visibleAreas.length} de ${areas.length}/${AGRO_MAX_AREAS})</div>`
+    + `<div class="filter-bar">
+        <input type="search" id="agro-filter-query" placeholder="🔎 Buscar área/bioma…" value="${escapeHtml(agroFilter.query)}" aria-label="Buscar área">
+        <select id="agro-filter-biome" aria-label="Filtrar por bioma"><option value="">🌍 Todos os biomas</option>${Object.keys(BIOMES).map(b => `<option value="${b}"${agroFilter.biome === b ? " selected" : ""}>${escapeHtml(biomeName(b))}</option>`).join("")}</select>
+        <select id="agro-filter-quality" aria-label="Filtrar por qualidade do fruto"><option value="">🍎 Todas as qualidades</option>${FRUIT_QUALITIES.map(q => `<option value="${q}"${agroFilter.quality === q ? " selected" : ""}>Fruto ${q} Nv.${FRUIT_LEVEL[q]}</option>`).join("")}</select>
+        <select id="agro-filter-state" aria-label="Filtrar por estado"><option value="">Todos os estados</option><option value="vazia"${agroFilter.state === "vazia" ? " selected" : ""}>Vazia</option><option value="crescendo"${agroFilter.state === "crescendo" ? " selected" : ""}>Crescendo</option><option value="pronta"${agroFilter.state === "pronta" ? " selected" : ""}>Pronta pra colher</option></select>
+      </div>`
+    + (areas.length ? (visibleAreas.length ? `<div class="agro-grid">${areaCards}</div>`
+        : `<p>Nenhuma área com esses filtros.</p>`)
       : `<p>Nenhuma área ainda. Crie a primeira aqui embaixo.</p>`)
     + `<div class="parts-title">➕ Criar área de cultivo</div>`
     + `<p>Cada área custa <b>${AGRO_AREA_COST.rottenFruits} frutos podres</b> (você tem ${vault.fruits.podre || 0}) `
@@ -1830,6 +1985,17 @@ function renderAgroarea() {
     + `${full ? ` <b>Limite de ${AGRO_MAX_AREAS} áreas atingido.</b>` : ""}</p>`
     + `<div class="agro-grid">${createButtons}</div>`;
 
+  for (const [id, key] of [["agro-filter-biome", "biome"],
+      ["agro-filter-quality", "quality"], ["agro-filter-state", "state"]]) {
+    const el = $(id);
+    if (el) el.onchange = () => { agroFilter[key] = el.value; renderAgroarea(); };
+  }
+  const agroQuery = $("agro-filter-query");
+  if (agroQuery) agroQuery.oninput = () => {
+    agroFilter.query = agroQuery.value; renderAgroarea();
+    const again = $("agro-filter-query");
+    again?.focus(); again?.setSelectionRange(again.value.length, again.value.length);
+  };
   const after = message => {
     saveVault();
     renderAgroarea();
@@ -2112,6 +2278,14 @@ function renderVaultUpgrades() {
   };
   const appliedCrystals = vault.mechCrystals[mechType] || [];
   const mechCap = mechCrystalCapacity(mech);
+  const mechJob = mechCrystalLockJob(vault, mechType);
+  if (mechJob) {
+    const lockLine = document.createElement("div");
+    lockLine.className = "lap-warn";
+    lockLine.textContent = hostLockText(mechJob, mech.name)
+      + " — não joga até terminar.";
+    box.append(lockLine);
+  }
   const line = document.createElement("div");
   line.innerHTML = `💎 Cristais no mecha: ${appliedCrystals.length}/${mechCap}`
     + (appliedCrystals.length
@@ -2120,7 +2294,27 @@ function renderVaultUpgrades() {
             `${escapeHtml(crystalPotenciesText(c))} • ${escapeHtml(crystalModsText(c))}`)).join("")
         + `</div>` : "");
   box.append(line);
-  if (appliedCrystals.length < mechCap && crystalCount(vault) > 0) {
+  // Tirar cristal do mecha demora 1h e trava o mecha (Ygor
+  // 2026-12-28); ao terminar o cristal volta ao cofre.
+  for (const crystal of appliedCrystals) {
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.disabled = !!mechJob;
+    removeBtn.textContent = `💎 Tirar ${crystalLabel(normalizeCrystal(crystal, vault))} do ${mech.name} (${fmtRemaining(CRYSTAL_REMOVE_MS)} — mecha travado)`;
+    removeBtn.onclick = () => {
+      if (!confirm(`Tirar esse cristal do ${mech.name}? Leva ${fmtRemaining(CRYSTAL_REMOVE_MS)} e o mecha fica travado, sem jogar, até terminar. Depois o cristal volta ao cofre.`)) return;
+      const result = enqueueCrystalRemoval(vault,
+        { type: "mech", mechType }, crystal.uid,
+        { jobUid: nextCraftJobUid() });
+      if (!result.ok) { showToast(result.message); return; }
+      saveVault(); renderVault(); refreshLobbyMechs();
+      showToast(result.waiting
+        ? `⏳ ${mech.name} travado esperando na fila pra tirar o cristal.`
+        : `🔒 Tirando o cristal do ${mech.name} — ${fmtRemaining(CRYSTAL_REMOVE_MS)}, mecha travado.`);
+    };
+    box.append(removeBtn);
+  }
+  if (!mechJob && appliedCrystals.length < mechCap && crystalCount(vault) > 0) {
     const picker = createCrystalBrowser({
       capacity: Math.min(mechCap - appliedCrystals.length, crystalCount(vault)),
       bonusText: c => crystalPotenciesText(c)
@@ -2183,7 +2377,7 @@ function completeCraftQueue() {
   // Modificação de cristal vencida entra na arma e promove a fila.
   let changed = completeCrystalApplyJobs(vault, Wep.WEAPONS, now);
   vault.craftQueue = vault.craftQueue.filter(job => {
-    if (job.kind === "crystal-apply") return true; // tratado acima
+    if (job.kind === "crystal-apply" || job.kind === "crystal-remove") return true; // tratado acima
     if (job.readyAt > now) return true;
     changed = true;
     if (job.kind === "gland-removal") {
@@ -2235,6 +2429,104 @@ function fmtRemaining(ms) {
   const h = Math.floor(ms / 3600000), m = Math.ceil((ms % 3600000) / 60000);
   return h ? `${h}h${String(m).padStart(2, "0")}` : `${m}min`;
 }
+// Trava de cristal equipado (Ygor 2026-12-28): tirar/melhorar
+// demora e o dono fica travado — arma fora das configurações,
+// mecha sem jogar — até o trabalho terminar.
+function hostLockText(job, hostName) {
+  if (!job) return "";
+  const what = job.kind === "crystal-remove" ? "tirando cristal"
+    : job.kind === "crystal-apply" ? "em melhoramento"
+    : job.action === "polimento" ? "polindo cristal"
+    : job.action === "purificacao" ? "purificando cristal"
+    : job.action === "perfuracao" ? "perfurando cristal"
+    : "melhorando cristal";
+  return job.waiting
+    ? `🔒 ${hostName} travado (${what}, esperando na fila)`
+    : `🔒 ${hostName} travado (${what} — faltam ${fmtRemaining((job.readyAt || 0) - Date.now())})`;
+}
+const mechLockJob = mechType => {
+  completeCraftQueue();
+  return mechCrystalLockJob(vault, mechType);
+};
+function guardMechPlayable() {
+  readLobbySelection();
+  const job = mechLockJob(S.selectedMech);
+  if (!job) return true;
+  showToast(hostLockText(job, MECHS[S.selectedMech]?.name || S.selectedMech)
+    + " — espera terminar ou escolhe outro mecha.");
+  refreshLobbyMechs();
+  return false;
+}
+// Arma pronta que saiu das configurações: oferece reequipar,
+// uma caixinha por configuração de onde ela saiu (Ygor
+// 2026-12-28). Marcou, volta naquela; não marcou, não volta.
+function maybeShowReequipOffer() {
+  if (document.getElementById("reequip-offer")) return;
+  if ($("lobby")?.classList.contains("hide")) return;
+  if (!$("lapidation")?.classList.contains("hide")) return;
+  completeCraftQueue();
+  const offer = pendingReequipOffers(vault)[0];
+  if (!offer) return;
+  const def = Wep.WEAPONS[offer.weaponId];
+  if (!def) { declineReequipOffer(vault, offer.uid); saveVault(); return; }
+  const ov = document.createElement("div");
+  ov.id = "reequip-offer";
+  ov.className = "ov";
+  ov.innerHTML = `<div class="box">
+    <h2>🛠️ ${escapeHtml(def.name)} ficou pronta</h2>
+    <p>Você gostaria de reequipar a arma? Marque as configurações
+    pra onde ela volta:</p>
+    ${(offer.places || []).map((place, i) => {
+      if (place.pilot) return `<label class="reequip-place"><input type="checkbox"
+        data-reequip-place="${i}" checked>
+        🔫 Piloto — pistola própria</label>`;
+      const mech = MECHS[place.mechType];
+      const letter = mech?.configs[place.configIndex]?.letter
+        || String(place.configIndex + 1);
+      return `<label class="reequip-place"><input type="checkbox"
+        data-reequip-place="${i}" checked>
+        ${escapeHtml(mech?.name || place.mechType)} — configuração ${escapeHtml(letter)} posição ${(place.slot ?? 0) + 1}</label>`;
+    }).join("")}
+    <div class="menu-foot">
+      <button type="button" data-reequip-yes>✔️ Reequipar nas marcadas</button>
+      <button type="button" data-reequip-no class="menu-foot-close">Não, deixar guardada</button>
+    </div>
+  </div>`;
+  ov.onclick = event => {
+    if (event.target.closest("[data-reequip-no]")) {
+      declineReequipOffer(vault, offer.uid);
+      saveVault(); ov.remove(); refreshLobbyMechs();
+      showToast(`${def.name} ficou guardada no cofre.`);
+      maybeShowReequipOffer();
+      return;
+    }
+    if (!event.target.closest("[data-reequip-yes]")) return;
+    const places = [...ov.querySelectorAll("[data-reequip-place]")]
+      .filter(input => input.checked)
+      .map(input => offer.places[Number(input.dataset.reequipPlace)]);
+    const result = acceptReequipOffer(vault, offer.uid, {
+      places,
+      equipChecked: place => {
+        if (place.pilot)
+          return equipPilotWeaponCopy(vault, def.id, offer.copyUid, def);
+        const config = MECHS[place.mechType]?.configs[place.configIndex];
+        return config
+          ? equipCopyChecked(vault, place.mechType, place.configIndex,
+              def, offer.copyUid, config, Wep.canFitWeapons, place.slot)
+          : { ok: false, reason: "sem-config" };
+      }
+    });
+    saveVault(); ov.remove(); refreshLobbyMechs();
+    if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
+    showToast(result.equipped.length
+      ? `✔️ ${def.name} de volta em ${result.equipped.length} configuração(ões).`
+        + (result.skipped.length
+          ? ` ${result.skipped.length} não coube(m) agora.` : "")
+      : `${def.name} ficou guardada no cofre.`);
+    maybeShowReequipOffer();
+  };
+  document.body.appendChild(ov);
+}
 // Seletor de cristais recolhido num <details>, pra lista individual
 // não pesar em cada cartão de fabricação.
 function crystalPickerDetails(capacity, bonusText, onChange = null) {
@@ -2264,22 +2556,29 @@ function renderCraft() {
   const roughStock = listRoughAccelerators(vault);
   vault.craftQueue.forEach((job, index) => {
     const row = document.createElement("div");
-    row.className = "card";
+    row.className = "card job-card";
     const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name
       : job.kind === "gland-removal" ? `tirar glândula do ${job.targetId}`
       : job.kind === "crystal-apply"
         ? `${Wep.WEAPONS[job.targetId]?.name || job.targetId} em melhoramento (💎 ${(job.crystals || []).map(c => crystalLabel(normalizeCrystal(c, vault))).join(" + ")})`
-        : job.targetId;
+        : job.kind === "crystal-remove"
+          ? job.host?.type === "mech"
+            ? `${MECHS[job.targetId]?.name || job.targetId} travado tirando cristal (💎 ${(job.crystals || []).map(c => crystalLabel(normalizeCrystal(c, vault))).join(" + ")})`
+            : `${Wep.WEAPONS[job.targetId]?.name || job.targetId} travada tirando cristal (💎 ${(job.crystals || []).map(c => crystalLabel(normalizeCrystal(c, vault))).join(" + ")})`
+          : job.targetId;
     row.textContent = job.waiting
       ? `⏳ ${name} — esperando na fila (começa quando a modificação atual terminar) `
       : `🛠️ ${name} — faltam ${fmtRemaining(job.readyAt - Date.now())} `;
-    if (job.kind === "crystal-apply") {
+    if (job.kind === "crystal-apply" || job.kind === "crystal-remove") {
       const cancel = document.createElement("button");
-      cancel.textContent = "✖ Cancelar (cristal volta)";
+      cancel.textContent = job.kind === "crystal-remove"
+        ? "✖ Cancelar (cristal fica no dono)" : "✖ Cancelar (cristal volta)";
       cancel.onclick = () => {
         if (cancelCrystalApply(vault, job.uid).ok) {
           saveVault(); renderCraft(); refreshLobbyMechs();
-          showToast("Modificação cancelada: cristal de volta no cofre, arma liberada.");
+          showToast(job.kind === "crystal-remove"
+            ? "Retirada cancelada: cristal ficou no dono, liberado."
+            : "Modificação cancelada: cristal de volta no cofre, arma liberada.");
         }
       };
       row.append(cancel);
@@ -2328,13 +2627,23 @@ function renderCraft() {
     }
     if (job.kind === "weapon")
       row.append(crystalSlotsEl(Wep.WEAPONS[job.targetId], job.crystals || [], job.glands || []).row);
-    const jobDef = job.kind === "weapon" ? Wep.WEAPONS[job.targetId] : null;
+    const jobDef = (job.kind === "weapon" || job.kind === "crystal-apply"
+        || (job.kind === "crystal-remove" && job.host?.type === "weapon"))
+      ? Wep.WEAPONS[job.targetId] : null;
     if (hasWeapon3D(jobDef)) {
-      const stage = spinStageEl(jobDef);
+      // Em andamento: só o wireframe AZUL da arma (Ygor 2026-12-28),
+      // nada de modelo cinza.
+      const stage = document.createElement("div");
+      stage.className = "weapon-3d-stage job-wireframe";
       row.append(stage);
-      if (!queue.querySelector(".weapon-3d-canvas"))
-        queueMicrotask(() => mountWeapon3D(stage, jobDef, "spin",
-          () => stage.replaceChildren(weaponIcon(jobDef))));
+      queueMicrotask(() => weaponBlueprintImage(jobDef, 0x38bdf8).then(url => {
+        if (!url || !stage.isConnected) return;
+        const img = document.createElement("img");
+        img.className = "weapon-blueprint-img";
+        img.alt = `Wireframe: ${jobDef.name}`;
+        img.src = url;
+        stage.replaceChildren(img);
+      }));
     }
     queue.append(row);
   });
@@ -2351,8 +2660,14 @@ function renderCraft() {
       + "que você coleta na expedição.";
     weapons.append(hint);
   }
+  const craftQuery = ($("craft-filter-query")?.value || "").trim().toLowerCase();
+  const craftKind = $("craft-filter-kind")?.value || "";
+  const craftSize = $("craft-filter-size")?.value || "";
   Object.values(Wep.WEAPONS)
     .filter(def => vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")
+    .filter(def => (!craftKind || def.kind === craftKind)
+      && (!craftSize || def.size === craftSize)
+      && (!craftQuery || def.name.toLowerCase().includes(craftQuery)))
     .forEach(def => {
       const card = document.createElement("div"); card.className = "card arsenal-card";
       const title = document.createElement("b");
@@ -2396,9 +2711,6 @@ function renderCraft() {
       };
       if (blueprint) {
         card.append(blueprint.sheet, title, weaponStatsEl(def), line, picks, btn);
-        if (!weapons.querySelector(".weapon-blueprint .weapon-3d-canvas"))
-          queueMicrotask(() => mountWeapon3D(blueprint.stage, def, "blueprint",
-            () => blueprint.stage.replaceChildren(weaponIcon(def))));
       } else {
         card.append(weaponIcon(def), title, weaponStatsEl(def), line, slots.row, picks, btn);
       }
@@ -2484,7 +2796,7 @@ function refreshLobbyMechs() {
     const owned = vault.ownedMechs.includes(opt.value);
     opt.disabled = !owned;
     opt.textContent = mech
-      ? `${mech.name} Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}`
+      ? `${mech.name} Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}${mechCrystalLockJob(vault, opt.value) ? " 🔒 travado" : ""}`
       : opt.value;
   });
   if (MECHS[S.selectedMech] && vault.ownedMechs.includes(S.selectedMech))
@@ -2497,9 +2809,11 @@ function refreshLobbyMechs() {
   const info = $("mech-info");
   if (info) {
     const mech = MECHS[sel.value], prog = progressionOf(sel.value);
+    const lockJob = mech ? mechCrystalLockJob(vault, sel.value) : null;
     info.textContent = mech
       ? `${mech.name}: dificuldade ${mech.difficulty} • energia ${mech.energy} • nível ${prog.level}/10`
         + ` • atributos ${prog.level >= 9 ? 100 : prog.level >= 6 ? 75 : prog.level >= 3 ? 50 : 25}%`
+        + (lockJob ? ` • ${hostLockText(lockJob, mech.name)}` : "")
       : "";
   }
   const vmat = $("v-mat"); if (vmat) vmat.textContent = vault.mat;
@@ -2512,6 +2826,7 @@ function refreshLobbyMechs() {
   if (dots) dots.innerHTML = Object.keys(MECHS).map(id =>
     `<span class="hangar-dot${id === sel.value ? " on" : ""}${vault.ownedMechs.includes(id) ? "" : " locked"}"></span>`).join("");
   refreshMenuBadges();
+  maybeShowReequipOffer();
 }
 
 function copyCrystalsText(copy) {
@@ -2522,21 +2837,99 @@ function copyCrystalsText(copy) {
   return parts.length ? parts.join(" • ") : "sem cristal";
 }
 function copyBonusText(copy) {
+  // Sem frase explicativa (Ygor 2026-12-28): o espacinho visual
+  // mostra o cristal; aqui só o bônus em % quando ele existe.
   const pct = Math.round(copyBonus(copy) * 100);
-  if (pct) return `+${pct}% dano`;
-  return (copy?.crystals || []).length
-    ? "💎 potências do cristal valem" : "sem melhoramento";
+  return pct ? `+${pct}% dano` : "";
+}
+// Espacinhos clicáveis da cópia: vazio abre a janelinha de
+// escolher cristal; cheio abre o detalhe da arma.
+function copySlotsEl(mechType, def, copy) {
+  return crystalSlotsEl(def, copy?.crystals || [], copy?.glands || [], {
+    onCrystalSlot: crystal => {
+      if (crystal || !copy) openWeaponDetail(mechType, def, copy?.uid);
+      else openCrystalPickerWindow(mechType, def, copy.uid, null, { single: true });
+    },
+    onGlandSlot: () => openWeaponDetail(mechType, def, copy?.uid),
+  }).row;
 }
 // Onde a cópia está equipada (pode ser vários mechas/configs).
 function copyPlacesText(uid) {
   const improving = copyImprovingJob(vault, uid);
-  if (improving) return improving.waiting
-    ? "🛠️ em melhoramento (esperando na fila)"
-    : `🛠️ em melhoramento (faltam ${fmtRemaining(improving.readyAt - Date.now())})`;
+  if (improving) return hostLockText(improving, "arma");
   const places = copyEquippedPlaces(vault, uid);
   if (!places.length) return "livre";
-  return "equipada em " + places.map(at =>
-    `${at.mechType} ${MECHS[at.mechType]?.configs[at.configIndex]?.letter || ""}`).join(", ");
+  return "equipada em " + places.map(at => at.pilot
+    ? "Piloto"
+    : `${at.mechType} ${MECHS[at.mechType]?.configs[at.configIndex]?.letter || ""} posição ${(at.slot ?? 0) + 1}`).join(", ");
+}
+
+// Janelinha de escolher cristal pra instalar numa cópia (grid +
+// filtros combináveis). Abre do detalhe da arma e direto do
+// espacinho vazio na Montagem (Ygor 2026-12-28).
+function openCrystalPickerWindow(mechType, def, uid, onDone = null, opts = {}) {
+  const copy = findCopy(vault, def.id, uid);
+  if (!copy) return false;
+  if (copyImprovingJob(vault, uid)) {
+    showToast("🛠️ Esta arma está em melhoramento — volta quando terminar.");
+    return false;
+  }
+  const room = Math.max(0, weaponCrystalCapacity(def) - (copy.crystals || []).length);
+  if (!room || !canApplyCrystalToCopy(def, copy)) {
+    openWeaponDetail(mechType, def, uid);
+    return false;
+  }
+  if (!crystalCount(vault)) {
+    showToast("💎 Sem cristal no cofre pra colocar aqui.");
+    return false;
+  }
+  const win = document.createElement("div");
+  win.className = "ov crystal-picker-window";
+  win.innerHTML = `<div class="box wide crystal-picker-box">
+    <h2>💎 Cristal pra ${escapeHtml(def.name)}${opts.single ? " — neste espacinho" : ""}</h2>
+    <div class="crystal-picker-scroll" data-picker-host></div>
+    <div class="crystal-picker-foot">
+      <div data-picker-actions hidden>
+        <button type="button" data-picker-apply>💎 Aplicar (1h — arma sai do mecha)</button>
+        <button type="button" data-picker-other>Selecionar outro</button>
+      </div>
+      <div class="menu-foot"><button type="button" data-picker-close class="menu-foot-close">Fechar</button></div>
+    </div>
+  </div>`;
+  const actions = win.querySelector("[data-picker-actions]");
+  const picker = createCrystalBrowser({
+    capacity: opts.single ? 1 : Math.min(room, crystalCount(vault)),
+    bonusText: c => crystalPotenciesText(c),
+    onChange: chosen => { actions.hidden = !chosen.length; }
+  });
+  win.querySelector("[data-picker-host]").append(picker.el);
+  win.querySelector("[data-picker-other]").onclick = () => picker.clearSelection();
+  win.querySelector("[data-picker-close]").onclick = () => win.remove();
+  win.querySelector("[data-picker-apply]").onclick = () => {
+    const chosen = picker.selectedUids();
+    if (!chosen.length || !canApplyCrystalToCopy(def, copy)) return;
+    const crystals = takeCrystalsByUid(vault, chosen, opts.single ? 1 : room);
+    if (!crystals) return;
+    const result = enqueueCrystalApply(vault, def, uid, crystals,
+      { jobUid: nextCraftJobUid() });
+    if (!result.ok) {
+      returnCrystals(vault, crystals);
+      showToast(result.message || "Não deu pra começar a modificação.");
+      return;
+    }
+    saveVault(); win.remove();
+    document.getElementById("weapon-detail")?.remove();
+    renderVault();
+    if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
+    refreshLobbyMechs();
+    showToast(result.waiting
+      ? `⏳ ${def.name} em melhoramento: esperando na fila, depois leva 1h. Ela saiu do mecha.`
+      : `🛠️ ${def.name} em melhoramento por 1h — saiu do mecha e volta pronta.`);
+    if (onDone) onDone();
+    else openWeaponDetail(mechType, def, uid);
+  };
+  document.body.appendChild(win);
+  return true;
 }
 // Detalhe de UMA cópia: atributos, cristais dela e ações nela.
 function openWeaponDetail(mechType, def, uid) {
@@ -2559,7 +2952,8 @@ function openWeaponDetail(mechType, def, uid) {
     ...(copy.crystals || []).map(raw => {
       const c = normalizeCrystal(raw, vault);
       return crystalCardHtml(c,
-        `${escapeHtml(crystalPotenciesText(c))} • ${escapeHtml(crystalModsText(c))}`);
+        `${escapeHtml(crystalPotenciesText(c))} • ${escapeHtml(crystalModsText(c))}`)
+        + (improvingJob ? "" : `<button type="button" data-detail-remove-crystal="${escapeHtml(c.uid)}">💎 Tirar este cristal (${fmtRemaining(CRYSTAL_REMOVE_MS)} — arma travada, fora das configurações)</button>`);
     }),
     ...(copy.glands || []).map(gland =>
       `<div class="crystal-row"><span class="crystal-main"><b>🧬 Glândula ${glandLabel(gland)}</b>`
@@ -2567,23 +2961,19 @@ function openWeaponDetail(mechType, def, uid) {
   ];
   ov.innerHTML = `<div class="box">
     <h2>${def.name}</h2>
-    <div>${improvingJob ? "🛠️ Em melhoramento — fora do mecha até ficar pronta" : at ? copyPlacesText(uid) : "Livre no cofre"}</div>
-    ${improvingJob ? `<div>${improvingJob.waiting ? "⏳ Esperando na fila de modificações" : `▶️ Fazendo: faltam ${fmtRemaining(improvingJob.readyAt - Date.now())}`} — 💎 ${(improvingJob.crystals || []).map(c => escapeHtml(crystalLabel(normalizeCrystal(c, vault)))).join(" + ")}</div>
-    <button type="button" data-detail-cancel-apply>✖ Cancelar modificação (cristal volta)</button>` : ""}
+    <div>${improvingJob ? escapeHtml(hostLockText(improvingJob, def.name)) + " — fora das configurações até ficar pronta" : at ? copyPlacesText(uid) : "Livre no cofre"}</div>
+    ${improvingJob && improvingJob.crystals?.length ? `<div>💎 ${improvingJob.crystals.map(c => escapeHtml(crystalLabel(normalizeCrystal(c, vault)))).join(" + ")}</div>` : ""}
+    ${improvingJob && ["crystal-apply", "crystal-remove"].includes(improvingJob.kind) ? `<button type="button" data-detail-cancel-apply>✖ Cancelar (${improvingJob.kind === "crystal-remove" ? "cristal fica na arma" : "cristal volta ao cofre"})</button>` : ""}
     <div class="weapon-stats">${weaponStatsLines(def).map(line => `<div>${line}</div>`).join("")}</div>
     <div><b>Melhoramentos desta cópia</b></div>
     ${crystalLines.length
       ? `<div class="crystal-list crystal-applied-list">${crystalLines.join("")}</div>`
-      : "<div>Sem cristal — nenhum melhoramento nesta cópia.</div>"}
+      : ""}
     <div>Dano com melhoramento: <b>${Math.round(def.dmg * (1 + bonus))}</b>`
     + (improvementText(bonus)
       ? ` <span class="bonus-up">${improvementText(bonus)}</span>` : "") + `</div>
-    <div>Cristais nesta cópia: ${(copy.crystals || []).length}/${weaponCrystalCapacity(def)}</div>
+    <div data-detail-slots></div>
     <div data-detail-crystal-picker></div>
-    <div data-detail-apply-actions hidden>
-      <button type="button" data-detail-apply>💎 Aplicar (1h — arma sai do mecha)</button>
-      <button type="button" data-detail-pick-other>Selecionar outro</button>
-    </div>
     <button type="button" data-detail-equip>Equipar esta cópia na ${config.letter}</button>
     <button type="button" data-detail-dismantle>♻️ Desmanchar 1 cópia</button>
     <div class="menu-foot"><button type="button" data-detail-close class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-detail-help aria-label="Ajuda: Inventário / Arsenal">?</button></div>
@@ -2592,27 +2982,26 @@ function openWeaponDetail(mechType, def, uid) {
   const equipBtn = ov.querySelector("[data-detail-equip]");
   equipBtn.disabled = !!improvingJob || inThisConfig
     || !Wep.canFitWeapons([...loadoutIds(loadouts[vaultConfigIndex]), def.id], config);
-  equipBtn.title = improvingJob ? "Em melhoramento: volta quando a modificação terminar"
+  equipBtn.title = improvingJob ? "Travada: volta quando o trabalho de cristal terminar"
     : inThisConfig ? "Esta cópia já está nesta config" : "";
   const detailRoom = Math.max(0,
     weaponCrystalCapacity(def) - (copy.crystals || []).length);
   // Ao clicar num cristal, Aplicar/Selecionar outro aparecem logo
   // abaixo do grid, sem descer a página (Ygor 2026-12-28).
-  const applyActions = ov.querySelector("[data-detail-apply-actions]");
-  const detailPicker = !improvingJob && detailRoom > 0 && crystalCount(vault) > 0
-    ? createCrystalBrowser({
-        capacity: Math.min(detailRoom, crystalCount(vault)),
-        bonusText: c => crystalPotenciesText(c),
-        onChange: chosen => { applyActions.hidden = !chosen.length; }
-      }) : null;
-  if (detailPicker)
-    ov.querySelector("[data-detail-crystal-picker]").append(detailPicker.el);
-  const applyBtn = ov.querySelector("[data-detail-apply]");
-  applyBtn.disabled = !detailPicker || !canApplyCrystalToCopy(def, copy);
-  ov.querySelector("[data-detail-pick-other]").onclick = () =>
-    detailPicker?.clearSelection();
-  applyBtn.title = canApplyCrystalToCopy(def, copy) ? ""
-    : `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais`;
+  // Escolher cristal pra instalar: JANELINHA própria com grid e
+  // filtros combináveis dentro (Ygor 2026-12-28), não lista
+  // um embaixo do outro na tela da arma.
+  const pickerHost = ov.querySelector("[data-detail-crystal-picker]");
+  if (!improvingJob && detailRoom > 0 && crystalCount(vault) > 0) {
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.textContent = `💎 Escolher cristal pra instalar (até ${detailRoom})`;
+    openBtn.disabled = !canApplyCrystalToCopy(def, copy);
+    openBtn.title = canApplyCrystalToCopy(def, copy) ? ""
+      : `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais`;
+    openBtn.onclick = () => openCrystalPickerWindow(mechType, def, uid);
+    pickerHost.append(openBtn);
+  }
   const dismantleBtn = ov.querySelector("[data-detail-dismantle]");
   dismantleBtn.disabled = !!improvingJob
     || (def.id === "blaster-a" && (vault.arsenal[def.id] || 0) <= 1);
@@ -2629,32 +3018,29 @@ function openWeaponDetail(mechType, def, uid) {
       if (result.ok) { saveVault(); close(); renderVault(); }
       return;
     }
-    if (event.target.closest("[data-detail-cancel-apply]")) {
-      if (improvingJob && cancelCrystalApply(vault, improvingJob.uid).ok) {
-        saveVault(); close(); renderVault();
-        showToast("Modificação cancelada: cristal de volta no cofre, arma liberada.");
-        openWeaponDetail(mechType, def, uid);
-      }
-      return;
-    }
-    if (event.target.closest("[data-detail-apply]")) {
-      if (!canApplyCrystalToCopy(def, copy) || !detailPicker) return;
-      const chosen = detailPicker.selectedUids();
-      if (!chosen.length) return;
-      const crystals = takeCrystalsByUid(vault, chosen, detailRoom);
-      if (!crystals) return;
-      const result = enqueueCrystalApply(vault, def, uid, crystals,
+    const removeCrystalBtn = event.target.closest("[data-detail-remove-crystal]");
+    if (removeCrystalBtn) {
+      if (!confirm(`Tirar esse cristal da ${def.name}? Leva ${fmtRemaining(CRYSTAL_REMOVE_MS)} e a arma fica travada, fora das configurações, até terminar. Depois o cristal volta ao cofre e o jogo oferece reequipar a arma.`)) return;
+      const result = enqueueCrystalRemoval(vault,
+        { type: "weapon", weaponId: def.id, copyUid: uid },
+        removeCrystalBtn.dataset.detailRemoveCrystal,
         { jobUid: nextCraftJobUid() });
-      if (!result.ok) {
-        returnCrystals(vault, crystals);
-        showToast(result.message || "Não deu pra começar a modificação.");
-        return;
-      }
+      if (!result.ok) { showToast(result.message); return; }
       saveVault(); close(); renderVault(); refreshLobbyMechs();
       showToast(result.waiting
-        ? `⏳ ${def.name} em melhoramento: esperando na fila, depois leva 1h. Ela saiu do mecha.`
-        : `🛠️ ${def.name} em melhoramento por 1h — saiu do mecha e volta pronta.`);
+        ? `⏳ ${def.name} travada esperando na fila pra tirar o cristal.`
+        : `🔒 Tirando o cristal da ${def.name} — ${fmtRemaining(CRYSTAL_REMOVE_MS)}, arma travada.`);
       openWeaponDetail(mechType, def, uid);
+      return;
+    }
+    if (event.target.closest("[data-detail-cancel-apply]")) {
+      if (improvingJob && cancelCrystalApply(vault, improvingJob.uid).ok) {
+        saveVault(); close(); renderVault(); refreshLobbyMechs();
+        showToast(improvingJob.kind === "crystal-remove"
+          ? "Retirada cancelada: cristal ficou na arma, liberada."
+          : "Modificação cancelada: cristal de volta no cofre, arma liberada.");
+        openWeaponDetail(mechType, def, uid);
+      }
       return;
     }
     if (event.target.closest("[data-detail-dismantle]")) {
@@ -2765,15 +3151,16 @@ function renderVault() {
     title.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${configSlotsText(config)})`
       + (lockedCfg ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(title);
-    // Só a pistola do piloto nesta config (a S de tiro equipada, ou
-    // Blaster Alpha padrão se não tiver nenhuma).
-    const pilotPistol = loadouts[index].map(e => Wep.WEAPONS[e.id])
-      .find(def => def && def.kind === "ranged" && (def.size === "S" || def.size === "P"));
-    const pilotLine = document.createElement("div");
-    pilotLine.className = "pilot-pistol-line";
-    pilotLine.textContent = `🔫 Piloto: ${pilotPistol ? pilotPistol.name : "Blaster Alpha (padrão)"}`;
-    card.append(pilotLine);
-    loadouts[index].forEach((entry, slot) => {
+    // Posições fixas: vaga continua vaga, ninguém desliza.
+    for (let slot = 0; slot < configPositionCount(config, loadouts[index]); slot++) {
+      const entry = entryAtSlot(loadouts[index], slot);
+      if (!entry) {
+        const row = document.createElement("div");
+        row.className = "weapon-row";
+        row.textContent = `Posição ${slot + 1} — vaga`;
+        card.append(row);
+        continue;
+      }
       const def = Wep.WEAPONS[entry.id];
       const copy = findCopy(vault, entry.id, entry.copy);
       const row = document.createElement("div");
@@ -2783,20 +3170,20 @@ function renderVault() {
       open.className = "weapon-open";
       open.append(weaponIcon(def));
       const label = document.createElement("span");
-      label.innerHTML = `<b>${def?.name || entry.id}</b> `
-        + `<span class="bonus-up">${copyBonusText(copy)}</span>`
-        + `<span class="copy-sub" style="display:block;color:#93c5fd;font-size:13px">${copyCrystalsText(copy)} • toque pra ver</span>`;
+      label.innerHTML = `<b>${def?.name || entry.id}</b>`
+        + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "");
       open.append(label);
       open.onclick = () => openWeaponDetail(mechType, def, entry.copy);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
       remove.onclick = () => {
-        loadouts[index].splice(slot, 1);
+        const at = loadouts[index].indexOf(entry);
+        if (at >= 0) loadouts[index].splice(at, 1);
         saveVault(); renderVault();
       };
-      row.append(open, remove);
+      row.append(open, copySlotsEl(mechType, def, copy), remove);
       card.append(row);
-    });
+    }
     const select = document.createElement("button");
     select.textContent = lockedCfg ? `🔒 Libera no nível ${configUnlockLevel(config.letter)}`
       : index === vaultConfigIndex ? "Config selecionada" : "Selecionar config";
@@ -2840,18 +3227,20 @@ function renderVault() {
       }
       copies.forEach((copy, i) => {
         const at = copyEquippedAt(vault, copy.uid);
-        const button = document.createElement("button");
-        button.type = "button";
+        const button = document.createElement("div");
         button.className = "weapon-copy";
-        button.append(weaponIcon(def));
+        const openCopy = document.createElement("button");
+        openCopy.type = "button";
+        openCopy.className = "weapon-copy-open";
+        openCopy.append(weaponIcon(def));
         const main = document.createElement("span");
         main.className = "copy-main";
-        main.innerHTML = `<b>Cópia ${i + 1}</b> `
-          + `<span class="bonus-up">${copyBonusText(copy)}</span>`
-          + `<span class="copy-sub">${copyCrystalsText(copy)} • `
-          + `${copyPlacesText(copy.uid)}</span>`;
-        button.append(main);
-        button.onclick = () => openWeaponDetail(mechType, def, copy.uid);
+        main.innerHTML = `<b>Cópia ${i + 1}</b>`
+          + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "")
+          + `<span class="copy-sub">${copyPlacesText(copy.uid)}</span>`;
+        openCopy.append(main);
+        openCopy.onclick = () => openWeaponDetail(mechType, def, copy.uid);
+        button.append(openCopy, copySlotsEl(mechType, def, copy));
         copyList.append(button);
       });
       const lastCopy = copies[copies.length - 1];
@@ -2863,6 +3252,16 @@ function renderVault() {
         // volta dentro do palco (fallback do mountWeapon3D).
         const stage = spinStageEl(def);
         stage.classList.add("arsenal-3d-stage");
+        // Diagrama em linhas brancas já ao abrir, sem clique;
+        // tocar gira o modelo colorido (Ygor 2026-12-28).
+        queueMicrotask(() => weaponBlueprintImage(def).then(url => {
+          if (!url || !stage.isConnected || stage.querySelector("canvas")) return;
+          const img = document.createElement("img");
+          img.className = "weapon-blueprint-img";
+          img.alt = `Diagrama: ${def.name}`;
+          img.src = url;
+          stage.replaceChildren(img);
+        }));
         const wrap = document.createElement("div");
         wrap.className = "weapon-3d-wrap";
         wrap.append(stage, copyCounterBadge(owned, equipped));
@@ -2892,6 +3291,7 @@ function renderVault() {
 // ao mesmo tempo), duplicar só é barrado dentro da mesma config,
 // config trancada equipa como já era.
 let hangarTrayConfig = -1;
+let hangarTraySlot = null;
 function hangarSparks(x, y) {
   for (let i = 0; i < 14; i++) {
     const el = document.createElement("div");
@@ -2928,40 +3328,10 @@ function renderHangarPanel() {
     head.textContent = `${config.letter} — ${config.name} (${loadouts[index].length}/${configSlotsText(config)})`
       + (locked ? ` 🔒 nível ${configUnlockLevel(config.letter)}` : "");
     card.append(head);
-    const pilotPistol = loadouts[index].map(e => Wep.WEAPONS[e.id])
-      .find(def => def && def.kind === "ranged" && (def.size === "S" || def.size === "P"));
-    const pilotLine = document.createElement("div");
-    pilotLine.className = "pilot-pistol-line";
-    pilotLine.textContent = `🔫 Piloto: ${pilotPistol ? pilotPistol.name : "Blaster Alpha (padrão)"}`;
-    card.append(pilotLine);
     const slots = document.createElement("div");
     slots.className = "hangar-slots";
-    loadouts[index].forEach((entry, slot) => {
-      const def = Wep.WEAPONS[entry.id];
-      const copy = findCopy(vault, entry.id, entry.copy);
-      const col = document.createElement("div");
-      col.className = "hangar-slot-col";
-      const open = document.createElement("button");
-      open.type = "button"; open.className = "hangar-slot full";
-      open.title = def?.name || entry.id;
-      open.append(weaponIcon(def));
-      open.onclick = () => { vaultConfigIndex = index; openWeaponDetail(mechType, def, entry.copy); };
-      const name = document.createElement("div");
-      name.className = "hangar-slot-name";
-      name.innerHTML = `${def?.name || entry.id}<br><span class="bonus-up">${copyBonusText(copy)}</span>`;
-      const remove = document.createElement("button");
-      remove.type = "button"; remove.className = "hangar-remove";
-      remove.textContent = "Remover";
-      remove.onclick = () => {
-        loadouts[index].splice(slot, 1);
-        saveVault(); renderHangarPanel();
-        if (S.online && !S.isHost) sendMechChoice();
-      };
-      col.append(open, name, remove);
-      slots.append(col);
-    });
-    // Encaixe livre: só aparece se alguma arma que caiba de verdade
-    // ainda não estiver nesta config (em outro mecha/config pode).
+    // Posições fixas (Ygor 2026-12-28): tirou a da posição 1, a 1
+    // fica vaga e a da 2 continua na 2. O + da vaga equipa NELA.
     const ids = loadoutIds(loadouts[index]);
     const trayCopies = [];
     for (const def of Object.values(Wep.WEAPONS)) {
@@ -2972,21 +3342,50 @@ function renderHangarPanel() {
         if (!copyInConfig(vault, mechType, index, copy.uid))
           trayCopies.push({ def, copy });
     }
-    if (trayCopies.length) {
+    for (let slot = 0; slot < configPositionCount(config, loadouts[index]); slot++) {
+      const entry = entryAtSlot(loadouts[index], slot);
       const col = document.createElement("div");
       col.className = "hangar-slot-col";
-      const add = document.createElement("button");
-      add.type = "button"; add.className = "hangar-slot";
-      add.innerHTML = `<span class="hangar-plus">+</span>`;
-      add.title = `Equipar arma na config ${config.letter}`;
-      add.onclick = () => {
-        hangarTrayConfig = hangarTrayConfig === index ? -1 : index;
-        renderHangarPanel();
-      };
+      if (!entry) {
+        const add = document.createElement("button");
+        add.type = "button"; add.className = "hangar-slot";
+        add.innerHTML = `<span class="hangar-plus">+</span>`;
+        add.title = `Equipar arma na posição ${slot + 1} da config ${config.letter}`;
+        add.disabled = !trayCopies.length;
+        add.onclick = () => {
+          const same = hangarTrayConfig === index && hangarTraySlot === slot;
+          hangarTrayConfig = same ? -1 : index;
+          hangarTraySlot = same ? null : slot;
+          renderHangarPanel();
+        };
+        const name = document.createElement("div");
+        name.className = "hangar-slot-name";
+        name.textContent = `Posição ${slot + 1} vaga`;
+        col.append(add, name);
+        slots.append(col);
+        continue;
+      }
+      const def = Wep.WEAPONS[entry.id];
+      const copy = findCopy(vault, entry.id, entry.copy);
+      const open = document.createElement("button");
+      open.type = "button"; open.className = "hangar-slot full";
+      open.title = def?.name || entry.id;
+      open.append(weaponIcon(def));
+      open.onclick = () => { vaultConfigIndex = index; openWeaponDetail(mechType, def, entry.copy); };
       const name = document.createElement("div");
       name.className = "hangar-slot-name";
-      name.textContent = "Equipar";
-      col.append(add, name);
+      name.innerHTML = `Posição ${slot + 1}<br>${def?.name || entry.id}`
+        + (copyBonusText(copy) ? `<br><span class="bonus-up">${copyBonusText(copy)}</span>` : "");
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "hangar-remove";
+      remove.textContent = "Remover";
+      remove.onclick = () => {
+        const at = loadouts[index].indexOf(entry);
+        if (at >= 0) loadouts[index].splice(at, 1);
+        saveVault(); renderHangarPanel();
+        if (S.online && !S.isHost) sendMechChoice();
+      };
+      col.append(open, name, copySlotsEl(mechType, def, copy), remove);
       slots.append(col);
     }
     card.append(slots);
@@ -2995,21 +3394,29 @@ function renderHangarPanel() {
       tray.className = "hangar-tray";
       const trayTitle = document.createElement("div");
       trayTitle.className = "hangar-tray-title";
-      trayTitle.textContent = `Armas que cabem na ${config.letter}:`;
+      trayTitle.textContent = hangarTraySlot != null
+        ? `Armas que cabem na posição ${hangarTraySlot + 1} da ${config.letter}:`
+        : `Armas que cabem na ${config.letter}:`;
       tray.append(trayTitle);
       for (const { def, copy } of trayCopies) {
-        const item = document.createElement("button");
-        item.type = "button"; item.className = "hangar-tray-item";
-        item.append(weaponIcon(def));
+        const item = document.createElement("div");
+        item.className = "hangar-tray-item";
+        const equip = document.createElement("button");
+        equip.type = "button"; equip.className = "hangar-tray-equip";
+        equip.append(weaponIcon(def));
         const label = document.createElement("span");
-        label.innerHTML = `<b>${def.name}</b> <span class="bonus-up">${copyBonusText(copy)}</span>`
-          + `<span class="copy-sub">${copyCrystalsText(copy)} • ${copyPlacesText(copy.uid)}</span>`;
-        item.append(label);
-        item.onclick = event => {
+        label.innerHTML = `<b>${def.name}</b>`
+          + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "")
+          + `<span class="copy-sub">${copyPlacesText(copy.uid)}</span>`;
+        equip.append(label);
+        item.append(equip, copySlotsEl(mechType, def, copy));
+        equip.onclick = event => {
           const result = equipCopyChecked(
-            vault, mechType, index, def, copy.uid, config, Wep.canFitWeapons);
+            vault, mechType, index, def, copy.uid, config,
+            Wep.canFitWeapons, hangarTraySlot);
           if (!result.ok) return;
           vaultConfigIndex = index;
+          hangarTrayConfig = -1; hangarTraySlot = null;
           saveVault();
           hangarSparks(event.clientX, event.clientY);
           renderHangarPanel();
@@ -3043,6 +3450,7 @@ function openHangarPanel() {
     try { history.pushState({ hangarPanel: true }, ""); hangarPanelHistory = true; } catch {}
   }
   hangarTrayConfig = -1;
+  hangarTraySlot = null;
   markMenuSeenAndRefresh("montagem");
   try { renderHangarPanel(); }
   catch (error) { console.warn("Falha ao desenhar as configurações.", error); }
@@ -3057,6 +3465,176 @@ function closeHangarPanel(fromPopState = false) {
   refreshLobbyMechs();
   if (S.online && !S.isHost) sendMechChoice();
 }
+// Área PILOTO (Ygor 2026-12-28): a pistola própria dele, equipada
+// aqui e pronto — ao ejetar é ela, sem depender da montagem. Sem
+// nenhuma equipada, Blaster Alpha padrão. O berloque do piloto
+// também mora aqui (saiu da lapidação, Ygor 2026-12-28).
+let pilotBerloquePick = false;
+let pilotBerloqueUnlockArmed = false;
+function renderPilotPanel() {
+  const body = $("pilot-panel-body");
+  if (!body) return;
+  normalizeVaultWeapons(vault, id => !!Wep.WEAPONS[id], id => Wep.WEAPONS[id]);
+  normalizeLapidationVault(vault);
+  body.replaceChildren();
+  const title = document.createElement("h2");
+  title.textContent = "🔫 Piloto";
+  const sub = document.createElement("p");
+  sub.className = "hangar-panel-sub";
+  sub.textContent = "A pistola que você usa a pé, fora do mecha.";
+  body.append(title, sub);
+  const current = vault.pilotWeapon;
+  const currentDef = current ? Wep.WEAPONS[current.id] : null;
+  const now = document.createElement("div");
+  now.className = "card hangar-config sel";
+  now.innerHTML = currentDef
+    ? `<b>Equipada: ${escapeHtml(currentDef.name)}</b>`
+    : `<b>Equipada: Blaster Alpha (padrão)</b><div>Escolha uma pistola do cofre abaixo pra trocar.</div>`;
+  if (currentDef) {
+    const copy = findCopy(vault, current.id, current.copy);
+    now.append(copySlotsEl(S.selectedMech, currentDef, copy));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Tirar (volta pra Blaster Alpha padrão)";
+    remove.onclick = () => {
+      clearPilotWeapon(vault);
+      saveVault(); renderPilotPanel(); refreshLobbyMechs();
+      if (S.online && !S.isHost) sendMechChoice();
+    };
+    now.append(remove);
+  }
+  body.append(now);
+  // Berloque do piloto: pérolas que ajudam o tempo todo (metade da
+  // força em mecha, tiro e corpo a corpo). Pôr/tirar é grátis;
+  // abrir espaço custa Mat, com confirmação em dois toques.
+  const berloqueCapacity = Number(vault.berloque?.slots) || 0;
+  const berloqueIn = berloquePearls();
+  const berloqueUids = new Set(berloqueIn.map(pearl => pearl.uid));
+  const freePearls = (Array.isArray(vault.pearls) ? vault.pearls : [])
+    .filter(pearl => !berloqueUids.has(pearl?.uid))
+    .sort((a, b) => (b?.novo === true) - (a?.novo === true));
+  const nextBerloque = berloqueCapacity < 1 ? 1
+    : berloqueCapacity < 3 ? 3 : berloqueCapacity < 7 ? 7 : null;
+  const berloqueStage = berloqueCapacity < 1 ? 0 : berloqueCapacity < 3 ? 1 : 2;
+  const berloqueCost = nextBerloque
+    ? lapCost("berloqueUnlock", null, berloqueStage) : null;
+  const berloque = document.createElement("section");
+  berloque.className = "card hangar-config pilot-berloque";
+  berloque.innerHTML = `
+    <h3>📿 Berloque do piloto — ${berloqueCapacity
+      ? `${berloqueIn.length}/${berloqueCapacity} pérolas` : "bloqueado"}</h3>
+    <p>Pérolas aqui ajudam você o tempo todo: no mecha, no tiro e no corpo a corpo, `
+    + `com metade da força em cada um. Toque numa pérola pra tirar ela daqui.</p>
+    <div class="pilot-berloque-slots">
+      ${Array.from({ length: berloqueCapacity }, (_, index) => {
+        const pearl = berloqueIn[index];
+        return pearl
+          ? `<button type="button" class="pilot-berloque-slot filled" `
+            + `data-pilot-berloque-out="${escapeHtml(pearl.uid || "")}" `
+            + `title="Tocar pra tirar do berloque">${escapeHtml(lapItemLabel(pearl, "perola"))} ✕</button>`
+          : `<button type="button" class="pilot-berloque-slot" data-pilot-berloque-pick>`
+            + `＋ pôr uma pérola aqui</button>`;
+      }).join("")}
+    </div>
+    ${pilotBerloquePick ? (freePearls.length
+      ? `<div class="pilot-berloque-stock">${freePearls.map(pearl =>
+          `<button type="button" class="pilot-berloque-choice" `
+          + `data-pilot-berloque-in="${escapeHtml(pearl.uid || "")}">`
+          + `${pearl.novo ? "❗ Novo — " : ""}Pôr no berloque: ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
+      : `<p>Você ainda não tem pérola livre. Transforme uma parte removida em pérola na Lapidação, aba 🧩 Partes removidas.</p>`) : ""}
+    ${nextBerloque ? `<button type="button" class="pilot-berloque-unlock${pilotBerloqueUnlockArmed ? " armed" : ""}" `
+      + `data-pilot-berloque-unlock ${berloqueCost != null && vault.mat < berloqueCost ? "disabled" : ""}>`
+      + `${pilotBerloqueUnlockArmed ? "⚠️ Confirmar? " : ""}🔓 Abrir mais espaço no berloque: `
+      + `de ${berloqueCapacity} pra ${nextBerloque} pérolas (${berloqueCost} Mat)</button>` : ""}`;
+  const berloqueDone = (result, msg) => {
+    if (!result?.ok) {
+      showToast(result?.reason || "Não deu pra fazer isso agora.");
+      pilotBerloqueUnlockArmed = false;
+      renderPilotPanel();
+      return;
+    }
+    pilotBerloquePick = false;
+    pilotBerloqueUnlockArmed = false;
+    saveVault(); renderPilotPanel(); refreshLobbyMechs();
+    if (S.online && !S.isHost) sendMechChoice();
+    showToast(msg);
+  };
+  berloque.querySelector("[data-pilot-berloque-pick]")?.addEventListener("click", () => {
+    pilotBerloquePick = !pilotBerloquePick;
+    pilotBerloqueUnlockArmed = false;
+    renderPilotPanel();
+  });
+  for (const btn of berloque.querySelectorAll("[data-pilot-berloque-in]"))
+    btn.onclick = () => berloqueDone(
+      berloqueSocket(vault, btn.dataset.pilotBerloqueIn),
+      "Pérola posta no berloque.");
+  for (const btn of berloque.querySelectorAll("[data-pilot-berloque-out]"))
+    btn.onclick = () => berloqueDone(
+      berloqueUnsocket(vault, btn.dataset.pilotBerloqueOut),
+      "Pérola tirada do berloque.");
+  berloque.querySelector("[data-pilot-berloque-unlock]")?.addEventListener("click", () => {
+    if (!pilotBerloqueUnlockArmed) {
+      pilotBerloqueUnlockArmed = true;
+      renderPilotPanel();
+      return;
+    }
+    berloqueDone(berloqueUnlock(vault),
+      "Berloque maior: agora cabem mais pérolas.");
+  });
+  body.append(berloque);
+  let any = false;
+  for (const def of Object.values(Wep.WEAPONS)) {
+    if (!isPilotPistolDef(def)) continue;
+    if (!(vault.unlockedWeapons.includes(def.id) || def.id === "blaster-a")) continue;
+    for (const [i, copy] of (vault.weaponCopies[def.id] || []).entries()) {
+      any = true;
+      const equipped = current?.copy === copy.uid;
+      const improving = copyImprovingJob(vault, copy.uid);
+      const card = document.createElement("div");
+      card.className = "card hangar-config" + (equipped ? " sel" : "");
+      const head = document.createElement("b");
+      head.textContent = `${def.name} — cópia ${i + 1}`
+        + (equipped ? " ✔️ equipada" : "");
+      const line = document.createElement("div");
+      line.textContent = improving
+        ? hostLockText(improving, def.name)
+        : copyPlacesText(copy.uid);
+      const equip = document.createElement("button");
+      equip.type = "button";
+      equip.textContent = equipped ? "Equipada" : "Equipar no piloto";
+      equip.disabled = equipped || !!improving;
+      equip.onclick = () => {
+        const result = equipPilotWeaponCopy(vault, def.id, copy.uid, def);
+        if (!result.ok) return;
+        saveVault(); renderPilotPanel(); refreshLobbyMechs();
+        if (S.online && !S.isHost) sendMechChoice();
+        showToast(`🔫 ${def.name} é a pistola do piloto.`);
+      };
+      card.append(head, weaponStatsEl(def), line,
+        copySlotsEl(S.selectedMech, def, copy), equip);
+      body.append(card);
+    }
+  }
+  if (!any) {
+    const empty = document.createElement("p");
+    empty.textContent = "Nenhuma pistola no cofre ainda — fabrique uma pequena de tiro na Fabricação.";
+    body.append(empty);
+  }
+}
+function openPilotPanel() {
+  $("hangar-looks")?.classList.add("hide");
+  $("lobby")?.classList.remove("looks-open");
+  $("hangar-pilot-preview")?.classList.add("hide");
+  if (!$("hangar-panel")?.classList.contains("hide")) closeHangarPanel();
+  try { renderPilotPanel(); }
+  catch (error) { console.warn("Falha ao desenhar a área do piloto.", error); }
+  $("pilot-panel")?.classList.remove("hide");
+}
+function closePilotPanel() {
+  $("pilot-panel")?.classList.add("hide");
+  refreshLobbyMechs();
+  if (S.online && !S.isHost) sendMechChoice();
+}
 function cycleHangarMech(step) {
   const owned = Object.keys(MECHS).filter(id => vault.ownedMechs.includes(id));
   if (!owned.length) return;
@@ -3068,6 +3646,9 @@ function cycleHangarMech(step) {
   if (sel) sel.value = next;
   refreshLobbyMechs();
   if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
+  const looksName = $("looks-mech-name");
+  if (looksName && !$("hangar-looks")?.classList.contains("hide"))
+    looksName.textContent = `${MECHS[next].name} nível ${progressionOf(next).level}/10 • pintura do mecha e aparência do piloto`;
   if (S.online && !S.isHost) sendMechChoice();
 }
 
@@ -3101,9 +3682,10 @@ const lapState = {
   uid: null, slot: 0, query: "", sort: "padrao",
   colorFilter: "", colorMenuOpen: false,
   qualityFilter: "", qualityMenuOpen: false,
+  letterFilter: "", onlyNew: false,
   fuseMode: false, fuseCount: null, fuseQuality: null,
   fuseSel: new Set(), msg: "", armed: null, fuseGradeOpen: false,
-  berloquePick: false, fuseResult: null, tab: "ver",
+  fuseResult: null, tab: "ver", detailContext: "mech",
   // Cilindro novo: qualidade, 2 biomas e 6 cristais escolhidos.
   cylQuality: null, cylBiomes: new Set(), cylSel: new Set(), cylBuildOpen: false,
   // Fila esperando a escolha do áspero: "remocao:<uid>" ou
@@ -3222,9 +3804,11 @@ function renderLapidation() {
     const done = finishedJobs[finishedJobs.length - 1];
     lapState.msg = done.ok
       ? done.action === "purificacao"
-        ? `Remoção pronta: as outras potências ganharam +${String(done.bonusRoll).replace(".", ",")} pontos.`
-        : "Remoção pronta: a parte que saiu está na aba Partes removidas."
-      : "Uma remoção não pôde ser aplicada e o custo voltou.";
+        ? `Purificação pronta: as outras potências ganharam +${String(done.bonusRoll).replace(".", ",")} pontos.`
+        : done.action === "perfuracao"
+          ? "Perfuração pronta: a parte que saiu está na aba Partes removidas."
+          : "Trabalho pronto: cristal melhorado e dono liberado."
+      : "Um trabalho não pôde ser aplicado e o custo voltou.";
   }
   // Cilindro que terminou de fabricar/combinar: combinação pronta
   // abre a tela do cristal filho, igual à combinação antiga.
@@ -3247,17 +3831,52 @@ function renderLapidation() {
     ? { top: prevList.scrollTop, left: prevList.scrollLeft } : null;
   const panelBox = body.closest(".box");
   const prevPanelScroll = panelBox ? panelBox.scrollTop : null;
-  const items = listAvailableCrystals(vault,
-    { sort: lapState.sort, query: lapState.query,
-      color: lapState.sort === "cor" ? lapState.colorFilter : "",
-      quality: lapState.sort === "qualidade" ? lapState.qualityFilter : "" });
-  const allAvailable = listAvailableCrystals(vault);
+  // Filtros combináveis (Ygor 2026-12-28): cor + qualidade +
+  // forma + novo + busca juntos, ordenação separada.
+  // Cristal equipado também lapida (Ygor 2026-12-28): melhorar
+  // ele trava o dono (mecha não joga, arma sai das
+  // configurações) até o trabalho terminar.
+  const equippedCrystals = [];
+  for (const [mechType, list] of Object.entries(vault.mechCrystals || {}))
+    for (const raw of list || [])
+      equippedCrystals.push({ ...normalizeCrystal(raw, vault), hostIcon: "🤖",
+        hostContext: "mech",
+        hostLabel: `🤖 no ${MECHS[mechType]?.name || mechType}` });
+  for (const [weaponId, copies] of Object.entries(vault.weaponCopies || {}))
+    for (const copy of copies || [])
+      for (const raw of copy.crystals || []) {
+        // Cópia que é a pistola do piloto ganha o desenhinho dele.
+        const noPiloto = vault.pilotWeapon?.copy === copy.uid;
+        const hostContext = Wep.WEAPONS[weaponId]?.kind === "melee"
+          ? "melee" : "ranged";
+        equippedCrystals.push({ ...normalizeCrystal(raw, vault),
+          hostContext,
+          hostIcon: noPiloto ? "🧑" : hostContext === "melee" ? "⚔️" : "🔫",
+          hostLabel: noPiloto
+            ? `🧑 na pistola do piloto (${Wep.WEAPONS[weaponId]?.name || weaponId})`
+            : `${hostContext === "melee" ? "⚔️" : "🔫"} na ${Wep.WEAPONS[weaponId]?.name || weaponId}` });
+      }
+  const equippedUids = new Set(equippedCrystals.map(c => c.uid));
+  const lapFilter = c =>
+    (!lapState.colorFilter || c.color === lapState.colorFilter)
+    && (!lapState.qualityFilter || c.quality === lapState.qualityFilter)
+    && (!lapState.letterFilter || (c.potencies || []).includes(lapState.letterFilter))
+    && (!lapState.onlyNew || c.novo === true)
+    && crystalMatchesSearch(c, lapState.query);
+  const items = sortCrystals([
+    ...listAvailableCrystals(vault,
+      { sort: lapState.sort, query: lapState.query,
+        color: lapState.colorFilter, quality: lapState.qualityFilter,
+        letter: lapState.letterFilter, onlyNew: lapState.onlyNew }),
+    ...equippedCrystals.filter(lapFilter)], lapState.sort)
+    .map(c => equippedCrystals.find(e => e.uid === c.uid) || c);
+  const allAvailable = [...listAvailableCrystals(vault), ...equippedCrystals];
   if (!allAvailable.some(c => c.uid === lapState.uid))
     lapState.uid = allAvailable[0]?.uid || null;
-  // Filtro de cor/qualidade ativo: o palco acompanha a lista filtrada.
+  // Filtro ativo: o palco acompanha a lista filtrada.
   if (!lapState.fuseMode
-      && ((lapState.sort === "cor" && lapState.colorFilter)
-        || (lapState.sort === "qualidade" && lapState.qualityFilter))
+      && (lapState.colorFilter || lapState.qualityFilter
+        || lapState.letterFilter || lapState.onlyNew)
       && items.length && !items.some(c => c.uid === lapState.uid)) {
     lapState.uid = items[0].uid;
     lapState.slot = 0;
@@ -3275,8 +3894,8 @@ function renderLapidation() {
   const berloqueUids = new Set(berloqueIn.map(pearl => pearl.uid));
   const freePearls = pearls.filter(pearl => !berloqueUids.has(pearl?.uid));
 
-  let stageHtml = `<div class="lap-empty">Nenhum cristal disponível pra lapidar.<br>`
-    + `Cristal aplicado em arma/mecha ou reservado na fabricação não aparece aqui.</div>`;
+  let stageHtml = `<div class="lap-empty">Nenhum cristal pra lapidar.<br>`
+    + `Cristal reservado na fabricação não aparece aqui.</div>`;
   if (crystal) {
     const color = CRYSTAL_COLORS[crystal.color];
     const slots = lapSlots(crystal);
@@ -3298,7 +3917,7 @@ function renderLapidation() {
         + `style="top:${top}%"><b>${face}</b></button>`;
     }).join("");
     let detailHtml = "";
-    if (slot.letter) {
+    if (slot.letter && lapState.tab !== "ver") {
       const divergentColor = slotDivergentColor(slot);
       detailHtml = `<h3>Potência ${potencyGlyph(slot.letter)} ${potencyShapeName(slot.letter)} — ${color.label} `
         + `${CRYSTAL_QUALITY_LABEL[crystal.quality]}`
@@ -3339,80 +3958,116 @@ function renderLapidation() {
           : `<p>Você ainda não tem ${isPearlSlot ? "pérola" : "gema"} pra encaixar aqui. `
             + `${isPearlSlot ? "Transforme uma parte removida em pérola na aba 🧩 Partes removidas." : "Transforme uma parte removida em gema na aba 🧩 Partes removidas."}</p>`);
     }
-    // Lista do que cada potência faz (Ygor 2026-12-27; sem título
-    // por linha desde 2026-12-28): só o desenho da forma e os
-    // efeitos nos 3 contextos com os ícones — nada de nome da
-    // forma, cor, qualidade ou força em cabeçalho (a força já
-    // aparece dentro do texto do efeito). Tocar numa linha
-    // seleciona aquele espaço e toca a notinha.
+    // Detalhe redesenhado (Ygor 2026-12-28): título sem emoji,
+    // nome dado/campo de nomear em cima do desenho, desenho
+    // ocupando a areazinha, potências iguais agrupadas com a
+    // porcentagem somada e uma descrição só. Livre escolhe o
+    // contexto pelos ícones; equipado mostra só o contexto do dono.
+    const cap = text => text ? text[0].toLocaleUpperCase("pt-BR") + text.slice(1) : text;
+    const detailTitle = `${cap(color.label)} ${cap(CRYSTAL_QUALITY_LABEL[crystal.quality])}`
+      + (slots.some(entry => slotDivergentColor(entry)) ? " Divergente" : "");
+    const detailContext = crystal.hostContext || lapState.detailContext || "mech";
     const effBySlot = new Map();
     try {
       for (const entry of effectivePotencies(crystal))
         if (entry && typeof entry === "object") effBySlot.set(entry.slotIndex, entry);
     } catch { /* força é detalhe da linha */ }
-    const fxLines = (itemColor, itemQuality, letter, pct = null) =>
-      [["mech", "🤖"], ["ranged", "🔫"], ["melee", "⚔️"]].map(([context, ico]) =>
-        `<span class="lap-potency-fx"><i>${ico}</i>`
-        + `${escapeHtml(potencyText(itemColor, letter, context, itemQuality, pct))}</span>`).join("");
-    const potencyListHtml = `<div class="lap-potency-list">`
-      + `<h3>O que cada potência faz</h3>`
-      + slots.map((entry, index) => {
-          const sock = lapSlotSocketed(entry);
-          const eff = effBySlot.get(index);
-          let icon, fx = "";
-          if (entry.letter) {
-            const divergentColor = slotDivergentColor(entry);
-            icon = divergentColor
+    const potencyGroups = [];
+    const groupByKey = new Map();
+    slots.forEach((entry, index) => {
+      const sock = lapSlotSocketed(entry);
+      const eff = effBySlot.get(index);
+      let group;
+      if (entry.letter) {
+        const divergentColor = slotDivergentColor(entry);
+        const itemColor = eff?.color || divergentColor || crystal.color;
+        const key = `natural|${itemColor}|${entry.letter}`;
+        group = groupByKey.get(key);
+        if (!group) {
+          group = { key, indices: [], pct: 0, color: itemColor,
+            quality: crystal.quality, letter: entry.letter,
+            icon: divergentColor
               ? potencyIconSvg(entry.letter,
                   CRYSTAL_COLORS[divergentColor].hex, 38, color.hex)
-              : potencyIconSvg(entry.letter, color.hex, 38);
-            fx = fxLines(eff?.color || crystal.color, crystal.quality,
-              entry.letter, eff?.pct ?? null);
-          } else if (sock) {
-            const letter = pearlLetter(sock);
-            icon = socketedItemSvg(sock, { size: 38 });
-            if (letter && sock.color && sock.quality)
-              fx = fxLines(sock.color, sock.quality, letter, eff?.pct ?? null);
-          } else {
-            icon = `<span class="lap-potency-hole">${entry.hole === "o" ? "○" : "—"}</span>`;
-            fx = `<span class="lap-potency-fx">`
-              + `${entry.hole === "o" ? "Aqui encaixa uma pérola." : "Aqui encaixa uma gema."}</span>`;
-          }
-          return `<button type="button" class="lap-potency-row`
-            + `${index === lapState.slot ? " sel" : ""}" data-lap-slot="${index}" `
-            + `aria-pressed="${index === lapState.slot}">`
-            + `<span class="lap-potency-ico">${icon}</span>`
+              : potencyIconSvg(entry.letter, color.hex, 38) };
+          groupByKey.set(key, group); potencyGroups.push(group);
+        }
+      } else if (sock) {
+        const letter = pearlLetter(sock);
+        const key = `socket|${sock.kind}|${sock.color}|${letter}`;
+        group = groupByKey.get(key);
+        if (!group) {
+          group = { key, indices: [], pct: 0, color: sock.color,
+            quality: sock.quality, letter,
+            icon: socketedItemSvg(sock, { size: 38 }) };
+          groupByKey.set(key, group); potencyGroups.push(group);
+        }
+      } else {
+        group = { key: `hole|${index}`, indices: [], pct: null,
+          hole: entry.hole,
+          icon: `<span class="lap-potency-hole">${entry.hole === "o" ? "○" : "—"}</span>` };
+        potencyGroups.push(group);
+      }
+      group.indices.push(index);
+      if (group.pct != null) group.pct += Number(eff?.pct) || 0;
+    });
+    const contextButtons = crystal.hostContext ? "" : `
+      <div class="lap-contexts" role="group" aria-label="Ver efeito onde">
+        ${[["mech", "🤖", "Mecha"], ["ranged", "🔫", "Tiro"],
+           ["melee", "⚔️", "Branca"]].map(([context, ico, label]) =>
+          `<button type="button" class="lap-context${detailContext === context ? " sel" : ""}" `
+          + `data-lap-detail-context="${context}" aria-pressed="${detailContext === context}" `
+          + `title="Ver no ${label.toLocaleLowerCase("pt-BR")}">${ico}<span>${label}</span></button>`).join("")}
+      </div>`;
+    const potencyListHtml = contextButtons + `<div class="lap-potency-list">`
+      + potencyGroups.map(group => {
+          const selected = group.indices.includes(lapState.slot);
+          const slotIndex = selected ? lapState.slot : group.indices[0];
+          const fx = group.hole
+            ? `<span class="lap-potency-fx">${group.hole === "o"
+                ? "Aqui encaixa uma pérola." : "Aqui encaixa uma gema."}</span>`
+            : `<b class="lap-potency-pct">${formatPotencyPct(group.pct)}%</b>`
+              + `<span class="lap-potency-fx">${escapeHtml(potencyText(
+                  group.color, group.letter, detailContext,
+                  group.quality, group.pct))}</span>`;
+          return `<button type="button" class="lap-potency-row${selected ? " sel" : ""}" `
+            + `data-lap-slot="${slotIndex}" data-lap-slot-group="${group.indices.join(",")}" `
+            + `aria-pressed="${selected}">`
+            + `<span class="lap-potency-ico">${group.icon}</span>`
             + `<span class="lap-potency-main">${fx}</span></button>`;
         }).join("")
-      + `</div>`;
+      + `</div>`
+      + `<p class="lap-color-focus"><b>${escapeHtml(cap(color.label))}:</b> `
+      + `${escapeHtml(color.focus)}.</p>`;
+    const renameHtml = `<div class="lap-rename lap-rename-top">
+      <input id="lap-name-input" class="crystal-name-input" maxlength="40"
+        placeholder="Nomear cristal…" value="${escapeHtml(crystal.name || "")}"
+        aria-label="Nome deste cristal">
+      <button type="button" class="lap-rename-btn" data-lap="rename"
+        ${vault.mat >= CRYSTAL_RENAME_COST ? "" : "disabled"}
+        title="Nomear cristal">🏷️ ${CRYSTAL_RENAME_COST} Mat</button>
+    </div>`;
     stageHtml = `
     <div class="lap-arena" style="--lap-glow:${color.hex}">
       <div class="lap-pedestal">
+        ${renameHtml}
         <div class="lap-ring" aria-hidden="true"></div>
-        <div class="lap-stage">
-          ${crystalSvg(crystal, { width: 105, selectedSlot: lapState.slot })}
+        <div class="lap-stage" data-crystal-3d="${escapeHtml(crystal.uid)}">
+          <div class="lap-crystal-3d">${crystalSvg(crystal, { width: 190, selectedSlot: lapState.slot })}</div>
           ${slotButtons}
         </div>
         <div class="lap-shadow" aria-hidden="true"></div>
-        <div class="lap-crystal-name">${escapeHtml(crystalLabel(crystal))}</div>
-        <div class="lap-crystal-sub">${crystalPotenciesText(crystal)} • ${crystalModsText(crystal)}`
+        <div class="lap-crystal-name">${escapeHtml(detailTitle)}</div>
+        <div class="lap-crystal-sub">${escapeHtml(crystalModsText(crystal))}`
+      + `${crystal.hostLabel ? ` • ${escapeHtml(crystal.hostLabel)} — melhorar trava o dono até terminar` : ""}`
       + `${polished ? " • ✨ polido (sem mudar mais nada)" : ""}</div>
       </div>
       <div class="lap-potency-col">
     ${potencyListHtml}
       </div>
-      <div class="lap-dock">
+      <div class="lap-dock${can.ok && !detailHtml && lapState.tab !== "polir" ? " hide" : ""}">
     ${can.ok ? "" : `<div class="lap-warn">${escapeHtml(can.reason)}</div>`}
-    <!-- Combinação primeiro, remoção (purificar, perfurar)
-         depois — e só então polir/renomear. -->
     <div class="lap-detail">${detailHtml}</div>
-    ${lapState.tab === "ver" ? `<div class="lap-rename">
-      <input id="lap-name-input" class="crystal-name-input" maxlength="40"
-        placeholder="Dar um nome a este cristal…" value="${escapeHtml(crystal.name || "")}"
-        aria-label="Nome deste cristal">
-      <button type="button" class="lap-action" data-lap="rename"
-        ${vault.mat >= CRYSTAL_RENAME_COST ? "" : "disabled"}>🏷️ Nomear cristal (${CRYSTAL_RENAME_COST} Mat)</button>
-    </div>` : ""}
     ${lapState.tab === "polir" ? `<div class="lap-crystal-actions">
       ${lapArmedButton("polish",
         `✨ Polir cristal: potências 30% mais fortes, mas depois disso não dá pra mudar mais nada nele (${lapCostText("polimento", crystal.quality)})`,
@@ -3454,10 +4109,11 @@ function renderLapidation() {
   // azul+azul subindo → outro azul); na fusão de 2, idem.
   const fuseVisibleItems = lapState.fuseMode
     ? (lapState.fuseQuality
-      ? listAvailableCrystals(vault, { sort: lapState.sort,
-          quality: lapState.fuseQuality })
-          .filter(i => lapState.fuseSel.has(i.uid)
-            || fuseCandidateUids.has(i.uid))
+      ? sortCrystals(allAvailable
+          .filter(i => i.quality === lapState.fuseQuality
+            && (lapState.fuseSel.has(i.uid)
+              || fuseCandidateUids.has(i.uid))), lapState.sort)
+          .map(c => allAvailable.find(e => e.uid === c.uid) || c)
       : [])
     : items;
   const fuseTarget = lapState.fuseCount || 2;
@@ -3593,38 +4249,6 @@ function renderLapidation() {
           || !!fuseBlocked)}` : ""}
     </section>` : "";
 
-  const nextBerloque = berloqueCapacity < 1 ? 1
-    : berloqueCapacity < 3 ? 3 : berloqueCapacity < 7 ? 7 : null;
-  const berloqueStage = berloqueCapacity < 1 ? 0 : berloqueCapacity < 3 ? 1 : 2;
-  const berloqueHtml = `
-    <section class="lap-section">
-      <h3>📿 Berloque do piloto — ${berloqueCapacity
-        ? `${berloqueIn.length}/${berloqueCapacity} pérolas` : "bloqueado"}</h3>
-      <p>Pérolas aqui ajudam você o tempo todo: no mecha, no tiro e no corpo a corpo, `
-      + `com metade da força em cada um. Toque numa pérola pra tirar ela daqui.</p>
-      <div class="lap-berloque-slots">
-        ${Array.from({ length: berloqueCapacity }, (_, index) => {
-          const pearl = berloqueIn[index];
-          return pearl
-            ? `<button type="button" class="lap-berloque-slot filled" `
-              + `data-lap-berloque-out="${escapeHtml(pearl.uid || "")}" `
-              + `title="Tocar pra tirar do berloque">${escapeHtml(lapItemLabel(pearl, "perola"))} ✕</button>`
-            : `<button type="button" class="lap-berloque-slot" data-lap="berloque-pick">`
-              + `＋ pôr uma pérola aqui</button>`;
-        }).join("")}
-      </div>
-      ${lapState.berloquePick ? (freePearls.length
-        ? `<div class="lap-stock">${freePearls.map(pearl =>
-            `<button type="button" class="lap-action" `
-            + `data-lap-berloque-in="${escapeHtml(pearl.uid || "")}">`
-            + `${pearl.novo ? "❗ Novo — " : ""}Pôr no berloque: ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
-        : `<p>Você ainda não tem pérola livre. Transforme uma parte removida em pérola na aba 🧩 Partes removidas.</p>`) : ""}
-      ${nextBerloque ? lapArmedButton("berloque-unlock",
-        `🔓 Abrir mais espaço no berloque: de ${berloqueCapacity} pra ${nextBerloque} pérolas `
-        + `(${lapCostText("berloqueUnlock", null, berloqueStage)})`,
-        !lapAffordable("berloqueUnlock", null, berloqueStage)) : ""}
-    </section>`;
-
   // Aba de partes removidas (Ygor 2026-12-26): potência tirada do
   // cristal fica guardada como fragmento; aqui ela vira pérola
   // redondinha ou gema radiante, herdando cor/qualidade/forma.
@@ -3674,15 +4298,22 @@ function renderLapidation() {
   const lapJobs = vault.lapidationJobs || [];
   const lapJobsHtml = lapJobs.length ? `
     <section class="lap-section lap-jobs">
-      <h3>⏳ Remoção em andamento</h3>
+      <h3>⏳ Trabalho de cristal em andamento</h3>
       ${lapJobs.map(job => {
-        const busy = vault.crystalItems.find(c => c.uid === job.crystalUid);
-        return `<div class="lap-job">${busy ? crystalWorkBoxHtml([busy], !job.waiting) : ""}<span>${job.action === "purificacao" ? "✨ Purificando" : "⛏️ Perfurando"} `
+        const busy = allAvailable.find(c => c.uid === job.crystalUid)
+          || vault.crystalItems.find(c => c.uid === job.crystalUid);
+        const actionLabel = { purificacao: "✨ Purificando",
+          perfuracao: "⛏️ Perfurando", polimento: "✨ Polindo",
+          encaixe: "💎 Encaixando", "quebra-engaste": "💥 Quebrando engaste"
+        }[job.action] || "🛠️ Melhorando";
+        return `<div class="lap-job">${busy ? crystalWorkBoxHtml([busy], !job.waiting) : ""}<span>${actionLabel} `
           + `${escapeHtml(busy ? crystalLabel(busy) : "cristal")} — `
           + (job.waiting
             ? `⏳ esperando na fila (começa sozinho quando o trabalho atual terminar). `
             : `faltam ${fmtRemaining(job.readyAt - Date.now())}. `)
-          + `Ele fica ocupado até terminar.</span>`
+          + (job.host
+            ? `🔒 ${job.host.type === "mech" ? (MECHS[job.host.mechType]?.name || job.host.mechType) : (Wep.WEAPONS[job.host.weaponId]?.name || "arma")} travado até terminar.</span>`
+            : `Ele fica ocupado até terminar.</span>`)
           + (job.waiting ? "" :
             `<button type="button" class="lap-action" data-lap-job-accelerate="${escapeHtml(job.uid)}" `
             + `${vault.mat >= LAPIDATION_ACCELERATE_MAT ? "" : "disabled"}>⏩ Acelerar 1h (${LAPIDATION_ACCELERATE_MAT} Mat)</button>`
@@ -3701,7 +4332,8 @@ function renderLapidation() {
     if (!allAvailable.some(c => c.uid === uid
         && c.quality === lapState.cylQuality)) lapState.cylSel.delete(uid);
   const cylCandidates = lapState.cylQuality
-    ? allAvailable.filter(c => c.quality === lapState.cylQuality
+    ? allAvailable.filter(c => !equippedUids.has(c.uid)
+        && c.quality === lapState.cylQuality
         && c.revealed !== false
         && !c.slots.some(slot => slot.socketed)) : [];
   const cylBiomeEntries = Object.entries(BIOMES).map(([biome, info]) => ({
@@ -3813,8 +4445,8 @@ function renderLapidation() {
         ["partes", `🧩 Partes removidas (${fragments.length})`]]
         .map(([tab, label]) => `<button type="button" role="tab" class="lap-tab${lapState.tab === tab ? " sel" : ""}" data-lap-tab="${tab}">${label}</button>`).join("")}
     </div>
-    <div class="lap-warn">Cristal aplicado em arma/mecha ou reservado na `
-    + `fabricação não aparece aqui — só o disponível pode ser lapidado.</div>
+    <div class="lap-warn">Cristal equipado aparece com o dono dele: `
+    + `melhorar trava o mecha/arma até o trabalho terminar.</div>
     <div class="lap-msg-slot">${lapState.msg ? `<div class="lap-msg" aria-live="polite">${escapeHtml(lapState.msg)}</div>` : ""}</div>
     ${lapJobsHtml}
     ${roughPickerHtml}
@@ -3845,6 +4477,15 @@ function renderLapidation() {
                     ? ` aria-haspopup="listbox" aria-expanded="${lapState.qualityMenuOpen}"` : ""}`
               + `>${escapeHtml(text)}</button>`;
           }).join("")}
+        </div>
+        <div class="filter-bar">
+          <select id="lap-letter-filter" aria-label="Filtrar por forma">
+            <option value="">⬟ Todas as formas</option>
+            ${POTENCY_LETTERS.map(l => `<option value="${l}"${lapState.letterFilter === l ? " selected" : ""}>${potencyGlyph(l)} Forma ${potencyGlyph(l)}</option>`).join("")}
+          </select>
+          <button type="button" class="filter-toggle${lapState.onlyNew ? " sel" : ""}" data-lap-only-new="1" aria-pressed="${lapState.onlyNew}">❗ Só novos</button>
+          ${(lapState.colorFilter || lapState.qualityFilter || lapState.letterFilter || lapState.onlyNew || lapState.query)
+            ? `<button type="button" class="filter-toggle" data-lap-clear-filters="1">✕ Limpar filtros</button>` : ""}
         </div>
         ${lapState.colorMenuOpen ? `<div class="lap-color-menu" role="listbox"
             aria-label="Escolher cor do cristal">
@@ -3900,12 +4541,10 @@ function renderLapidation() {
             const inFuse = lapState.fuseSel.has(item.uid);
             return `<button type="button" class="crystal-row`
               + `${item.uid === lapState.uid && !lapState.fuseMode ? " sel" : ""}`
-              + `${inFuse ? " sel" : ""}${lapState.fuseMode && !inFuse ? " combinavel" : ""}" data-lap-crystal="${escapeHtml(item.uid)}" title="${escapeHtml(crystalLabel(item))} — ${escapeHtml(crystalPotenciesText(item))} • ${escapeHtml(crystalModsText(item))}">`
-              + crystalNewBadge(item)
-              + `<span class="crystal-mini">${crystalSvg(item, { width: 30, selected: inFuse || (item.uid === lapState.uid && !lapState.fuseMode) })}</span>`
-              + `<span class="crystal-main"><b>${escapeHtml(crystalGridLabel(item))}</b>`
-              + `<span class="copy-sub">${escapeHtml(crystalPotenciesText(item))} • `
-              + `${escapeHtml(crystalModsText(item))}</span></span>`
+              + `${inFuse ? " sel" : ""}${lapState.fuseMode && !inFuse ? " combinavel" : ""}" data-lap-crystal="${escapeHtml(item.uid)}" title="${escapeHtml(crystalLabel(item))} — ${escapeHtml(crystalPotenciesText(item))} • ${escapeHtml(crystalModsText(item))}${item.hostLabel ? ` • ${escapeHtml(item.hostLabel)}` : ""}">`
+              + crystalNewBadge(item) + crystalHostBadge(item)
+              + `<span class="crystal-mini">${crystalSvg(item, { width: 45, selected: inFuse || (item.uid === lapState.uid && !lapState.fuseMode) })}</span>`
+              + crystalGridNameHtml(item)
               + `<span class="crystal-check">${lapState.fuseMode ? (inFuse ? "✓" : "＋") : ""}</span></button>`;
           }).join("") : `<div>${lapState.fuseMode
             ? fuseDesired
@@ -3920,7 +4559,7 @@ function renderLapidation() {
       ${lapState.fuseMode ? "" : `<div class="lap-stage-col">${stageHtml}</div>`}
     </div>`}
     ${fuseDoneHtml}
-    ${lapState.tab === "ver" ? berloqueHtml : ""}`}`;
+    `}`;
 
   // Restaura o scroll onde estava: selecionar cristal não pode
   // fazer a lista nem o painel pularem.
@@ -3931,6 +4570,23 @@ function renderLapidation() {
   }
   if (panelBox && prevPanelScroll != null)
     panelBox.scrollTop = prevPanelScroll;
+  const crystalStage = body.querySelector("[data-crystal-3d]");
+  if (crystalStage && !lapState.fuseMode) {
+    const shown = [...listAvailableCrystals(vault),
+      ...Object.values(vault.mechCrystals || {}).flat(),
+      ...Object.values(vault.weaponCopies || {})
+        .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
+      .find(c => c.uid === crystalStage.dataset.crystal3d);
+    const holder = crystalStage.querySelector(".lap-crystal-3d");
+    if (shown && holder) queueMicrotask(() => {
+      if (!holder.isConnected || $("lapidation").classList.contains("hide")) return;
+      mountCrystal3D(holder, { ...shown, polished: !!(shown.polished || shown.polido || shown.mods?.polished || shown.mods?.polimento) }, CRYSTAL_COLORS[shown.color], () => {});
+    });
+  }
+  const letterFilterEl = $("lap-letter-filter");
+  if (letterFilterEl) letterFilterEl.onchange = () => {
+    lapState.letterFilter = letterFilterEl.value; renderLapidation();
+  };
   const search = $("lap-search");
   if (search) {
     search.oninput = () => { lapState.query = search.value; renderLapidation(); };
@@ -3949,7 +4605,10 @@ function renderLapidation() {
       if (lapState.fuseMode) {
         if (lapState.fuseSel.has(crystalUid)) lapState.fuseSel.delete(crystalUid);
         else if (lapState.fuseSel.size < (lapState.fuseCount || 2)) {
-          const sel = listAvailableCrystals(vault)
+          const sel = [...listAvailableCrystals(vault),
+            ...Object.values(vault.mechCrystals || {}).flat(),
+            ...Object.values(vault.weaponCopies || {})
+              .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
             .filter(c => lapState.fuseSel.has(c.uid));
           const path = lapState.fuseCount === 2 ? "tinta" : null;
           const desired = parseFusionDesired(lapState.query, path);
@@ -3981,8 +4640,17 @@ function renderLapidation() {
       renderLapidation();
       return;
     }
+    if (target.dataset.lapOnlyNew) {
+      lapState.onlyNew = !lapState.onlyNew;
+      renderLapidation(); return;
+    }
+    if (target.dataset.lapClearFilters) {
+      lapState.colorFilter = ""; lapState.qualityFilter = "";
+      lapState.letterFilter = ""; lapState.onlyNew = false;
+      lapState.query = ""; lapState.sort = "padrao";
+      renderLapidation(); return;
+    }
     if (target.dataset.lapColor != null) {
-      lapState.sort = "cor";
       lapState.colorFilter = CRYSTAL_COLORS[target.dataset.lapColor]
         ? target.dataset.lapColor : "";
       lapState.colorMenuOpen = false;
@@ -3991,7 +4659,6 @@ function renderLapidation() {
       return;
     }
     if (target.dataset.lapQuality != null) {
-      lapState.sort = "qualidade";
       lapState.qualityFilter = CRYSTAL_QUALITIES.includes(target.dataset.lapQuality)
         ? target.dataset.lapQuality : "";
       lapState.qualityMenuOpen = false;
@@ -4000,23 +4667,22 @@ function renderLapidation() {
       return;
     }
     if (target.dataset.lapSort) {
+      // Combinável: abrir o menu de cor não apaga a qualidade
+      // escolhida, e vice-versa (Ygor 2026-12-28).
       if (target.dataset.lapSort === "cor") {
-        lapState.sort = "cor";
-        lapState.qualityFilter = "";
         lapState.qualityMenuOpen = false;
         lapState.colorMenuOpen = !lapState.colorMenuOpen;
       } else if (target.dataset.lapSort === "qualidade") {
-        lapState.sort = "qualidade";
-        lapState.colorFilter = "";
         lapState.colorMenuOpen = false;
         lapState.qualityMenuOpen = !lapState.qualityMenuOpen;
+      } else if (target.dataset.lapSort === "padrao") {
+        lapState.sort = "padrao";
+        lapState.colorFilter = ""; lapState.qualityFilter = "";
+        lapState.letterFilter = ""; lapState.onlyNew = false;
+        lapState.colorMenuOpen = false; lapState.qualityMenuOpen = false;
       } else {
-        // Padrão (e nome): limpa cor e qualidade, volta ao padrão.
         lapState.sort = target.dataset.lapSort;
-        lapState.colorFilter = "";
-        lapState.qualityFilter = "";
-        lapState.colorMenuOpen = false;
-        lapState.qualityMenuOpen = false;
+        lapState.colorMenuOpen = false; lapState.qualityMenuOpen = false;
       }
       renderLapidation();
       return;
@@ -4131,8 +4797,19 @@ function renderLapidation() {
           : "Parte transformada em gema: ela já está no seu estoque pra encaixar.");
       return;
     }
+    if (target.dataset.lapDetailContext) {
+      lapState.detailContext = target.dataset.lapDetailContext;
+      renderLapidation();
+      return;
+    }
     if (target.dataset.lapSlot != null) {
-      lapState.slot = Number(target.dataset.lapSlot) || 0;
+      const group = String(target.dataset.lapSlotGroup || "")
+        .split(",").map(Number).filter(Number.isInteger);
+      // Linha agrupada: tocar de novo alterna entre as potências
+      // iguais, pra purificar/perfurar a que ele quer.
+      lapState.slot = group.length > 1 && group.includes(lapState.slot)
+        ? group[(group.indexOf(lapState.slot) + 1) % group.length]
+        : Number(target.dataset.lapSlot) || 0;
       lapState.armed = null;
       // Sininho de cristal ao tocar na potência (compartimento ou linha
       // da lista, os dois usam data-lap-slot): nota pela forma do espaço,
@@ -4164,22 +4841,11 @@ function renderLapidation() {
         "Encaixado no cristal (definitivo).");
       return;
     }
-    if (target.dataset.lapBerloqueIn) {
-      const pearlUid = target.dataset.lapBerloqueIn;
-      lapState.berloquePick = false;
-      lapDo(() => berloqueSocket(vault, pearlUid), "Pérola posta no berloque.");
-      return;
-    }
-    if (target.dataset.lapBerloqueOut) {
-      const pearlUid = target.dataset.lapBerloqueOut;
-      lapDo(() => berloqueUnsocket(vault, pearlUid), "Pérola tirada do berloque.");
-      return;
-    }
     const action = target.dataset.lap;
     if (!action) return;
     // Ações armadas: primeiro toque confirma, segundo executa.
     const armedActions = ["perforate", "purify",
-      "polish", "fuse", "berloque-unlock", "cyl-build", "break-socket"];
+      "polish", "fuse", "cyl-build", "break-socket"];
     if (armedActions.includes(action) && lapState.armed !== action) {
       lapState.armed = action;
       lapState.msg = action === "polish"
@@ -4235,7 +4901,11 @@ function renderLapidation() {
       const uids = [...lapState.fuseSel];
       const path = lapState.fuseCount === 2 ? "tinta" : null;
       const preview = fusionPreview(
-        listAvailableCrystals(vault).filter(c => uids.includes(c.uid)), path);
+        [...listAvailableCrystals(vault),
+          ...Object.values(vault.mechCrystals || {}).flat(),
+          ...Object.values(vault.weaponCopies || {})
+            .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
+          .filter(c => uids.includes(c.uid)), path);
       let fuseResult = null;
       if (lapDo(() => (fuseResult = fuseCrystals(vault, uids, Math.random, path)),
         preview.ok
@@ -4253,11 +4923,7 @@ function renderLapidation() {
     } else if (action === "fuse-result-close") {
       lapState.fuseResult = null;
       renderLapidation();
-    } else if (action === "berloque-pick") {
-      lapState.berloquePick = !lapState.berloquePick;
-      renderLapidation();
-    } else if (action === "berloque-unlock")
-      lapDo(() => berloqueUnlock(vault), "Berloque maior: agora cabem mais pérolas.");
+    }
   };
 }
 const LAPIDATION_CSS = `
@@ -4279,6 +4945,8 @@ const LAPIDATION_CSS = `
    com o cristal à esquerda e as potências à direita. */
 .lap-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start; }
 .lap-grid-fuse { grid-template-columns:minmax(0,1fr); }
+.reequip-place { display:flex; gap:10px; align-items:center; padding:10px 12px; margin:6px 0; border:1px solid rgba(148,197,255,.35); border-radius:12px; cursor:pointer; }
+.reequip-place input { width:22px; height:22px; }
 .lap-list-col { display:grid; gap:8px; min-width:0; padding:12px; border-radius:18px;
   background: rgba(15,23,42,.55); border:1px solid rgba(100,116,180,.35);
   backdrop-filter: blur(6px); }
@@ -4307,15 +4975,16 @@ const LAPIDATION_CSS = `
    cards em várias colunas aproveitando a largura — vale pra
    fusão, junção e pra bandeja principal, que é a mesma lista.
    Altura fixa + scrollbar-gutter: filtrar não faz a lista pular. */
-.lap-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
+.lap-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(104px,1fr));
   gap:8px; height:min(44vh,420px); align-content:start; overflow-y:auto; padding-right:2px; scrollbar-gutter:stable; }
 .lap-list > div { grid-column:1 / -1; }
 .lap-list .crystal-row { position:relative; flex-direction:column; align-items:center;
   justify-content:flex-start; text-align:center; gap:4px; width:auto;
-  height:auto; min-height:132px; max-height:none; padding:10px 8px 8px;
+  height:auto; min-height:112px; max-height:none; padding:10px 8px 8px;
   border-radius:16px; transition: transform .15s, box-shadow .15s; }
-.lap-list .crystal-mini { flex:0 0 54px; height:54px; }
-.lap-list .crystal-mini svg { max-height:54px; }
+/* Só o desenho, 50% maior (Ygor 2026-12-28): 54 → 81 de altura. */
+.lap-list .crystal-mini { flex:0 0 81px; width:48px; height:81px; }
+.lap-list .crystal-mini svg { max-width:48px; max-height:81px; }
 .lap-list .crystal-main { width:100%; }
 .lap-list .crystal-main b { white-space:normal; display:-webkit-box;
   -webkit-line-clamp:2; -webkit-box-orient:vertical; font-size:14px; line-height:1.2; }
@@ -4324,7 +4993,7 @@ const LAPIDATION_CSS = `
 .lap-list .crystal-row.sel { border-color:#fbbf24;
   box-shadow: 0 0 0 1px #fbbf24, 0 8px 24px rgba(251,191,36,.25); }
 .lap-stage-col { min-width:0; }
-.lap-arena { display:grid; grid-template-columns:minmax(190px,240px) minmax(0,1fr); gap:16px; align-items:start; }
+.lap-arena { display:grid; grid-template-columns:minmax(220px,260px) minmax(0,1fr); gap:16px; align-items:start; }
 .lap-potency-col { min-width:0; }
 .lap-pedestal { position:relative; text-align:center; padding:18px 8px 14px;
   border-radius:24px; overflow:hidden;
@@ -4339,7 +5008,7 @@ const LAPIDATION_CSS = `
           mask: radial-gradient(closest-side, transparent 72%, #000 73%, #000 78%, transparent 79%);
   animation: lap-spin 9s linear infinite; }
 @keyframes lap-spin { to { transform:translate(-50%,-50%) rotate(360deg); } }
-.lap-stage { position:relative; width:105px; margin:0 auto;
+.lap-stage { position:relative; width:min(100%,190px); margin:0 auto;
   animation: lap-float 3.6s ease-in-out infinite; }
 @keyframes lap-float { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-9px); } }
 .lap-shadow { width:90px; height:16px; margin:2px auto 8px; border-radius:50%;
@@ -4347,7 +5016,7 @@ const LAPIDATION_CSS = `
   animation: lap-shadow 3.6s ease-in-out infinite; }
 @keyframes lap-shadow { 0%,100% { transform:scaleX(1); opacity:.9; } 50% { transform:scaleX(.82); opacity:.6; } }
 .lap-slot { position:absolute; left:50%; transform:translate(-50%,-50%);
-  width:88px; height:44px; display:grid; place-items:center;
+  width:84%; height:15%; min-height:36px; display:grid; place-items:center;
   font-size:20px; background:transparent; border:none; color:transparent;
   cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .lap-slot b { opacity:0; }
@@ -4373,10 +5042,27 @@ const LAPIDATION_CSS = `
 .lap-potency-row.sel .lap-potency-hole {
   filter:drop-shadow(0 0 5px #fbbf24) drop-shadow(0 0 11px rgba(251,191,36,.85)); }
 .lap-potency-hole { font-size:26px; line-height:38px; color:#cbd5e1; }
-.lap-potency-main { flex:1; min-width:0; display:grid; gap:3px; }
-.lap-potency-main b { font-size:15px; }
-.lap-potency-fx { display:block; font-size:13.5px; line-height:1.4; color:#c7d7f5; }
-.lap-potency-fx i { font-style:normal; margin-right:6px; }
+/* Um contexto por vez, potências iguais agrupadas (Ygor 2026-12-28). */
+.lap-stage svg { width:100%; height:auto; display:block; }
+.lap-crystal-3d { width:100%; aspect-ratio:190/240; }
+.lap-crystal-3d canvas { width:100%; height:100%; display:block; }
+.lap-stage .lap-slot { z-index:2; }
+.lap-contexts { display:flex; gap:8px; margin-bottom:10px; }
+.lap-context { flex:1; min-height:52px; border-radius:16px; cursor:pointer;
+  display:flex; align-items:center; justify-content:center; gap:7px;
+  font:inherit; font-size:22px; font-weight:800; color:#cbd5e1;
+  background:rgba(15,23,42,.55); border:1px solid rgba(100,116,180,.35); }
+.lap-context span { font-size:14px; }
+.lap-context.sel { color:#fde68a; border-color:rgba(251,191,36,.65);
+  background:rgba(251,191,36,.12); box-shadow:0 0 16px rgba(251,191,36,.25); }
+.lap-potency-main { flex:1; min-width:0; display:flex;
+  align-items:baseline; gap:10px; }
+.lap-potency-pct { font-size:19px; white-space:nowrap; color:#fde68a; }
+.lap-color-focus { margin:12px 2px 0; color:#a5c4fc; font-size:14px;
+  line-height:1.5; }
+.lap-color-focus b { color:#e2e8f0; }
+.lap-potency-fx { display:block; min-width:0; overflow-wrap:anywhere;
+  font-size:13.5px; line-height:1.4; color:#c7d7f5; }
 .lap-dock { grid-column:1 / -1; min-width:0; padding:16px; border-radius:24px;
   background: linear-gradient(165deg, rgba(30,41,82,.72), rgba(10,15,30,.85));
   border:1px solid rgba(120,140,220,.4); backdrop-filter: blur(8px);
@@ -4391,7 +5077,12 @@ const LAPIDATION_CSS = `
 /* Pérolas/gemas pra encaixar também em grade, não em fila. */
 .lap-stock { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
   gap:9px; margin-top:12px; }
-.lap-rename { display:flex; gap:9px; margin-top:12px; flex-wrap:wrap; }
+.lap-rename { display:flex; gap:8px; flex-wrap:nowrap; }
+.lap-rename-top { position:relative; z-index:1; margin-bottom:10px; }
+.lap-rename-top .crystal-name-input { min-width:0; text-align:center;
+  font-weight:800; }
+.lap-rename-btn { flex:0 0 auto; min-height:44px; border-radius:12px;
+  padding:0 12px; font-weight:800; cursor:pointer; }
 .lap-rename .crystal-name-input { flex:1; max-width:none; }
 .lap-action { min-height:54px; border-radius:16px; padding:10px 14px; text-align:left;
   font-weight:700; line-height:1.35; transition: transform .13s, box-shadow .13s; }
@@ -4499,10 +5190,6 @@ const LAPIDATION_CSS = `
 .lap-frag-previews span { display:grid; place-items:center; gap:2px; }
 .lap-frag-ou { font-weight:800; color:#fde68a !important; }
 .lap-frag-actions { display:grid; gap:8px; width:100%; }
-.lap-berloque-slots { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
-.lap-berloque-slot { flex:1 1 150px; min-height:54px; border-radius:999px; font-weight:700; }
-.lap-berloque-slot.filled { border-color:#4ade80;
-  box-shadow:0 0 16px rgba(74,222,128,.35); }
 .lap-empty { padding:40px 16px; color:#cbd5e1; line-height:1.6; text-align:center;
   border-radius:24px; border:1px dashed rgba(120,140,220,.45);
   background:rgba(15,23,42,.5); }
@@ -4510,9 +5197,9 @@ const LAPIDATION_CSS = `
   /* Celular empilha na mesma ordem: grade/busca, cristal,
      potências e ações — nada de palco antes da grade. */
   .lap-grid, .lap-grid-fuse { grid-template-columns:minmax(0,1fr); }
-  .lap-list { grid-template-columns:repeat(auto-fill,minmax(102px,1fr));
+  .lap-list { grid-template-columns:repeat(auto-fill,minmax(84px,1fr));
     height:min(48vh,440px); padding-bottom:6px; }
-  .lap-list .crystal-row { min-height:124px; }
+  .lap-list .crystal-row { min-height:108px; }
   .lap-list .crystal-main b { font-size:13px; }
   .lap-list .crystal-main .copy-sub { font-size:11.5px; }
   .lap-stock { grid-template-columns:repeat(auto-fill,minmax(102px,1fr)); }
@@ -4520,6 +5207,12 @@ const LAPIDATION_CSS = `
 @media (max-width:640px) {
   .lap-color-menu { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .lap-arena { grid-template-columns:minmax(0,1fr); }
+  .lap-potency-row { gap:6px; padding:9px; }
+  .lap-potency-ico { flex-basis:30px; }
+  .lap-potency-main { gap:6px; }
+  .lap-potency-fx { font-size:12px; line-height:1.35; }
+  .lap-potency-fx + .lap-potency-fx { padding-left:6px; }
+  .lap-potency-fx i { font-size:11px; }
   .lap-stage { width:105px; }
   .lap-slot { width:88px; height:44px; }
   .lap-fuse { padding:12px; }
@@ -4552,6 +5245,12 @@ const LAPIDATION_CSS = `
     max-height:calc(96vh - 24px); overflow-y:auto; padding-right:2px;
     scrollbar-gutter:stable; }
   .lap-arena { grid-template-columns:minmax(132px,160px) minmax(0,1fr); gap:10px; }
+  .lap-potency-row { gap:6px; padding:8px; }
+  .lap-potency-ico { flex-basis:30px; }
+  .lap-potency-main { gap:6px; }
+  .lap-potency-fx { font-size:12px; line-height:1.35; }
+  .lap-potency-fx + .lap-potency-fx { padding-left:6px; }
+  .lap-potency-fx i { font-size:11px; }
   .lap-pedestal { padding:10px 4px; }
   .lap-ring { width:150px; height:150px; }
   .lap-crystal-name { font-size:17px; }
@@ -4628,6 +5327,10 @@ function buildUI() {
       <div id="hangar-hint">Toque no mecha pra ver as configurações</div>
       <button type="button" class="hangar-arrow" id="hangar-prev" aria-label="Mecha anterior">‹</button>
       <div id="hangar-stage-slot"></div>
+      <figure id="hangar-pilot-preview" class="hide" aria-label="Prévia do piloto">
+        <canvas id="hangar-pilot-canvas" width="160" height="220" aria-hidden="true"></canvas>
+        <figcaption>Piloto</figcaption>
+      </figure>
       <button type="button" class="hangar-arrow" id="hangar-next" aria-label="Próximo mecha">›</button>
       <div id="mech-info"></div>
       <label class="hangar-mech-label" for="sel-mech">Mecha</label>
@@ -4646,6 +5349,7 @@ function buildUI() {
     <nav id="hangar-rail" aria-label="Áreas do hangar">
       <button type="button" id="b-hangar-configs"><span class="rail-ico">🛠️</span>Montagem</button>
       <button type="button" id="b-vault"><span class="rail-ico">🧰</span>Cofre</button>
+      <button type="button" id="b-pilot"><span class="rail-ico">🔫</span>Piloto</button>
       <button type="button" id="b-craft"><span class="rail-ico">🛠️</span>Fabricação</button>
       <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
       <button type="button" id="b-biolab"><span class="rail-ico">🧬</span>Biolaboratório</button>
@@ -4659,13 +5363,24 @@ function buildUI() {
     <div id="hangar-panel-body"></div>
     <div class="menu-foot menu-foot--panel"><button type="button" id="b-montagem-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="montagem" aria-label="Ajuda: Montagem">?</button></div>
   </aside>
-  <section id="hangar-looks" class="hide" aria-label="Aparência">
+  <aside id="pilot-panel" class="hide" aria-label="Piloto">
+    <div class="hangar-panel-head"><button type="button" id="pilot-panel-close" aria-label="Voltar">← Voltar</button></div>
+    <div id="pilot-panel-body"></div>
+    <div class="menu-foot menu-foot--panel"><button type="button" id="b-pilot-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="piloto" aria-label="Ajuda: Piloto">?</button></div>
+  </aside>
+  <aside id="hangar-looks" class="hide" aria-label="Aparência">
+    <div class="hangar-panel-head"><button type="button" id="looks-panel-close" aria-label="Voltar">← Voltar</button></div>
+    <h2>🎨 Aparência</h2>
+    <p class="hangar-panel-sub" id="looks-mech-name"></p>
     ${$("tpl-mech-paint")?.innerHTML ?? ""}
-    <label for="btn-pilot-color">Cor do piloto</label>
-    <div class="row"><button type="button" class="color-swatch" id="pilot-color-swatch" aria-label="Escolher cor do piloto"></button><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px">Escolher cor ▾</button></div>
-    <div class="row" id="pilot-color-packs"></div>
-    <div class="menu-foot menu-foot--plain"><button type="button" id="b-looks-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="aparencia" aria-label="Ajuda: Aparência">?</button></div>
-  </section>
+    <fieldset id="pilot-looks">
+      <legend>Aparência do piloto</legend>
+      <label for="btn-pilot-color">Cor do piloto</label>
+      <div class="row"><button type="button" class="color-swatch" id="pilot-color-swatch" aria-label="Escolher cor do piloto"></button><button type="button" id="btn-pilot-color" style="flex:1;min-height:44px;min-width:0">Escolher cor ▾</button></div>
+      <div class="row" id="pilot-color-packs"></div>
+    </fieldset>
+    <div class="menu-foot menu-foot--panel"><button type="button" id="b-looks-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="aparencia" aria-label="Ajuda: Aparência">?</button></div>
+  </aside>
   <div id="hangar-play">
     <button id="b-solo">▶ JOGAR (Solo)</button>
     <button id="b-host">👥 Criar Sala</button>
@@ -4799,7 +5514,20 @@ function buildUI() {
   <p id="craft-info"></p>
   <h3>Em andamento</h3>
   <div id="craft-queue"></div>
-  <h3>Armas (P/M 1h • G/X 3h • até 3 cristais escolhidos por você, sem glândula)</h3>
+  <h3>Armas (P/M 1h • G/X 3h • até 3 cristais escolhidos por você)</h3>
+  <div class="filter-bar">
+    <input type="search" id="craft-filter-query" placeholder="🔎 Buscar arma…" aria-label="Buscar arma">
+    <select id="craft-filter-kind" aria-label="Filtrar por tipo">
+      <option value="">Todos os tipos</option>
+      <option value="ranged">🔫 Tiro</option>
+      <option value="melee">⚔️ Corpo a corpo</option>
+    </select>
+    <select id="craft-filter-size" aria-label="Filtrar por tamanho">
+      <option value="">Todos os tamanhos</option>
+      <option value="S">Pequenas</option><option value="M">Médias</option>
+      <option value="L">Grandes</option><option value="X">Exaltadas</option>
+    </select>
+  </div>
   <div id="craft-weapons" class="grid"></div>
   <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
   <div id="craft-mechs" class="grid"></div>
@@ -4862,6 +5590,42 @@ function buildUI() {
   $("v-diag").textContent = vault.diag;
   $("in-name").value = localStorage.getItem(NAME_KEY) || "";
   $("sel-mech").value = S.selectedMech;
+  // Prévia do piloto no palco, embaixo do mecha, só com a Aparência
+  // aberta (Ygor 2026-12-28): mesmo sprite/cor do jogo, ao vivo.
+  function drawHangarPilotPreview() {
+    const canvas = $("hangar-pilot-canvas");
+    const ctx2 = canvas?.getContext("2d");
+    if (!ctx2) return;
+    ctx2.clearRect(0, 0, canvas.width, canvas.height);
+    ctx2.beginPath();
+    ctx2.ellipse(canvas.width / 2, canvas.height - 18, 44, 12, 0, 0, 6.29);
+    ctx2.fillStyle = (vault.pilotColor || "#94a3b8") + "66";
+    ctx2.fill();
+    const path = "sprites/actors/agent/Human_0_Idle0.png";
+    const raw = img(path);
+    if (!raw) {
+      ctx2.beginPath();
+      ctx2.arc(canvas.width / 2, canvas.height / 2, 34, 0, 6.29);
+      ctx2.fillStyle = vault.pilotColor || "#94a3b8";
+      ctx2.fill();
+      // Sprite ainda carregando: redesenha quando chegar, se seguir aberta.
+      const pending = IMG.get(path);
+      if (pending && !pending.dataset.looksRetry) {
+        pending.dataset.looksRetry = "1";
+        pending.addEventListener("load", () => {
+          delete pending.dataset.looksRetry;
+          if (!$("hangar-looks")?.classList.contains("hide")) drawHangarPilotPreview();
+        }, { once: true });
+      }
+      return;
+    }
+    const sprite = tintedPilot(raw, path, vault.pilotColor || "#94a3b8");
+    // Corpo ocupa o centro do canvas 256×512: recorta pra piloto legível.
+    const sw = raw.naturalWidth / 2, sh = raw.naturalHeight;
+    const dh = canvas.height - 24, dw = dh * (sw / sh);
+    ctx2.drawImage(sprite, raw.naturalWidth / 4, 0, sw, sh,
+      (canvas.width - dw) / 2, 4, dw, dh);
+  }
   function refreshPilotColors() {
     const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
     const ownedColors = Object.entries(PILOT_COLOR_PACKS)
@@ -4869,6 +5633,7 @@ function buildUI() {
       .flatMap(([, pack]) => pack.colors);
     if (!ownedColors.includes(vault.pilotColor) && vault.pilotColor !== "#94a3b8") vault.pilotColor = "#94a3b8";
     $("pilot-color-swatch").style.background = vault.pilotColor;
+    drawHangarPilotPreview();
     $("pilot-color-packs").innerHTML = Object.entries(PILOT_COLOR_PACKS)
       .filter(([packId, pack]) => pack.cost > 0 && !owned.has(packId))
       .map(([packId, pack]) =>
@@ -4887,6 +5652,7 @@ function buildUI() {
       onPick: color => {
         vault.pilotColor = color;
         $("pilot-color-swatch").style.background = vault.pilotColor;
+        drawHangarPilotPreview();
         saveVault();
         if (S.online && !S.isHost) sendMechChoice();
       }
@@ -4912,12 +5678,37 @@ function buildUI() {
   if (stageSlot && previewFigure) {
     stageSlot.appendChild(previewFigure);
     previewFigure.title = "Ver configurações";
-    previewFigure.addEventListener("click", openHangarPanel);
+    previewFigure.addEventListener("click", () => { closeLooks(); openHangarPanel(); });
   }
-  $("b-hangar-configs").onclick = openHangarPanel;
+  // Aparência: painel deslizando da direita, igual à Montagem, com o
+  // mecha menor no palco à esquerda e o piloto junto dele (Ygor
+  // 2026-12-28). Pintura e cor do piloto editam ali, prévia ao vivo.
+  function updateLooksTitle() {
+    const mech = MECHS[S.selectedMech];
+    const el = $("looks-mech-name");
+    if (el && mech) el.textContent = `${mech.name} nível ${progressionOf(S.selectedMech).level}/10 • pintura do mecha e aparência do piloto`;
+  }
+  function openLooks() {
+    if (!$("hangar-panel")?.classList.contains("hide")) closeHangarPanel();
+    updateLooksTitle();
+    $("hangar-looks").classList.remove("hide");
+    $("lobby")?.classList.add("looks-open");
+    $("hangar-pilot-preview")?.classList.remove("hide");
+    drawHangarPilotPreview();
+  }
+  function closeLooks() {
+    $("hangar-looks").classList.add("hide");
+    $("lobby")?.classList.remove("looks-open");
+    $("hangar-pilot-preview")?.classList.add("hide");
+  }
+  $("b-hangar-configs").onclick = () => { closeLooks(); closePilotPanel(); openHangarPanel(); };
+  $("b-pilot").onclick = () => { closeLooks(); openPilotPanel(); };
+  $("pilot-panel-close").onclick = () => closePilotPanel();
+  $("b-pilot-close").onclick = () => closePilotPanel();
   $("hangar-panel-close").onclick = () => closeHangarPanel();
   $("b-montagem-close").onclick = () => closeHangarPanel();
-  $("b-looks-close").onclick = () => $("hangar-looks").classList.add("hide");
+  $("b-looks-close").onclick = closeLooks;
+  $("looks-panel-close").onclick = closeLooks;
   document.querySelectorAll("[data-menu-help]").forEach(btn => {
     btn.onclick = () => openMenuHelp(btn.dataset.menuHelp);
   });
@@ -4925,10 +5716,9 @@ function buildUI() {
   $("hangar-prev").onclick = () => cycleHangarMech(-1);
   $("hangar-next").onclick = () => cycleHangarMech(1);
   $("b-hangar-looks").onclick = () => {
-    const looks = $("hangar-looks");
-    looks.classList.toggle("hide");
-    if (!looks.classList.contains("hide"))
-      looks.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    closePilotPanel();
+    if ($("hangar-looks").classList.contains("hide")) openLooks();
+    else closeLooks();
   };
   setupLobbyBackground($("lobby"));
   preloadLobby();
@@ -4939,16 +5729,18 @@ function buildUI() {
     persistSelectedMech();
     refreshLobbyMechs();
     if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
+    if (!$("hangar-looks")?.classList.contains("hide")) updateLooksTitle();
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-solo").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation();
+    if (!guardMechPlayable()) return;
     clearPendingGroupJoin();
-    readLobbySelection();
     S.online = false;
     S.isHost = true;
     S.myId = "host";
     S.code = null;
-    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) }];
+    S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), pilotWeapon: vault.pilotWeapon, upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) }];
     // Solo: primeiro o modo (Campanha ou Expedição Comum), depois
     // o mundo. Área de testes com bioma pula direto, como antes.
     if (TEST_MODE && pendingTestBiome) openWorldSelect();
@@ -4964,8 +5756,9 @@ function buildUI() {
   };
   $("b-mode-cancel").onclick = () => $("mode-select").classList.add("hide");
   $("b-host").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation();
+    if (!guardMechPlayable()) return;
     clearPendingGroupJoin();
-    readLobbySelection();
     S.myId = "host";
     S.online = true;
     S.isHost = true;
@@ -4987,7 +5780,7 @@ function buildUI() {
     $("room").textContent = "Conectando...";
     setTimeout(sendMechChoice, 600);
   };
-  $("b-start").onclick = () => { readLobbySelection(); openWorldSelect(); };
+  $("b-start").onclick = () => { if (guardMechPlayable()) openWorldSelect(); };
   $("b-world-cancel").onclick = () => {
     $("world-select").classList.add("hide");
     if (worldSelectMode === "campaign") openModeSelect();
@@ -5171,13 +5964,29 @@ function buildUI() {
     $("craft").classList.add("hide"); unmountWeapon3D(); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
-  $("b-craft").onclick = () => { readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); markMenuSeenAndRefresh("fabricacao"); };
+  $("b-craft").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation(); readLobbySelection(); renderCraft(); $("craft").classList.remove("hide"); markMenuSeenAndRefresh("fabricacao"); };
   $("b-craft-close").onclick = closeCraft;
+  for (const id of ["craft-filter-kind", "craft-filter-size"]) {
+    const el = $(id);
+    if (el) el.onchange = renderCraft;
+  }
+  const craftQueryEl = $("craft-filter-query");
+  if (craftQueryEl) craftQueryEl.oninput = () => {
+    renderCraft();
+    const again = $("craft-filter-query");
+    again?.focus(); again?.setSelectionRange(again.value.length, again.value.length);
+  };
   closeOnOutside($("craft"), closeCraft);
+  let lapFreshAtOpen = [];
   const closeLapidation = () => {
-    // Saiu da lapidação: cristal novo que estava lá conta como visto.
-    if (markAllCrystalsSeen(vault)) saveVault();
+    // Saiu da lapidação: cristal novo que estava lá conta como
+    // visto (só o retrato da abertura — ganho durante a visita
+    // continua novo até a próxima).
+    if (markAllCrystalsSeen(vault, lapFreshAtOpen)) saveVault();
+    lapFreshAtOpen = [];
     lapState.cylBuildOpen = false;
+    unmountCrystal3D();
     $("lapidation").classList.add("hide"); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
@@ -5186,8 +5995,18 @@ function buildUI() {
     try { renderLapidation(); }
     catch (error) { console.warn("Falha ao desenhar a Lapidação.", error); }
     $("lapidation").classList.remove("hide");
+    // Visto gravado já na abertura (por uid): sair por qualquer
+    // caminho — Fechar, fora, voltar do Android, fechar o app,
+    // outra área — não deixa o cristal novo de novo.
+    lapFreshAtOpen = lapidationFreshUids(vault);
+    if (markLapidationVisitSeen(vault)) saveVault();
     markMenuSeenAndRefresh("lapidacao");
   };
+  // Sair sem fechar a janela também conta como visita encerrada.
+  window.addEventListener("pagehide", () => {
+    if (!$("lapidation").classList.contains("hide")
+        && markAllCrystalsSeen(vault, lapFreshAtOpen)) saveVault();
+  });
   $("b-lapidation-close").onclick = closeLapidation;
   closeOnOutside($("lapidation"), closeLapidation);
   const closeBiolab = () => {
@@ -5195,6 +6014,7 @@ function buildUI() {
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-biolab").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation();
     readLobbySelection();
     try { renderBiolab(); }
     catch (error) { console.warn("Falha ao desenhar o Biolaboratório.", error); }
@@ -5210,6 +6030,7 @@ function buildUI() {
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-agroarea").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation();
     readLobbySelection();
     try { renderAgroarea(); }
     catch (error) { console.warn("Falha ao desenhar a Agroárea.", error); }
@@ -5238,6 +6059,7 @@ function buildUI() {
   $("b-agroarea-close").onclick = closeAgroarea;
   closeOnOutside($("agroarea"), closeAgroarea);
   $("b-vault").onclick = () => {
+    if (!$("lapidation").classList.contains("hide")) closeLapidation();
     readLobbySelection();
     vaultConfigIndex = 0;
     // Abrir sempre: se alguma parte falhar ao desenhar, o erro vai pro
@@ -5299,7 +6121,7 @@ function readLobbySelection() {
 
 function sendMechChoice() {
   try {
-    Net.send({ t: "mechSelect", mechType: S.selectedMech, pilotColor: vault.pilotColor, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) });
+    Net.send({ t: "mechSelect", mechType: S.selectedMech, pilotColor: vault.pilotColor, paint: readVaultPaint().colors, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), pilotWeapon: vault.pilotWeapon, upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) });
   } catch (error) {
     console.warn("A escolha do mecha ainda não pôde ser enviada.", error);
   }
@@ -5729,6 +6551,10 @@ function hostEvent(data) {
           player.paint = normalizePaintColors(data.paint);
           if (data.vault) player.vault = data.vault;
           if (Array.isArray(data.loadouts)) player.loadouts = data.loadouts;
+          player.pilotWeapon = data.pilotWeapon
+            && typeof data.pilotWeapon.id === "string"
+            ? { id: data.pilotWeapon.id, copy: data.pilotWeapon.copy || null }
+            : null;
           if (data.upgrades) player.upgrades = data.upgrades;
           if (data.progression) player.progression = { level: Math.max(0, Math.min(10, data.progression.level | 0)), xp: Math.max(0, Number(data.progression.xp) || 0) };
         }
@@ -5890,6 +6716,7 @@ function clientEvent(data) {
 
 // ===================== INÍCIO DA PARTIDA =====================
 function startAsHost(world = null) {
+  if (!guardMechPlayable()) return;
   readLobbySelection();
   const chosenWorld = normalizeWorld(world)
     || (TEST_MODE && pendingTestBiome ? worldForBiome(pendingTestBiome) : null)
@@ -5901,6 +6728,7 @@ function startAsHost(world = null) {
     host.paint = readVaultPaint().colors;
     host.vault = vaultSnapshot();
     host.loadouts = mechLoadouts(S.selectedMech);
+    host.pilotWeapon = vault.pilotWeapon;
     host.upgrades = upgradesSnapshot();
     host.progression = progressionOf(S.selectedMech);
   }
@@ -8604,19 +9432,32 @@ function renderTerminalWeapons() {
     const title = document.createElement("b");
     title.textContent = `${config.letter} — ${config.name} (${me.loadouts[index].length}/${configSlotsText(config)})`;
     card.append(title);
-    me.loadouts[index].forEach((weaponId, slot) => {
+    const entries = (me.loadouts[index] || []).map((entry, at) =>
+      typeof entry === "string" ? { id: entry, slot: at }
+        : { id: entry.id, slot: Number.isInteger(entry.slot) ? entry.slot : at });
+    const positions = Math.max(0,
+      ...Wep.configCompositions(config).map(comp => comp.slots || 0),
+      ...entries.map(entry => entry.slot + 1));
+    for (let slot = 0; slot < positions; slot++) {
+      const entry = entries.find(e => e.slot === slot);
       const row = document.createElement("div");
       row.className = "weapon-row";
+      if (!entry) {
+        row.textContent = `Posição ${slot + 1} — vaga`;
+        card.append(row);
+        continue;
+      }
+      const weaponId = entry.id;
       row.append(weaponIcon(Wep.WEAPONS[weaponId]));
       const label = document.createElement("span");
-      label.textContent = `${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
+      label.textContent = `Posição ${slot + 1}: ${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
       remove.textContent = "Remover";
       remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
       row.append(remove);
       card.append(row);
-    });
+    }
     const select = document.createElement("button");
     select.textContent = index === termConfigIndex ? "Config selecionada" : "Selecionar config";
     select.disabled = index === termConfigIndex;
@@ -8638,7 +9479,8 @@ function renderTerminalWeapons() {
       const craft = document.createElement("button");
       craft.textContent = `Fabricar na ${config.letter} (${Wep.craftHours(def)}h)`;
       craft.disabled = !canAfford(inventory.mat, inventory.mobParts, def) ||
-        !Wep.canFitWeapons([...me.loadouts[termConfigIndex], def.id], config);
+        !Wep.canFitWeapons([...(me.loadouts[termConfigIndex] || [])
+          .map(entry => typeof entry === "string" ? entry : entry.id), def.id], config);
       craft.onclick = () => act({ t: "craft", weaponId: def.id, configIndex: termConfigIndex });
       card.append(weaponIcon(def), title, infoLine, craft);
       box.append(card);
@@ -8802,6 +9644,7 @@ function setupTestPanel() {
       const fresh = createGameState([{
         id: S.myId, name: myName(), mechType, pilotColor: vault.pilotColor,
         vault: vaultSnapshot(), loadouts: mechLoadouts(mechType),
+        pilotWeapon: vault.pilotWeapon,
         upgrades: upgradesSnapshot(), progression: { level, xp: 0 }
       }], MAP, { Fish, Wep, MECHS, COLORS, PMAX }).players[0];
       Fish.enemies.length = 0;

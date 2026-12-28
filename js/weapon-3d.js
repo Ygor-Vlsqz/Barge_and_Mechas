@@ -470,11 +470,11 @@ export const gland3DMounted = () => current?.kind === "gland";
 
 // mode: "blueprint" (de lado, linhas brancas, parado) ou
 //       "spin" (colorida girando). onFail: fallback pro sprite.
-export async function mountWeapon3D(container, def, mode, onFail) {
+export async function mountWeapon3D(container, def, mode, onFail, blueprintColor = null) {
   if (!hasWeapon3D(def) || !container) { onFail?.(); return; }
   const token = {};
   unmountWeapon3D();
-  current = { container, model: null, mode, kind: "weapon", raf: 0, token };
+  current = { container, model: null, mode, kind: "weapon", raf: 0, token, blueprintColor };
   try {
     await ensureThree();
     const model = await loadModel(weapon3DModelId(def));
@@ -488,7 +488,11 @@ export async function mountWeapon3D(container, def, mode, onFail) {
           ? new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true })
           : obj.userData.colorMaterial;
       }
-      if (obj.userData.isBlueprintEdges) obj.visible = blueprint;
+      if (obj.userData.isBlueprintEdges) {
+        obj.visible = blueprint;
+        if (blueprint && current.blueprintColor)
+          obj.material = new THREE.LineBasicMaterial({ color: current.blueprintColor });
+      }
     });
     model.rotation.set(0, 0, 0);
     scene.add(model);
@@ -845,6 +849,216 @@ export async function mountGland3D(container, form, onFail, type = null) {
     current.raf = requestAnimationFrame(frame);
   } catch (error) {
     console.warn("gland-3d: fallback pro emoji", error);
+    if (current?.token === token) { unmountWeapon3D(); onFail?.(); }
+  }
+}
+
+// Diagrama em linhas brancas de TODAS as armas (Ygor 2026-12-28):
+// um renderer só não monta a lista inteira, então cada diagrama é
+// renderizado uma vez, capturado como imagem e reaproveitado —
+// Dispersor Eco, Gatling, Laser Lance e todas as outras mostram o
+// desenho igual à Magnum. Fila sequencial pra não brigar pelo
+// renderer com a arma girando/glândula.
+const blueprintCache = new Map();
+let blueprintQueue = Promise.resolve();
+export function weaponBlueprintImage(def, color = null) {
+  const id = weapon3DModelId(def);
+  if (!id) return Promise.resolve(null);
+  const cacheKey = color ? `${id}|${color}` : id;
+  if (blueprintCache.has(cacheKey)) return blueprintCache.get(cacheKey);
+  const job = blueprintQueue.then(async () => {
+    const holder = document.createElement("div");
+    holder.style.cssText = "position:fixed;left:-9999px;top:0;width:600px;height:340px";
+    document.body.appendChild(holder);
+    try {
+      await mountWeapon3D(holder, def, "blueprint", () => {}, color);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const canvas = holder.querySelector("canvas");
+      return canvas ? canvas.toDataURL("image/png") : null;
+    } catch { return null; }
+    finally { unmountWeapon3D(); holder.remove(); }
+  });
+  blueprintCache.set(cacheKey, job);
+  blueprintQueue = job.then(() => {}, () => {});
+  return job;
+}
+
+// Cristal 3D da lapidação (forma aprovada pelo Ygor no Blender,
+// 2026-12-28; script cristais-todos.py): prisma 4 lados primárias,
+// 5 secundárias, 6 variantes; áspero irregular fosco; perfeito
+// faces alinhadas; rutilado anel de baixo girado metade da face,
+// meio de triângulos e fios metálicos internos; polido (qualquer
+// qualidade) = pupila de gato. Semitransparente, girando no palco
+// do detalhe. A grade segue 2D leve.
+export const CRYSTAL_3D_SIDES = { primaria: 4, secundaria: 5, variante: 6 };
+export const CRYSTAL_3D_METAL = {
+  primaria: "#b87333",   // cobre
+  secundaria: "#aeb6c2", // prata acinzentada
+  variante: "#d4a017",   // dourado
+};
+export function crystal3DSpec(group, quality, polished = false) {
+  return {
+    sides: CRYSTAL_3D_SIDES[group] || 4,
+    metal: CRYSTAL_3D_METAL[group] || CRYSTAL_3D_METAL.primaria,
+    irregular: quality === "aspero" && !polished,
+    twisted: quality === "rutilado",
+    threads: quality === "rutilado",
+    polished: !!polished,
+    alpha: quality === "aspero" && !polished ? 0.70 : 0.45,
+    roughness: quality === "aspero" && !polished ? 0.85 : 0.08,
+  };
+}
+export function unmountCrystal3D() {
+  if (current?.kind === "crystal") unmountWeapon3D();
+}
+
+function crystalGeometry(spec, seedText) {
+  let seed = 2166136261;
+  for (const ch of String(seedText || "cristal"))
+    seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
+  const rng = () => {
+    seed = Math.imul(seed ^ (seed >>> 15), 2246822519);
+    seed ^= seed >>> 13;
+    return ((seed >>> 0) % 10000) / 10000;
+  };
+  const positions = [];
+  const tri = (a, b, c) => positions.push(...a, ...b, ...c);
+  const quad = (a, b, c, d) => { tri(a, b, c); tri(a, c, d); };
+  if (spec.polished) {
+    // Pupila de gato: lente vertical pontuda, barriga no meio,
+    // fina de frente pra trás.
+    const seg = 24, altura = 1.08, aneis = [];
+    for (let passo = 1; passo < 8; passo++) {
+      const f = passo / 8, perfil = Math.sin(f * Math.PI) ** 0.65;
+      const anel = [];
+      for (let i = 0; i < seg; i++) {
+        const ang = i * 2 * Math.PI / seg;
+        anel.push([Math.cos(ang) * 0.52 * perfil,
+          Math.sin(ang) * 0.52 * 0.55 * perfil, -altura + 2 * altura * f]);
+      }
+      aneis.push(anel);
+    }
+    for (let k = 0; k < aneis.length - 1; k++)
+      for (let i = 0; i < seg; i++) {
+        const j = (i + 1) % seg;
+        quad(aneis[k][i], aneis[k][j], aneis[k + 1][j], aneis[k + 1][i]);
+      }
+    const topo = [0, 0, altura], base = [0, 0, -altura];
+    const ultimo = aneis[aneis.length - 1];
+    for (let i = 0; i < seg; i++) {
+      const j = (i + 1) % seg;
+      tri(ultimo[j], ultimo[i], topo);
+      tri(aneis[0][i], aneis[0][j], base);
+    }
+  } else {
+    const lados = spec.sides, raio = 0.52, meia = 0.525, ponta = 0.55;
+    const giro = Math.PI / lados;
+    const jitter = () => spec.irregular ? (rng() - 0.5) * 0.2 : 0;
+    const cima = [], baixo = [];
+    for (let i = 0; i < lados; i++) {
+      const ang = giro + i * 2 * Math.PI / lados;
+      cima.push([Math.cos(ang) * raio + jitter(), Math.sin(ang) * raio + jitter(), meia + jitter()]);
+      const angB = ang + (spec.twisted ? Math.PI / lados : 0);
+      baixo.push([Math.cos(angB) * raio + jitter(), Math.sin(angB) * raio + jitter(), -meia + jitter()]);
+    }
+    const pc = [jitter(), jitter(), meia + ponta + jitter()];
+    const pb = [jitter(), jitter(), -meia - ponta + jitter()];
+    for (let i = 0; i < lados; i++) {
+      const j = (i + 1) % lados;
+      if (spec.twisted) { tri(cima[i], cima[j], baixo[i]); tri(cima[j], baixo[j], baixo[i]); }
+      else quad(cima[i], cima[j], baixo[j], baixo[i]);
+      tri(cima[j], cima[i], pc);
+      tri(baixo[i], baixo[j], pb);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  // Eixo do Blender (Z pra cima) -> tela (Y pra cima).
+  geo.rotateX(-Math.PI / 2);
+  return { geo, rng };
+}
+
+export async function mountCrystal3D(container, crystal, color, onFail) {
+  if (!container || !crystal || !color) { onFail?.(); return; }
+  const token = {};
+  unmountWeapon3D();
+  current = { container, model: null, mode: "crystal", kind: "crystal", raf: 0, token };
+  try {
+    await ensureThree();
+    if (current?.token !== token || !container.isConnected) return;
+    const spec = crystal3DSpec(color.group, crystal.quality, crystal.polished);
+    const group = new THREE.Group();
+    const { geo, rng } = crystalGeometry(spec, crystal.uid);
+    const material = new THREE.MeshStandardMaterial({
+      color: color.hex, transparent: true, opacity: spec.alpha,
+      roughness: spec.roughness, metalness: 0.05,
+      emissive: color.hex, emissiveIntensity: 0.18,
+      flatShading: !spec.polished, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.renderOrder = 2;
+    group.add(mesh);
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geo, 18),
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28 }));
+    edges.renderOrder = 3;
+    group.add(edges);
+    let threadGeo = null, threadMat = null;
+    if (spec.threads) {
+      const pts = [];
+      for (let k = 0; k < 14; k++) {
+        const cx = (rng() - 0.5) * 0.1, cz = (rng() - 0.5) * 0.1;
+        const cy = (rng() - 0.5) * 0.64;
+        const dx = (rng() - 0.5) * 0.3, dz = (rng() - 0.5) * 0.3;
+        const dy = 0.42;
+        pts.push(cx - dx, cy - dy, cz - dz, cx + dx, cy + dy, cz + dz);
+      }
+      threadGeo = new THREE.BufferGeometry();
+      threadGeo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      threadMat = new THREE.LineBasicMaterial({ color: spec.metal, transparent: true, opacity: 0.95 });
+      const threads = new THREE.LineSegments(threadGeo, threadMat);
+      threads.renderOrder = 1;
+      group.add(threads);
+    }
+    current.model = group;
+    current.dispose = () => {
+      geo.dispose(); material.dispose();
+      edges.geometry.dispose(); edges.material.dispose();
+      threadGeo?.dispose(); threadMat?.dispose();
+    };
+    scene.add(group);
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    const canvas = renderer.domElement;
+    canvas.className = "weapon-3d-canvas crystal-3d-canvas";
+    canvas.setAttribute("aria-hidden", "true");
+    container.replaceChildren(canvas);
+    const resize = () => {
+      const w = container.clientWidth || 190, h = container.clientHeight || 240;
+      renderer.setSize(w, h, false);
+      const aspect = w / h, r = 1.32;
+      camera.left = -r * aspect; camera.right = r * aspect;
+      camera.top = r; camera.bottom = -r;
+      camera.position.set(0, 0.6, 10);
+      camera.lookAt(0, 0, 0);
+      camera.updateProjectionMatrix();
+    };
+    resize();
+    const start = performance.now();
+    const frame = now => {
+      if (current?.token !== token) return;
+      if (!container.isConnected) { unmountCrystal3D(); return; }
+      resize();
+      const t = (now - start) / 1000;
+      group.rotation.y = t * 0.7;
+      group.rotation.x = 0.14;
+      group.position.y = Math.sin(t * 1.7) * 0.05;
+      renderer.render(scene, camera);
+      current.raf = requestAnimationFrame(frame);
+    };
+    current.raf = requestAnimationFrame(frame);
+  } catch (error) {
+    console.warn("crystal-3d: fallback pro desenho", error);
     if (current?.token === token) { unmountWeapon3D(); onFail?.(); }
   }
 }

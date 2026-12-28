@@ -56,7 +56,7 @@ const VAULT_OBJECT_FIELDS = [
   "diagFragments", "mobParts", "biomeMat", "arsenal", "loadouts",
   "crystals", "mechCrystals", "glands", "fruits", "weaponBonus",
   "mechBonus", "mechProgress", "offerings", "mechGlands",
-  "extracts", "activeExtract", "glandBays"
+  "extracts", "activeExtract", "glandBays", "pilotWeapon"
 ];
 const VAULT_ARRAY_FIELDS = [
   "packs", "unlockedWeapons", "craftQueue", "unlockedMechBlueprints", "ownedMechs",

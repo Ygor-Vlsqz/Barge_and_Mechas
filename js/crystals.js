@@ -554,6 +554,12 @@ export function normalizeVaultCrystals(vault, rng = Math.random) {
     if (!c.uid || seen.has(c.uid)) c.uid = nextCrystalUid(vault);
     seen.add(c.uid);
   }
+  // Cristal já visto numa visita à lapidação não volta a ser novo
+  // ao recarregar (Ygor 2026-12-28): o visto fica gravado por uid.
+  const seenUids = new Set(Array.isArray(vault.crystalsSeenUids)
+    ? vault.crystalsSeenUids : []);
+  if (seenUids.size) for (const c of items)
+    if (seenUids.has(c.uid)) delete c.novo;
   vault.crystalItems = items;
   syncCrystalCounts(vault);
   return vault;
@@ -642,10 +648,42 @@ export function markCrystalSeen(vault, uid) {
 
 // Abriu a lapidação e saiu: tudo que estava lá conta como visto,
 // exclamação sai de todos sem clicar um por um (Ygor 2026-12-28).
-export function markAllCrystalsSeen(vault) {
+// O visto é gravado JÁ NA ABERTURA, por uid (vault.crystalsSeenUids):
+// sair pelo Fechar, clicando fora, voltando do Android, fechando o
+// app ou indo pra outra área — nenhum caminho deixa o cristal novo
+// de novo. O "novo" continua na peça durante a visita (exclamação e
+// ordem da grade) e sai de vez ao fechar/recarregar. Cristal ganho
+// DEPOIS da abertura não está no retrato e continua novo até a
+// próxima visita.
+const freshLists = vault => [vault.crystalItems, vault.pearls,
+  vault.gems, vault.crystalFragments].filter(Array.isArray);
+export function lapidationFreshUids(vault) {
+  const uids = [];
+  for (const list of freshLists(vault))
+    for (const item of list)
+      if (item?.novo === true && item.uid) uids.push(item.uid);
+  return uids;
+}
+export function markLapidationVisitSeen(vault) {
+  const fresh = lapidationFreshUids(vault);
+  const seen = new Set(Array.isArray(vault.crystalsSeenUids)
+    ? vault.crystalsSeenUids : []);
+  for (const uid of fresh) seen.add(uid);
+  // Poda: uid de peça que já saiu do cofre não precisa ficar.
+  const alive = new Set();
+  for (const list of freshLists(vault))
+    for (const item of list) if (item?.uid) alive.add(item.uid);
+  vault.crystalsSeenUids = [...seen].filter(uid => alive.has(uid));
+  return fresh.length;
+}
+export function markAllCrystalsSeen(vault, uids = null) {
+  const only = uids ? new Set(uids) : null;
   let count = 0;
-  for (const crystal of vault.crystalItems || [])
-    if (crystal?.novo === true) { delete crystal.novo; count++; }
+  for (const list of freshLists(vault))
+    for (const item of list)
+      if (item?.novo === true && (!only || only.has(item.uid))) {
+        delete item.novo; count++;
+      }
   return count;
 }
 
@@ -757,13 +795,19 @@ export function crystalMatchesSearch(crystal, query) {
 // busca e/ou pela cor/qualidade escolhida nos dropdowns, organizada
 // do jeito que o jogador escolheu. Vazio/desconhecido = tudo.
 export function listAvailableCrystals(vault,
-  { sort = "padrao", query = "", color = "", quality = "" } = {}) {
+  { sort = "padrao", query = "", color = "", quality = "",
+    letter = "", onlyNew = false } = {}) {
+  // Filtros combináveis (Ygor 2026-12-28): cor + qualidade + forma
+  // + novo + busca ao mesmo tempo, um não apaga o outro.
   const colorFilter = CRYSTAL_COLORS[color] ? color : "";
   const qualityFilter = CRYSTAL_QUALITIES.includes(quality) ? quality : "";
+  const letterFilter = POTENCY_LETTERS.includes(letter) ? letter : "";
   return sortCrystals(
     availableCrystals(vault).filter(c =>
       (!colorFilter || c.color === colorFilter)
       && (!qualityFilter || c.quality === qualityFilter)
+      && (!letterFilter || (c.potencies || []).includes(letterFilter))
+      && (!onlyNew || c.novo === true)
       && crystalMatchesSearch(c, query)), sort);
 }
 
@@ -785,9 +829,9 @@ export function takeCrystalsByUid(vault, selectedUids, capacity = 3) {
   return taken;
 }
 
-// Nomear/renomear custa só 1 Mat (Ygor 2026-12-26): é pra poder
-// fazer, não pra gastar muito. Salvar o mesmo nome não cobra.
-export const CRYSTAL_RENAME_COST = 1;
+// Nomear/renomear custa 10 Mat (Ygor 2026-12-28). Salvar o
+// mesmo nome não cobra.
+export const CRYSTAL_RENAME_COST = 10;
 export function renameCrystalPaid(vault, uid, name) {
   const clean = String(name || "").trim().slice(0, 40);
   const places = [vault.crystalItems || []];

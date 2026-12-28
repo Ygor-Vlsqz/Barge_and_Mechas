@@ -140,6 +140,124 @@ const round4 = n => Math.round(n * 10000) / 10000;
 // ===== Cofre: pérolas, gemas e berloque =====
 // vault.pearls / vault.gems: itens soltos com uid.
 // vault.berloque: { slots: 0|1|3|7, pearls: [pérolas equipadas] }.
+
+// ===== Cristal equipado: dono, trava e reequipar =====
+// Melhorar cristal que está num mecha/arma trava o dono durante
+// o trabalho (Ygor 2026-12-28): mecha não joga, arma sai das
+// configurações (guardando de onde saiu pra oferta de
+// reequipar quando ficar pronta). Um cristal, um lugar por vez.
+export function normalizeCrystalHost(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.type === "mech" && typeof raw.mechType === "string" && raw.mechType)
+    return { type: "mech", mechType: raw.mechType };
+  if (raw.type === "weapon" && typeof raw.copyUid === "string" && raw.copyUid)
+    return { type: "weapon",
+      weaponId: typeof raw.weaponId === "string" ? raw.weaponId : null,
+      copyUid: raw.copyUid };
+  return null;
+}
+function normalizeIngredientHosts(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(entry => {
+    const host = normalizeCrystalHost(entry?.host);
+    if (!host) return [];
+    return [{ crystalUid: entry.crystalUid || null, host,
+      removedFrom: Array.isArray(entry.removedFrom)
+        ? entry.removedFrom.filter(place => place?.pilot
+            || (place?.mechType && Number.isInteger(place.configIndex)))
+          .map(place => place.pilot ? { pilot: true }
+            : { mechType: place.mechType, configIndex: place.configIndex,
+                slot: Number.isInteger(place.slot) && place.slot >= 0
+                  ? place.slot : null }) : [] }];
+  });
+}
+// Onde o cristal está de verdade: estoque, mecha ou cópia de arma.
+export function findCrystalPlace(vault, uid) {
+  const stock = (vault.crystalItems || []).find(c => c?.uid === uid);
+  if (stock) return { crystal: stock, host: null,
+    list: vault.crystalItems };
+  for (const [mechType, list] of Object.entries(vault.mechCrystals || {})) {
+    const crystal = (list || []).find(c => c?.uid === uid);
+    if (crystal) return { crystal,
+      host: { type: "mech", mechType }, list };
+  }
+  for (const [weaponId, copies] of Object.entries(vault.weaponCopies || {}))
+    for (const copy of copies || []) {
+      const crystal = (copy.crystals || []).find(c => c?.uid === uid);
+      if (crystal) return { crystal,
+        host: { type: "weapon", weaponId, copyUid: copy.uid },
+        list: copy.crystals, copy };
+    }
+  return null;
+}
+export const crystalHostOf = (vault, uid) =>
+  findCrystalPlace(vault, uid)?.host || null;
+const sameHost = (a, b) => !!a && !!b && a.type === b.type
+  && (a.type === "mech" ? a.mechType === b.mechType
+    : a.copyUid === b.copyUid);
+// Dono já travado em algum trabalho? (fila do cofre, lapidação,
+// combinação). Devolve o trabalho ou null.
+export function crystalHostLock(vault, host) {
+  if (!host) return null;
+  for (const job of vault.craftQueue || []) {
+    if (!["crystal-apply", "crystal-remove"].includes(job?.kind)) continue;
+    const jobHost = normalizeCrystalHost(job.host) || (job.copyUid
+      ? { type: "weapon", weaponId: job.targetId, copyUid: job.copyUid }
+      : null);
+    if (sameHost(host, jobHost)) return job;
+  }
+  for (const job of vault.lapidationJobs || [])
+    if (sameHost(host, normalizeCrystalHost(job.host))) return job;
+  const fusionJobs = [
+    ...(vault.fusionCylinders || []).map(c => c?.job).filter(Boolean),
+    ...(vault.fusionQueue || [])];
+  for (const job of fusionJobs)
+    for (const entry of job.ingredientHosts || [])
+      if (sameHost(host, normalizeCrystalHost(entry?.host))) return job;
+  return null;
+}
+// Tira a cópia de todas as configurações guardando os lugares.
+function stripCopyPlaces(vault, copyUid) {
+  // Posição fixa: guarda o slot de onde saiu em cada configuração
+  // (e o lugar do piloto, se era a pistola dele).
+  const places = [];
+  for (const [mechType, loadouts] of Object.entries(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      (loadouts[i] || []).forEach((entry, at) => {
+        if (entry?.copy === copyUid)
+          places.push({ mechType, configIndex: i,
+            slot: Number.isInteger(entry.slot) && entry.slot >= 0
+              ? entry.slot : at });
+      });
+  if (vault.pilotWeapon?.copy === copyUid) places.push({ pilot: true });
+  for (const loadouts of Object.values(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      if (Array.isArray(loadouts[i]))
+        loadouts[i] = loadouts[i]
+          .filter(entry => entry?.copy !== copyUid);
+  if (vault.pilotWeapon?.copy === copyUid) vault.pilotWeapon = null;
+  return places;
+}
+// Oferta de reequipar (mesmo formato do arsenal.js): a tela
+// pergunta configuração por configuração.
+function queueReequip(vault, weaponId, copyUid, places) {
+  if (!weaponId || !copyUid || !places?.length) return null;
+  const exists = (vault.weaponCopies?.[weaponId] || [])
+    .some(copy => copy.uid === copyUid);
+  if (!exists) return null;
+  vault.pendingReequip = (Array.isArray(vault.pendingReequip)
+    ? vault.pendingReequip : [])
+    .filter(offer => offer?.copyUid !== copyUid);
+  const offer = { uid: `reequipar#${copyUid}`, weaponId, copyUid,
+    places: places.map(place => ({ ...place })), createdAt: Date.now() };
+  vault.pendingReequip.push(offer);
+  return offer;
+}
+// Tempo de melhorar cristal equipado quando a ação era
+// instantânea no estoque (polir/encaixar/quebrar): 1h, o mesmo
+// de aplicar/tirar (suposição, sem número novo).
+export const EQUIPPED_IMPROVE_MS = 3600000;
+
 export function normalizeLapidationVault(vault) {
   normalizeVaultCrystals(vault);
   if (!Array.isArray(vault.pearls)) vault.pearls = [];
@@ -199,9 +317,12 @@ export function normalizeLapidationVault(vault) {
   const jobSeen = new Set();
   vault.lapidationJobs = vault.lapidationJobs.flatMap(raw => {
     if (!raw || typeof raw !== "object") return [];
-    if (!["perfuracao", "purificacao"].includes(raw.action)) return [];
+    if (!["perfuracao", "purificacao", "polimento", "encaixe",
+        "quebra-engaste"].includes(raw.action)) return [];
     if (typeof raw.crystalUid !== "string" || !raw.crystalUid) return [];
-    if (!vault.crystalItems.some(c => c.uid === raw.crystalUid)) return [];
+    // Cristal equipado melhorando fica no dono (arma/mecha
+    // travado) — o trabalho vale onde o cristal estiver.
+    if (!findCrystalPlace(vault, raw.crystalUid)) return [];
     if (jobSeen.has(raw.crystalUid)) return [];
     const slotIndex = Math.floor(Number(raw.slotIndex));
     if (!Number.isFinite(slotIndex) || slotIndex < 0) return [];
@@ -215,7 +336,9 @@ export function normalizeLapidationVault(vault) {
       durationMs: Number(raw.durationMs) > 0 ? Number(raw.durationMs) : null,
       startedAt: Number(raw.startedAt) || 0,
       readyAt: Number(raw.readyAt) || 0,
-      cost: Math.max(0, Math.floor(Number(raw.cost) || 0))
+      cost: Math.max(0, Math.floor(Number(raw.cost) || 0)),
+      host: normalizeCrystalHost(raw.host),
+      itemUid: typeof raw.itemUid === "string" ? raw.itemUid : null
     });
     return [raw];
   });
@@ -277,7 +400,8 @@ export function normalizeLapidationVault(vault) {
         child: normalizeCrystal(job.child),
         divergent: Array.isArray(job.divergent) ? job.divergent : [],
         inheritanceWeights: job.inheritanceWeights || null,
-        inheritanceChances: job.inheritanceChances || null
+        inheritanceChances: job.inheritanceChances || null,
+        ingredientHosts: normalizeIngredientHosts(job.ingredientHosts)
       });
     } else if (job && typeof job === "object"
         && Array.isArray(job.ingredients)) {
@@ -336,7 +460,8 @@ export function normalizeLapidationVault(vault) {
       inheritanceWeights: raw.inheritanceWeights || null,
       inheritanceChances: raw.inheritanceChances || null,
       preferredCylinderUid: typeof raw.preferredCylinderUid === "string"
-        ? raw.preferredCylinderUid : null
+        ? raw.preferredCylinderUid : null,
+      ingredientHosts: normalizeIngredientHosts(raw.ingredientHosts)
     });
     if (!raw.uid) {
       vault.fusionJobSeq = (Number(vault.fusionJobSeq) || 0) + 1;
@@ -510,24 +635,37 @@ function findStockCrystal(vault, uid) {
   normalizeLapidationVault(vault);
   if (lapidationJobFor(vault, uid))
     return fail("ocupado",
-      "cristal ocupado numa remoção em andamento: espera terminar ou acelera com Mat");
-  if (usedCrystalUids(vault).has(uid))
-    return fail("indisponivel",
-      "cristal aplicado ou reservado na fabricação: tire do item antes de lapidar");
-  const crystal = vault.crystalItems.find(c => c.uid === uid);
-  if (!crystal)
+      "cristal ocupado num trabalho em andamento: espera terminar ou acelera com Mat");
+  const place = findCrystalPlace(vault, uid);
+  if (!place) {
+    if (usedCrystalUids(vault).has(uid))
+      return fail("indisponivel",
+        "cristal reservado na fabricação: espera ficar pronto pra lapidar");
     return fail("nao-encontrado", "cristal não está no estoque");
-  const check = canLapidate(crystal);
+  }
+  if (!place.host && usedCrystalUids(vault).has(uid))
+    return fail("indisponivel",
+      "cristal reservado na fabricação: espera ficar pronto pra lapidar");
+  if (place.host && crystalHostLock(vault, place.host))
+    return fail("ocupado",
+      place.host.type === "mech"
+        ? "este mecha já está travado num trabalho de cristal: espera terminar"
+        : "esta arma já está travada num trabalho de cristal: espera terminar");
+  const check = canLapidate(place.crystal);
   if (!check.ok) return check;
-  return { ok: true, crystal };
+  return { ok: true, crystal: place.crystal, host: place.host,
+    list: place.list };
 }
 
 // Persiste o cristal mexido normalizado (potencies derivada,
 // powerMult recalculado dos contadores) e devolve a cópia gravada.
 function commitCrystal(vault, crystal) {
-  const index = vault.crystalItems.findIndex(c => c.uid === crystal.uid);
   const saved = normalizeCrystal(crystal, vault);
-  if (index >= 0) vault.crystalItems[index] = saved;
+  const place = findCrystalPlace(vault, crystal.uid);
+  if (place) {
+    const index = place.list.findIndex(c => c.uid === crystal.uid);
+    if (index >= 0) place.list[index] = saved;
+  }
   syncCrystalCounts(vault);
   return saved;
 }
@@ -563,13 +701,18 @@ function startRemoval(vault, uid, slotIndex, action, options = {}) {
   const cost = LAPIDATION_COSTS[action][crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
-  const now = Number(options.now) || Date.now();
+  const now = Number.isFinite(Number(options.now)) && options.now != null
+    ? Number(options.now) : Date.now();
   const durationMs = LAPIDATION_REMOVAL_MS[crystal.quality];
+  const host = found.host || null;
+  const removedFrom = host?.type === "weapon"
+    ? stripCopyPlaces(vault, host.copyUid) : [];
   const job = {
     uid: nextLapidationJobUid(vault), crystalUid: crystal.uid,
     action, slotIndex, waiting: slot.waiting, enqueuedAt: now, durationMs,
     startedAt: slot.waiting ? 0 : now,
-    readyAt: slot.waiting ? 0 : now + durationMs, cost
+    readyAt: slot.waiting ? 0 : now + durationMs, cost,
+    host, removedFrom
   };
   vault.lapidationJobs.push(job);
   return { ok: true, queued: true, waiting: slot.waiting, cost, durationMs,
@@ -586,8 +729,37 @@ export function purify(vault, uid, slotIndex, options = {}) {
 }
 
 function applyRemoval(vault, job, rng) {
-  const crystal = vault.crystalItems.find(c => c.uid === job.crystalUid);
+  const place = findCrystalPlace(vault, job.crystalUid);
+  const crystal = place?.crystal;
   if (!crystal) return fail("nao-encontrado", "cristal não está no estoque");
+  if (job.action === "polimento") {
+    crystal.mods = { ...crystal.mods, polimento: true };
+    crystal.polished = true;
+    return { ok: true, action: job.action, cost: job.cost,
+      crystal: commitCrystal(vault, crystal) };
+  }
+  if (job.action === "encaixe" || job.action === "quebra-engaste") {
+    const slot = crystal.slots[job.slotIndex];
+    if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
+    if (job.action === "quebra-engaste") {
+      if (!slot.socketed)
+        return fail("slot-vazio", "não tem nada encaixado aqui pra quebrar");
+      const broken = slot.socketed;
+      crystal.slots[job.slotIndex] = { hole: slot.hole, socketed: null };
+      return { ok: true, action: job.action, cost: job.cost, broken,
+        crystal: commitCrystal(vault, crystal) };
+    }
+    const kind = slot.hole === "o" ? "perola" : "gema";
+    const list = kind === "perola" ? vault.pearls : vault.gems;
+    const index = list.findIndex(item => item.uid === job.itemUid);
+    if (index < 0 || slot.letter || slot.socketed)
+      return fail("incompativel", "não deu pra encaixar: confere o espaço e a peça");
+    const [item] = list.splice(index, 1);
+    delete item.novo;
+    crystal.slots[job.slotIndex] = { hole: slot.hole, socketed: item };
+    return { ok: true, action: job.action, cost: job.cost, item,
+      crystal: commitCrystal(vault, crystal) };
+  }
   const check = canLapidate(crystal);
   if (!check.ok) return check;
   const counters = crystalModCounters(crystal);
@@ -716,7 +888,7 @@ export function buildFusionCylinder(vault,
   const crystals = [];
   for (const uid of crystalUids) {
     const crystal = vault.crystalItems.find(c => c.uid === uid);
-    if (!crystal || used.has(uid))
+    if (!crystal || used.has(uid) || crystalHostOf(vault, uid))
       return fail("indisponivel",
         "cristal aplicado, reservado ou fora do estoque não vira cilindro");
     if (crystal.quality !== quality)
@@ -851,6 +1023,9 @@ function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
       const result = applyRemoval(vault, entry.job, rng);
       if (!result.ok)
         vault.mat = (Number(vault.mat) || 0) + entry.job.cost;
+      if (entry.job.host?.type === "weapon")
+        queueReequip(vault, entry.job.host.weaponId,
+          entry.job.host.copyUid, entry.job.removedFrom);
       removals.push({ job: entry.job, ...result });
     } else if (entry.kind === "cilindro") {
       entry.cylinder.ready = true;
@@ -858,6 +1033,10 @@ function advanceLapidationQueue(vault, now = Date.now(), rng = Math.random) {
     } else {
       const { cylinder, job } = entry;
       cylinder.job = null;
+      for (const hostEntry of job.ingredientHosts || [])
+        if (hostEntry.host?.type === "weapon")
+          queueReequip(vault, hostEntry.host.weaponId,
+            hostEntry.host.copyUid, hostEntry.removedFrom);
       const child = normalizeCrystal(job.child, vault);
       if (!vault.crystalItems.some(c => c.uid === child.uid))
         vault.crystalItems.push(child);
@@ -1058,11 +1237,42 @@ export function transformFragment(vault, fragmentUid, kind) {
   return { ok: true, cost, fragment, item: granted.item };
 }
 
-export function polish(vault, uid) {
+// Ação instantânea no estoque vira trabalho com tempo quando o
+// cristal está equipado: o dono fica travado até terminar.
+function startEquippedJob(vault, found, action, slotIndex, cost,
+    options = {}) {
+  const executing = (vault.lapidationJobs || []).some(j => !j.waiting);
+  const slot = executing ? lapidationQueueSlot(vault)
+    : { ok: true, waiting: false };
+  if (!slot.ok) return slot;
+  const chargeError = charge(vault, cost);
+  if (chargeError) return chargeError;
+  const now = Number.isFinite(Number(options.now)) && options.now != null
+    ? Number(options.now) : Date.now();
+  const host = found.host;
+  const removedFrom = host?.type === "weapon"
+    ? stripCopyPlaces(vault, host.copyUid) : [];
+  const job = {
+    uid: nextLapidationJobUid(vault), crystalUid: found.crystal.uid,
+    action, slotIndex, waiting: slot.waiting, enqueuedAt: now,
+    durationMs: EQUIPPED_IMPROVE_MS,
+    startedAt: slot.waiting ? 0 : now,
+    readyAt: slot.waiting ? 0 : now + EQUIPPED_IMPROVE_MS, cost,
+    host, removedFrom, itemUid: options.itemUid || null
+  };
+  vault.lapidationJobs.push(job);
+  return { ok: true, queued: true, waiting: slot.waiting, cost,
+    durationMs: EQUIPPED_IMPROVE_MS, readyAt: job.readyAt, job,
+    crystal: found.crystal, host };
+}
+
+export function polish(vault, uid, options = {}) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
   const cost = LAPIDATION_COSTS.polimento[crystal.quality];
+  if (found.host)
+    return startEquippedJob(vault, found, "polimento", 0, cost, options);
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
   crystal.mods = { ...crystal.mods, polimento: true };
@@ -1072,10 +1282,23 @@ export function polish(vault, uid) {
 
 // ===== Engastar (definitivo) / quebrar engaste =====
 // Slot "o" aceita pérola, slot "-" aceita gema. Grátis (assumido).
-export function socket(vault, uid, slotIndex, itemUid) {
+export function socket(vault, uid, slotIndex, itemUid, options = {}) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
+  if (found.host) {
+    const slot0 = crystal.slots[slotIndex];
+    if (!slot0) return fail("slot-invalido", "esse espaço não existe neste cristal");
+    if (slot0.letter || slot0.socketed)
+      return fail("slot-ocupado", "esse espaço não está livre pra encaixar");
+    const kind0 = slot0.hole === "o" ? "perola" : "gema";
+    const list0 = kind0 === "perola" ? vault.pearls : vault.gems;
+    if (!list0.some(item => item.uid === itemUid))
+      return fail("nao-encontrado",
+        `essa ${kind0 === "gema" ? "gema" : "pérola"} não está no seu estoque`);
+    return startEquippedJob(vault, found, "encaixe", slotIndex, 0,
+      { ...options, itemUid });
+  }
   const slot = crystal.slots[slotIndex];
   if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (slot.letter)
@@ -1106,10 +1329,18 @@ export function unsocket() {
   return fail("engaste-definitivo",
     "engaste é definitivo: a peça não volta pro estoque. Pra liberar o furo, quebre a pérola/gema engastada — ela e a potência dela se perdem.");
 }
-export function breakSocketed(vault, uid, slotIndex) {
+export function breakSocketed(vault, uid, slotIndex, options = {}) {
   const found = findStockCrystal(vault, uid);
   if (!found.ok) return found;
   const { crystal } = found;
+  if (found.host) {
+    if (!crystal.slots[slotIndex])
+      return fail("slot-invalido", "esse espaço não existe neste cristal");
+    if (!crystal.slots[slotIndex].socketed)
+      return fail("slot-vazio", "não tem nada encaixado aqui pra quebrar");
+    return startEquippedJob(vault, found, "quebra-engaste",
+      slotIndex, 0, options);
+  }
   const slot = crystal.slots[slotIndex];
   if (!slot) return fail("slot-invalido", "esse espaço não existe neste cristal");
   if (!slot.socketed)
@@ -1479,6 +1710,7 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
   normalizeLapidationVault(vault);
   completeFusionCylinders(vault, now);
   const crystals = [];
+  const ingredientHosts = [];
   for (const uid of uids) {
     const found = findStockCrystal(vault, uid);
     if (!found.ok) return found;
@@ -1486,7 +1718,16 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
       return fail("com-engaste",
         "cristal com pérola/gema engastada não combina: quebre o engaste antes (a peça se perde)");
     crystals.push(found.crystal);
+    if (found.host) ingredientHosts.push({ crystalUid: uid,
+      host: found.host, removedFrom: [] });
   }
+  // Dois cristais do mesmo dono na mesma combinação: o dono
+  // trava uma vez só, mas sairiam dois trabalhos sobre ele.
+  const hostKeys = ingredientHosts.map(e => e.host.type === "mech"
+    ? `mech:${e.host.mechType}` : `weapon:${e.host.copyUid}`);
+  if (new Set(hostKeys).size !== hostKeys.length)
+    return fail("ocupado",
+      "dois cristais do mesmo mecha/arma na mesma combinação não dá: um de cada vez");
   const result = fusionPreview(crystals, path);
   if (!result.ok) return result;
   const ingredientQuality = crystals[0].quality;
@@ -1528,6 +1769,18 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
   vault.crystalItems = vault.crystalItems.filter(c => !uids.includes(c.uid));
+  // Ingrediente equipado sai do dono agora; o dono fica travado
+  // até a combinação terminar (arma fora das configurações).
+  for (const entry of ingredientHosts) {
+    const place = findCrystalPlace(vault, entry.crystalUid);
+    if (place) {
+      const at = place.list.findIndex(c => c.uid === entry.crystalUid);
+      if (at >= 0) place.list.splice(at, 1);
+    }
+    if (entry.host.type === "weapon")
+      entry.removedFrom = stripCopyPlaces(vault, entry.host.copyUid);
+  }
+  syncCrystalCounts(vault);
   const rule = CRYSTAL_QUALITY_RULE[result.quality];
   const inheritanceWeights = fusionInheritanceWeights(crystals);
   const potencies = Array.from({ length: rule.potencies },
@@ -1561,7 +1814,8 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null,
     ingredients: crystals.map(c => structuredClone(c)),
     child: crystal, divergent, inheritanceWeights,
     inheritanceChances: fusionPotencyChances(crystals),
-    preferredCylinderUid: slot.waiting ? (options.cylinderUid || null) : null
+    preferredCylinderUid: slot.waiting ? (options.cylinderUid || null) : null,
+    ingredientHosts
   };
   if (slot.waiting) vault.fusionQueue.push(job);
   else cylinder.job = job;

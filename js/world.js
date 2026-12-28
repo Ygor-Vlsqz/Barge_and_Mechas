@@ -221,6 +221,39 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
     const maxHp = Math.round(baseStats.hp * attrPctForLevel(level) * (1 + (mechBonus.hp || 0))
       * (level >= 2 ? (baseStats.configs?.[0]?.bonus?.hp || 1) : 1));
     const pilotMaxHp = Math.round(PMAX * (upgrades.fruitEffect === "perfeito" || upgrades.fruitEffect === "raro" ? 1.5 : 1));
+    // Instância de arma da cópia (bônus/fx/pente), reusada na
+    // montagem e na pistola própria do piloto.
+    const makeWeaponInst = e => {
+      const inst = Wep.createWeaponInstance(e.id);
+      if (Number.isInteger(e.slot) && e.slot >= 0) inst.slotIndex = e.slot;
+      if (e.copy) {
+        inst.copyUid = e.copy;
+        const bonus = upgrades.weaponCopyBonus?.[e.copy];
+        if (Number.isFinite(bonus)) inst.copyBonus = bonus;
+        const fx = upgrades.weaponCopyFx?.[e.copy];
+        if (fx) inst.crystalFx = fx;
+      }
+      const def = Wep.WEAPONS[e.id];
+      const magPct = (inst.crystalFx?.ranged?.mag || 0)
+        + (upgrades.crystalFx?.berloque?.ranged?.mag || 0)
+        + (def?.size === "X"
+          ? upgrades.crystalFx?.byMech?.[mechType]?.ranged?.mag || 0
+          : 0);
+      if (def && magPct > 0) {
+        inst.maxAmmo = Math.max(def.magSize + 1,
+          Math.round(def.magSize * (1 + magPct)));
+        inst.ammo = inst.maxAmmo;
+      }
+      return inst;
+    };
+    const pilotEntry = entry.pilotWeapon
+      && Wep.WEAPONS[entry.pilotWeapon.id]
+      ? { id: entry.pilotWeapon.id, copy: entry.pilotWeapon.copy || null }
+      : null;
+    const pilotWeapon = pilotEntry
+      && Wep.WEAPONS[pilotEntry.id].kind === "ranged"
+      && ["S", "P"].includes(Wep.WEAPONS[pilotEntry.id].size)
+      ? makeWeaponInst(pilotEntry) : null;
 
     return {
       id: entry.id,
@@ -259,49 +292,37 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
       input: {},
 
       weaponConfigIndex: 0,
+      pilotWeapon,
       inventory: sanitizeInventory(entry.vault, Wep),
       craftedWeapons: [],
       // Um loadout por configuração, montado no lobby; A tem a pistola reserva.
       loadouts: (baseStats.configs || [{}]).map((config, i) => {
         if (level < configUnlockLevel(config.letter)) {
           // Sem config ainda: só a pistola, no slot da config A.
-          return i === 0 && level < 2 ? [Wep.createWeaponInstance("blaster-a")] : [];
+          if (i === 0 && level < 2) {
+            const reserve = Wep.createWeaponInstance("blaster-a");
+            reserve.slotIndex = 0;
+            return [reserve];
+          }
+          return [];
         }
-        // Loadout novo: { id, copy: uid } (cópia única); antigo: string.
+        // Loadout novo: { id, copy: uid, slot } (posição fixa);
+        // antigo: string/sem slot = posição pela ordem.
         const entries = (Array.isArray(entry.loadouts?.[i]) ? entry.loadouts[i] : [])
-          .map(e => typeof e === "string" ? { id: e } : e)
-          .filter(e => e && Wep.WEAPONS[e.id]);
+          .map((e, at) => typeof e === "string" ? { id: e, slot: at }
+            : { ...e, slot: Number.isInteger(e?.slot) && e.slot >= 0 ? e.slot : at })
+          .filter(e => e && Wep.WEAPONS[e.id])
+          .sort((a, b) => a.slot - b.slot);
         const ids = entries.map(e => e.id);
         const seenCopies = new Set();
         const weapons = (Wep.canFitWeapons(ids, config) ? entries : [])
           .filter(e => !e.copy || (!seenCopies.has(e.copy) && seenCopies.add(e.copy)))
-          .map(e => {
-            const inst = Wep.createWeaponInstance(e.id);
-            if (e.copy) {
-              inst.copyUid = e.copy;
-              const bonus = entry.upgrades?.weaponCopyBonus?.[e.copy];
-              if (Number.isFinite(bonus)) inst.copyBonus = bonus;
-              const fx = entry.upgrades?.weaponCopyFx?.[e.copy];
-              if (fx) inst.crystalFx = fx;
-            }
-            // Pente maior (azul a / opaco e + berloque; exaltada usa
-            // os cristais do mecha): mínimo +1 bala, como diz a tabela.
-            {
-              const def = Wep.WEAPONS[e.id];
-              const magPct = (inst.crystalFx?.ranged?.mag || 0)
-                + (entry.upgrades?.crystalFx?.berloque?.ranged?.mag || 0)
-                + (def?.size === "X"
-                  ? entry.upgrades?.crystalFx?.byMech?.[mechType]?.ranged?.mag || 0
-                  : 0);
-              if (def && magPct > 0) {
-                inst.maxAmmo = Math.max(def.magSize + 1,
-                  Math.round(def.magSize * (1 + magPct)));
-                inst.ammo = inst.maxAmmo;
-              }
-            }
-            return inst;
-          });
-        if (i === 0 && !weapons.length) weapons.push(Wep.createWeaponInstance("blaster-a"));
+          .map(makeWeaponInst);
+        if (i === 0 && !weapons.length) {
+          const reserve = Wep.createWeaponInstance("blaster-a");
+          reserve.slotIndex = 0;
+          weapons.push(reserve);
+        }
         return weapons;
       }),
       furyHive: 0,
@@ -367,17 +388,19 @@ export function startManualReload(ctx, player, index) {
   inst.reloadTotal = 0;
   return true;
 }
-// Pistola do piloto (Ygor 2026-12-26): a pistola (S/P de tiro) que o
-// mecha tinha equipada na config ativa; se não tinha nenhuma, Blaster
-// Alpha padrão (escolha entre as duas opções que ele deu).
+// Pistola própria do piloto (Ygor 2026-12-28): equipada na área
+// Piloto do lobby, vale ao ejetar sem depender da montagem. Sem
+// pistola equipada (ou save/cliente antigo), Blaster Alpha padrão.
 export function pilotWeaponOf(ctx, player) {
-  const equipped = activeWeapons(player).find(inst => {
-    const def = ctx.Wep.WEAPONS[inst.id];
-    return def && def.kind === "ranged" && (def.size === "S" || def.size === "P");
-  });
-  if (equipped) { player.pilot.weapon = equipped; return equipped; }
+  const own = player.pilotWeapon;
+  const def = own && ctx.Wep.WEAPONS[own.id];
+  if (def && def.kind === "ranged" && (def.size === "S" || def.size === "P")) {
+    player.pilot.weapon = own;
+    return own;
+  }
   if (!player.pilot.weapon || player.pilot.weapon.id !== "blaster-a"
-    || activeWeapons(player).includes(player.pilot.weapon))
+    || activeWeapons(player).includes(player.pilot.weapon)
+    || player.pilot.weapon === own)
     player.pilot.weapon = ctx.Wep.createWeaponInstance("blaster-a");
   return player.pilot.weapon;
 }
@@ -386,6 +409,7 @@ export function pilotWeaponOf(ctx, player) {
 // tiro, senão melee. Piloto idem pelo modo. player.meleeMode é gravado
 // do input em updatePlayer.
 export function currentWeaponKindOf(ctx, player) {
+  if (player.mode === "pilot") return "ranged"; // pistola própria
   if (player.meleeMode) return "melee";
   const kinds = activeWeapons(player).map(inst => ctx.Wep.WEAPONS[inst.id]?.kind);
   if (kinds.includes("ranged")) return "ranged";
@@ -491,8 +515,15 @@ export function updateWorld(ctx, dt) {
       if (job.readyAt > now) return true;
       const config = (MECHS[player.mechType] || MECHS.Watcher).configs[job.configIndex];
       const loadout = player.loadouts[job.configIndex] || (player.loadouts[job.configIndex] = []);
-      if (config && Wep.canFitWeapons([...loadout.map(w => w.id), job.weaponId], config))
-        loadout.push(Wep.createWeaponInstance(job.weaponId));
+      if (config && Wep.canFitWeapons([...loadout.map(w => w.id), job.weaponId], config)) {
+        const inst = Wep.createWeaponInstance(job.weaponId);
+        const taken = new Set(loadout.map((w, at) =>
+          Number.isInteger(w.slotIndex) ? w.slotIndex : at));
+        inst.slotIndex = 0;
+        while (taken.has(inst.slotIndex)) inst.slotIndex++;
+        loadout.push(inst);
+        loadout.sort((a, b) => (a.slotIndex ?? 0) - (b.slotIndex ?? 0));
+      }
       player.craftedWeapons.push(job.weaponId);
       say(`🛠️ ${Wep.WEAPONS[job.weaponId]?.name || job.weaponId} pronta!`, "#38bdf8");
       for (const barge of G.barges) barge.novelty = true;
@@ -1122,8 +1153,8 @@ function updatePlayer(ctx, player, dt) {
       }
     }
   } else if (!inMecha) {
-    // Piloto a pé atira com a pistola dele (a do mecha ou Blaster
-    // Alpha padrão): dano/cadência/velocidade/pente da arma.
+    // Piloto a pé atira com a pistola própria dele (ou Blaster
+    // Alpha padrão sem nenhuma equipada): dano/cadência/velocidade/pente da arma.
     const inst = pilotWeaponOf(ctx, player);
     const def = ctx.Wep.WEAPONS[inst.id];
     inst.cooldown = Math.max(0, (inst.cooldown || 0) - dt);
@@ -4504,8 +4535,13 @@ export function accelerateCraft(ctx, player) {
 }
 export function unequipWeapon(ctx, player, configIndex, slotIndex) {
   const loadout = player.loadouts[configIndex];
-  if (!loadout || !loadout[slotIndex]) return false;
-  loadout.splice(slotIndex, 1);
+  if (!loadout) return false;
+  // slotIndex é a POSIÇÃO fixa; cliente antigo mandava o índice da
+  // lista, que coincide quando não há vaga antes.
+  let at = loadout.findIndex(w => w.slotIndex === slotIndex);
+  if (at < 0) at = slotIndex;
+  if (!loadout[at]) return false;
+  loadout.splice(at, 1); // as outras ficam nas posições delas
   return true;
 }
 
@@ -4812,7 +4848,7 @@ export function pack(ctx) {
             : 0
         };
       }),
-      loadouts: (player.loadouts || []).map(loadout => loadout.map(w => w.id)),
+      loadouts: (player.loadouts || []).map(loadout => loadout.map((w, at) => ({ id: w.id, slot: Number.isInteger(w.slotIndex) ? w.slotIndex : at }))),
       unlockedBlueprints: player.inventory.unlockedWeapons, inventory: player.inventory
     })),
 

@@ -29,7 +29,14 @@ export const MENU_HELP = {
       { t: "O que é", b: "Aqui você monta o conjunto de armas do mecha escolhido: o que ele leva pra expedição." },
       { t: "Equipar e tirar", b: "Toque no + pra equipar uma arma que caiba naquela montagem. Pra tirar, toque em Remover embaixo da arma." },
       { t: "Várias montagens", b: "Cada mecha tem montagens A, B, Y e X, que liberam conforme o mecha sobe de nível. A selecionada é a que vale." },
-      { t: "A pistola do piloto", b: "A linha 🔫 Piloto mostra a arma que você usa a pé, fora do mecha. Sem nenhuma equipada, vai a Blaster Alpha padrão." },
+      { t: "Posições fixas", b: "Cada arma tem a posição dela: tirou a da posição 1, ela fica vaga e a da 2 continua na 2. Toque no + da vaga pra equipar nela." },
+    ],
+  },
+  piloto: {
+    title: "🔫 Piloto",
+    cards: [
+      { t: "A pistola dele", b: "O piloto tem uma pistola própria: é ela que você usa a pé, fora do mecha, sem depender da montagem." },
+      { t: "Trocar", b: "Escolha uma pistola pequena de tiro do cofre e toque em Equipar no piloto. Sem nenhuma equipada, vai a Blaster Alpha padrão." },
     ],
   },
   arsenal: {
