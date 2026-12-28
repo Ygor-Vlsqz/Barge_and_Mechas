@@ -92,13 +92,15 @@ export const glandLabel = raw => {
 
 // Peça nova já no formato atual. Evoluída nasce com top sorteado;
 // as outras qualidades não têm top.
-export function makeGland(vault, quality, rng = Math.random, type = null) {
+export function makeGland(vault, quality, rng = Math.random, type = null, top = null) {
   const q = GLAND_QUALITIES.includes(quality) ? quality : "apatica";
   return {
     uid: nextGlandUid(vault),
     type: GLAND_TYPES.includes(type) ? type : pick(GLAND_TYPES, rng),
     quality: q,
-    top: q === "evoluida" ? pick(GLAND_TOPS, rng) : null,
+    top: q === "evoluida" || q === "hologenica"
+      ? (GLAND_TOPS.includes(top) ? top : q === "evoluida" ? pick(GLAND_TOPS, rng) : null)
+      : null,
     ...(q === "mutagenica" ? { focus: pick(GLAND_FOCUSES, rng) } : {}),
   };
 }
@@ -164,6 +166,19 @@ export function grantGland(vault, quality, rng = Math.random) {
   vault.glandItems.push(gland);
   syncGlandCounts(vault);
   return gland;
+}
+// Dev (Ygor 2026-12-28): gera glândula específica direto no cofre,
+// tipo/qualidade/top escolhidos, sem sorteio de identidade.
+export function grantSpecificGland(vault, { type, quality, top = null, qty = 1 } = {}, rng = Math.random) {
+  if (!Array.isArray(vault.glandItems)) vault.glandItems = [];
+  const n = Math.max(1, Math.min(99, Math.floor(Number(qty) || 1)));
+  const made = [];
+  for (let i = 0; i < n; i++) {
+    const gland = makeGland(vault, quality, rng, type, top);
+    vault.glandItems.push(gland); made.push(gland);
+  }
+  syncGlandCounts(vault);
+  return made;
 }
 // Devolve peças pro estoque (desmanche de arma, fila cancelada):
 // a peça volta como ela é, sem ressortear tipo/top.

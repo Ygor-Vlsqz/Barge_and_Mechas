@@ -565,6 +565,27 @@ export function grantCrystal(vault, quality, rng = Math.random) {
   return crystal;
 }
 
+// Dev (Ygor 2026-12-28): cristal específico direto no cofre — cor,
+// forma e qualidade escolhidas; todas as potências na forma pedida,
+// valores sorteados na faixa da qualidade como num drop.
+export function grantSpecificCrystal(vault, { color, letter, quality, qty = 1 } = {}, rng = Math.random) {
+  normalizeVaultCrystals(vault, rng);
+  const q = CRYSTAL_QUALITIES.includes(quality) ? quality : "aspero";
+  const c = CRYSTAL_COLORS[color] ? color : pick(colorsForQuality(q), rng);
+  const l = POTENCY_LETTERS.includes(letter) ? letter : "a";
+  const rule = CRYSTAL_QUALITY_RULE[q];
+  const n = Math.max(1, Math.min(99, Math.floor(Number(qty) || 1)));
+  const made = [];
+  for (let i = 0; i < n; i++) {
+    const potencies = Array.from({ length: rule.potencies }, () => l);
+    const crystal = { uid: nextCrystalUid(vault), color: c, quality: q,
+      potencies, slots: potencies.map(x => ({ letter: x, pct: rollPotencyPct(q, rng) })),
+      powerMult: 1, mods: {}, revealed: true, novo: true };
+    vault.crystalItems.push(crystal); made.push(crystal);
+  }
+  syncCrystalCounts(vault);
+  return made;
+}
 // Escolha por grupo (cor+qualidade): lista de chaves "cor|qualidade".
 export function crystalGroupSelectionOk(selected, vault, capacity = 3) {
   if (!Array.isArray(selected) || selected.length > capacity) return false;

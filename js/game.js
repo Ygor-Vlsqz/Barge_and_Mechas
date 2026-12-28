@@ -39,7 +39,7 @@ import {
 } from "./arsenal.js";
 import {
   CRYSTAL_COLORS, CRYSTAL_COLOR_ORDER, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL,
-  normalizeCrystal, normalizeVaultCrystals, grantCrystal,
+  normalizeCrystal, normalizeVaultCrystals, grantCrystal, grantSpecificCrystal, POTENCY_LETTERS, POTENCY_GLYPHS,
   crystalLabel, crystalPotenciesText, crystalCount, pendingRevealCrystals,
   crystalModsText, listAvailableCrystals, availableCrystals, groupCrystals,
   crystalSelectionOk, crystalMatchesSearch,
@@ -107,7 +107,7 @@ import {
 import {
   GLAND_TYPES, GLAND_TYPE_LABEL, GLAND_QUALITIES, GLAND_QUALITY_LABEL,
   GLAND_QUALITY_PLURAL, GLAND_MECH_EFFECT, glandLabel, glandQualityOf,
-  migrateLegacyGlands, grantGland, takeGlands, takeGlandOfQuality,
+  migrateLegacyGlands, grantGland, grantSpecificGland, GLAND_TOPS, GLAND_TOP_LABEL, takeGlands, takeGlandOfQuality,
   glandCountsByType, syncGlandCounts, normalizeMechGlands, mechGlandsOf,
   glandCapacityForMech, canApplyGland, applyGlandToMech,
   finishGlandRemoval, glandUpgradeState, GLAND_REMOVAL_MS,
@@ -6107,6 +6107,12 @@ function buildDev() {
     }
     .dev-btn:active { filter: brightness(0.9); }
     .dev-btn.danger { background: #ef4444; }
+    .dev-selects { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+    .dev-selects select, .dev-selects input {
+      flex: 1 1 30%; min-width: 0; padding: 7px; border-radius: 8px;
+      background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.18);
+      font-size: 13px;
+    }
 
     .dev-close-mobile {
       display: none;
@@ -6273,6 +6279,66 @@ function buildDev() {
         grp.appendChild(btn);
       }
     }
+    dropdown.appendChild(grp);
+  }
+
+  // Geradores específicos (dev): glândula e cristal escolhidos.
+  {
+    const grp = document.createElement("div"); grp.className = "dev-group";
+    const title = document.createElement("div"); title.className = "dev-group-title";
+    title.textContent = "🧬 Gerar específico (cofre)"; grp.appendChild(title);
+    const mkSelect = (options, label) => {
+      const sel = document.createElement("select"); sel.setAttribute("aria-label", label);
+      for (const [value, text] of options) {
+        const opt = document.createElement("option");
+        opt.value = value; opt.textContent = text; sel.appendChild(opt);
+      }
+      return sel;
+    };
+    const mkQty = () => {
+      const input = document.createElement("input");
+      input.type = "number"; input.min = "1"; input.max = "99"; input.value = "1";
+      input.setAttribute("aria-label", "Quantidade"); return input;
+    };
+    const refresh = () => { saveVault(); completeCraftQueue(); refreshLobbyMechs();
+      if (!$("vault").classList.contains("hide")) renderVault();
+      if (!$("biolab").classList.contains("hide")) renderBiolab(); };
+    const gType = mkSelect(GLAND_TYPES.map(t => [t, GLAND_TYPE_LABEL[t]]), "Tipo da glândula");
+    const gQuality = mkSelect([
+      ["apatica", "apática"], ["mutagenica", "mutagênica"],
+      ...GLAND_TOPS.map(t => [`evoluida:${t}`, `evoluída ${GLAND_TOP_LABEL[t]}`]),
+      ...GLAND_TOPS.map(t => [`hologenica:${t}`, `hologênica ${GLAND_TOP_LABEL[t]}`]),
+    ], "Qualidade da glândula");
+    const gQty = mkQty();
+    const gRow = document.createElement("div"); gRow.className = "dev-selects";
+    gRow.append(gType, gQuality, gQty); grp.appendChild(gRow);
+    const gBtn = document.createElement("button"); gBtn.className = "dev-btn";
+    gBtn.textContent = "🧬 Gerar glândula";
+    gBtn.onclick = () => {
+      const [quality, top] = gQuality.value.split(":");
+      const made = grantSpecificGland(vault,
+        { type: gType.value, quality, top: top || null, qty: gQty.value });
+      refresh();
+      log(`🛠️ DEV: ${made.length}× glândula ${glandLabel(made[0])} no cofre`, "#c084fc");
+    };
+    grp.appendChild(gBtn);
+    const cColor = mkSelect(CRYSTAL_COLOR_ORDER.map(c =>
+      [c, `${CRYSTAL_COLORS[c].emoji} ${CRYSTAL_COLORS[c].label}`]), "Cor do cristal");
+    const cShape = mkSelect(POTENCY_LETTERS.map(l => [l, POTENCY_GLYPHS[l]]), "Forma do cristal");
+    const cQuality = mkSelect(CRYSTAL_QUALITIES.map(q =>
+      [q, CRYSTAL_QUALITY_LABEL[q]]), "Qualidade do cristal");
+    const cQty = mkQty();
+    const cRow = document.createElement("div"); cRow.className = "dev-selects";
+    cRow.append(cColor, cShape, cQuality, cQty); grp.appendChild(cRow);
+    const cBtn = document.createElement("button"); cBtn.className = "dev-btn";
+    cBtn.textContent = "💎 Gerar cristal";
+    cBtn.onclick = () => {
+      const made = grantSpecificCrystal(vault,
+        { color: cColor.value, letter: cShape.value, quality: cQuality.value, qty: cQty.value });
+      refresh();
+      log(`🛠️ DEV: ${made.length}× cristal ${crystalLabel(made[0])} ${POTENCY_GLYPHS[cShape.value]} no cofre`, "#c084fc");
+    };
+    grp.appendChild(cBtn);
     dropdown.appendChild(grp);
   }
 
