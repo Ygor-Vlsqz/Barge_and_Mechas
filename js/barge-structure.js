@@ -12,7 +12,12 @@
 
 export const BARGE_W = 5; // footprint: x de -2..2
 export const BARGE_D = 9; // footprint: y de -4..4 (pontas da barca)
-export const BARGE_TOP_Z = 3; // camadas 0..2 + topo da peça
+// A construção senta EM CIMA do chão (Z0), não dentro dele (Ygor
+// 2026-12-27): a camada 0 da estrutura desenha um nível acima do tile
+// do chão. BARGE_PIECES guarda a camada crua do JSON (0..2);
+// bargePiecesAt entrega a camada de mundo (base + crua).
+export const BARGE_BASE_Z = 1;
+export const BARGE_TOP_Z = BARGE_BASE_Z + 3; // base + camadas 0..2 + topo
 // Bloco interativo central (block em dx 0, dy -1): é o terminal.
 export const BARGE_TERMINAL = { dx: 0, dy: -1 };
 
@@ -44,7 +49,8 @@ export const BARGE_PIECES = RAW.map(([dx, dy, z, base, dir, interactive]) => ({
 // Peças em coordenadas de mundo (centro de cada bloco) pra uma barcaça.
 export function bargePiecesAt(barge) {
   return BARGE_PIECES.map(piece => ({
-    ...piece, x: barge.x + piece.dx, y: barge.y + piece.dy
+    ...piece, x: barge.x + piece.dx, y: barge.y + piece.dy,
+    z: BARGE_BASE_Z + piece.z
   }));
 }
 

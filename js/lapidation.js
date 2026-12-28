@@ -6,19 +6,23 @@
 // Regras do design:
 // - perfuração (máx. 2): remove a potência escolhida e abre um
 //   furo "o" (encaixa pérola). NÃO cria pérola nem gema na hora —
-//   são coisas separadas (Ygor 2026-12-26);
-// - parte removida (Ygor 2026-12-26): potência tirada por
-//   perfuração, purificação ou refino-removendo NÃO é descartada:
-//   vira um fragmento guardado no estoque (vault.crystalFragments),
-//   herdando cor/qualidade/forma/força do cristal de onde saiu.
-//   Na aba de partes da lapidação, o fragmento é transformado em
-//   pérola (redondinha, encaixa no furo "o" e no berloque) ou gema
-//   (corte radiante, encaixa no espaço "-"), pagando o custo de
-//   transformarParte. É essa a origem de pérola/gema;
-// - purificação (máx. 2): remove a potência (vira fragmento, acima),
-//   slot vira "-" e as outras ficam +5% melhores;
-// - refino: amplia +5% ou remove outra potência; purificação+refino
-//   somam no máximo +15% no total;
+//   são coisas separadas (Ygor 2026-12-26). Perfurar NÃO amplifica
+//   as que sobram;
+// - parte removida (Ygor 2026-12-26/27): potência tirada por
+//   PERFURAÇÃO vira um fragmento guardado no estoque
+//   (vault.crystalFragments), herdando cor/qualidade/forma e a
+//   força que tinha no momento da perfuração (ex.: perfurou depois
+//   de purificar 2×, a parte vale 50%). Na aba de partes, o
+//   fragmento vira pérola (redondinha, encaixa no furo "o" e no
+//   berloque) ou gema (corte radiante, encaixa no espaço "-"),
+//   pagando transformarParte. É essa a origem de pérola/gema;
+// - purificação (máx. 2, Ygor 2026-12-27): remove a potência e ela
+//   é PERDIDA pra sempre — não vira parte removida. Slot vira "-"
+//   (encaixa gema) e cada purificação soma +10 pontos percentuais
+//   à força das que sobram (rutilado 30% → 40% → 50%). É a única
+//   ação de retirar perdendo e amplificando: o "refinar removendo"
+//   saiu por ser a mesma coisa. Cristal antigo com ampliação de
+//   refino avulso mantém o bônus legado (crystals.js);
 // - slot "o" aceita pérola, slot "-" aceita gema;
 // - polimento: +30% e trava modificações pra sempre;
 // - fusão: 3 da mesma cor viram a qualidade seguinte; 3 perfeitos de
@@ -50,7 +54,7 @@ import {
   CRYSTAL_COLORS, CRYSTAL_QUALITIES, CRYSTAL_QUALITY_LABEL, CRYSTAL_QUALITY_RULE,
   POTENCY_LETTERS, POTENCY_CONTEXTS, colorsForQuality,
   normalizeCrystal, normalizeSocketedItem, normalizeVaultCrystals,
-  crystalModCounters, crystalBonusPct, deriveCrystalPowerMult,
+  crystalModCounters, deriveCrystalPowerMult,
   nextCrystalUid, syncCrystalCounts, usedCrystalUids,
   LAPIDATION_BONUS_CAP_PCT
 } from "./crystals.js";
@@ -61,7 +65,6 @@ import {
 export const LAPIDATION_COSTS = {
   perfuracao: { aspero: 30, perfeito: 60, rutilado: 120 },
   purificacao: { aspero: 25, perfeito: 50, rutilado: 100 },
-  refino: { aspero: 20, perfeito: 40, rutilado: 80 },
   polimento: { aspero: 50, perfeito: 100, rutilado: 200 },
   fusao: { aspero: 40, perfeito: 90, rutilado: 150 }, // rutilado: só mistura de 2 (tinta), custo assumido
   // Transformar parte removida em pérola/gema (assumido, Ygor ainda
@@ -154,13 +157,15 @@ export function normalizeCrystalFragment(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (!CRYSTAL_COLORS[raw.color] || !CRYSTAL_QUALITIES.includes(raw.quality)
     || !POTENCY_LETTERS.includes(raw.letter)) return null;
-  return {
+  const fragment = {
     uid: typeof raw.uid === "string" && raw.uid ? raw.uid : null,
     color: raw.color, quality: raw.quality, letter: raw.letter,
     powerMult: Number(raw.powerMult) > 0 ? Number(raw.powerMult) : 1,
     origin: typeof raw.origin === "string" ? raw.origin : null,
     fromCrystalUid: typeof raw.fromCrystalUid === "string" ? raw.fromCrystalUid : null
   };
+  if (raw.novo === true) fragment.novo = true;
+  return fragment;
 }
 function nextFragmentUid(vault, seen = new Set()) {
   let uid;
@@ -176,9 +181,10 @@ function stashRemovedPotency(vault, crystal, letter, origin) {
     uid: nextFragmentUid(vault), color: crystal.color,
     quality: crystal.quality, letter,
     powerMult: deriveCrystalPowerMult(crystal),
-    origin, fromCrystalUid: crystal.uid
+    origin, fromCrystalUid: crystal.uid, novo: true
   };
-  vault.crystalFragments.push(fragment);
+  // Parte recém-removida aparece primeiro na aba (Ygor 2026-12-27).
+  vault.crystalFragments.unshift(fragment);
   return fragment;
 }
 
@@ -243,7 +249,7 @@ function letterSlot(crystal, slotIndex) {
   return { ok: true, slot };
 }
 
-// ===== Perfuração / purificação / refino / polimento =====
+// ===== Perfuração / purificação / polimento =====
 // Perfurar: remove a potência e abre o furo redondo "o". Não nasce
 // pérola/gema daqui (coisas separadas): a potência removida fica
 // guardada como fragmento pra transformar depois na aba de partes.
@@ -278,9 +284,12 @@ export function grantSocketedItem(vault, { kind, color, quality, letter, powerMu
   normalizeLapidationVault(vault);
   const item = {
     uid: nextItemUid(vault, kind), kind, color, quality, letter,
-    powerMult: Number(powerMult) > 0 ? Number(powerMult) : 1
+    powerMult: Number(powerMult) > 0 ? Number(powerMult) : 1,
+    novo: true
   };
-  (kind === "perola" ? vault.pearls : vault.gems).push(item);
+  // Pérola/gema recém-criada entra no início do estoque, pra
+  // aparecer de primeira na grade de encaixe (Ygor 2026-12-27).
+  (kind === "perola" ? vault.pearls : vault.gems).unshift(item);
   return { ok: true, item };
 }
 
@@ -297,10 +306,12 @@ export function purify(vault, uid, slotIndex) {
   const cost = LAPIDATION_COSTS.purificacao[crystal.quality];
   const chargeError = charge(vault, cost);
   if (chargeError) return chargeError;
-  const fragment = stashRemovedPotency(vault, crystal, target.slot.letter, "purificacao");
+  // Potência purificada é perdida pra sempre (Ygor 2026-12-27):
+  // nada vai pra aba de partes removidas.
+  const lostLetter = target.slot.letter;
   crystal.slots[slotIndex] = { hole: "-", socketed: null };
   crystal.mods = { ...crystal.mods, purificacao: counters.purificacao + 1 };
-  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
+  return { ok: true, cost, lostLetter, crystal: commitCrystal(vault, crystal) };
 }
 
 // ===== Aba de partes: fragmento vira pérola ou gema =====
@@ -330,50 +341,6 @@ export function transformFragment(vault, fragmentUid, kind) {
     return granted;
   }
   return { ok: true, cost, fragment, item: granted.item };
-}
-
-// refine(vault, uid, { mode: "amplify" }) ou
-// refine(vault, uid, { mode: "remove", slotIndex }).
-export function refine(vault, uid, { mode, slotIndex } = {}) {
-  if (mode !== "amplify" && mode !== "remove")
-    return fail("modo-invalido", `refino é "amplify" ou "remove", não "${mode}"`);
-  const found = findStockCrystal(vault, uid);
-  if (!found.ok) return found;
-  const { crystal } = found;
-  const counters = crystalModCounters(crystal);
-  if (mode === "amplify" && crystalBonusPct(crystal) >= LAPIDATION_LIMITS.bonusCapPct)
-    return fail("teto-bonus",
-      `as potências já estão no máximo de +${LAPIDATION_LIMITS.bonusCapPct}% de melhora`);
-  let removeLetter = null;
-  if (mode === "remove") {
-    if (counters.purificacao >= LAPIDATION_LIMITS.purificacao)
-      return fail("limite-purificacao",
-        "esse cristal já foi purificado o máximo de vezes");
-    const target = letterSlot(crystal, slotIndex);
-    if (!target.ok) return target;
-    removeLetter = target.slot.letter;
-  }
-  const cost = LAPIDATION_COSTS.refino[crystal.quality];
-  const chargeError = charge(vault, cost);
-  if (chargeError) return chargeError;
-  let fragment = null;
-  if (mode === "amplify") {
-    crystal.mods = {
-      ...crystal.mods,
-      refino: counters.refino + 1,
-      refinoAmplificacoes: counters.refinoAmplificacoes + 1
-    };
-  } else {
-    fragment = stashRemovedPotency(vault, crystal, removeLetter, "refino");
-    crystal.slots[slotIndex] = { hole: "-", socketed: null };
-    crystal.mods = {
-      ...crystal.mods,
-      refino: counters.refino + 1,
-      refinoAmplificacoes: counters.refinoAmplificacoes,
-      purificacao: counters.purificacao + 1
-    };
-  }
-  return { ok: true, cost, fragment, crystal: commitCrystal(vault, crystal) };
 }
 
 export function polish(vault, uid) {
@@ -412,6 +379,7 @@ export function socket(vault, uid, slotIndex, itemUid) {
     return fail("nao-encontrado", `essa ${kind === "gema" ? "gema" : "pérola"} não está no seu estoque`);
   }
   const [item] = list.splice(index, 1);
+  delete item.novo; // encaixou: já viu, não é mais novidade
   crystal.slots[slotIndex] = { hole: slot.hole, socketed: item };
   return { ok: true, cost: 0, crystal: commitCrystal(vault, crystal), item };
 }
@@ -425,6 +393,7 @@ export function unsocket(vault, uid, slotIndex) {
   if (!slot.socketed)
     return fail("slot-vazio", "não tem nada encaixado aqui pra tirar");
   const item = slot.socketed;
+  delete item.novo;
   crystal.slots[slotIndex] = { hole: slot.hole, socketed: null };
   (item.kind === "perola" ? vault.pearls : vault.gems).push(item);
   return { ok: true, cost: 0, crystal: commitCrystal(vault, crystal), item };
@@ -441,7 +410,14 @@ export const PAINT_MIX = {
 };
 export const paintMixColor = (a, b) =>
   PAINT_MIX[[a, b].sort().join("+")] || null;
-export const FUSION_PATH_SIZE = { subir: 3, misturar: 3, tinta: 2 };
+// Três funções com nomes próprios (Ygor 2026-12-27): Fusão (2,
+// tinta), Junção (3 cores perfeitas -> variante) e Ascendência
+// (3 iguais, mesma cor e qualidade -> qualidade maior).
+// "subir"/"misturar"/"melhoria" são nomes internos antigos de
+// ascendência/junção, aceitos como apelido.
+export const FUSION_PATH_SIZE = { ascendencia: 3, melhoria: 3, juncao: 3, subir: 3, misturar: 3, tinta: 2 };
+export const FUSION_PATH_KIND = { ascendencia: "subir", melhoria: "subir", juncao: "misturar",
+  subir: "subir", misturar: "misturar", tinta: "tinta" };
 // Qualidades permitidas por caminho (Ygor 2026-12-26): Fusão (2,
 // tinta) aceita áspero, perfeito e rutilado — sai na mesma
 // qualidade dos pais. Junção (3) aceita áspero e perfeito —
@@ -465,10 +441,10 @@ function fusionResult(crystals) {
   }
   const [first] = crystals;
   if (crystals.some(c => c.quality !== first.quality))
-    return fail("qualidades-diferentes", "junção pede 3 cristais da mesma qualidade");
+    return fail("qualidades-diferentes", "junção e ascendência pedem 3 cristais da mesma qualidade");
   if (!JUNCTION_QUALITIES.includes(first.quality))
     return fail("qualidade-maxima",
-      "junção aceita cristal áspero ou perfeito: rutilado já é a qualidade máxima, use a fusão de 2 com ele");
+      "junção e ascendência aceitam cristal áspero ou perfeito: rutilado já é a qualidade máxima, use a fusão de 2 com ele");
   const colors = crystals.map(c => c.color);
   if (colors.every(color => color === first.color)) {
     const next = CRYSTAL_QUALITIES[CRYSTAL_QUALITIES.indexOf(first.quality) + 1];
@@ -492,12 +468,12 @@ function fusionResult(crystals) {
     "combinação sem fusão: precisa ser 3 quentes, 3 frias, 3 primárias ou 3 secundárias");
 }
 
-// Prévia da fusão (Ygor 2026-12-26): dois caminhos claros na tela —
-// "subir" (3 da mesma cor → mesma cor, qualidade acima) e "misturar"
-// (3 perfeitos de cores diferentes → tipo novo rutilado: Obsidiana/
-// Opala/Ágata/Opaco). A prévia diz o que SAI antes de confirmar, e
-// fusionCandidates filtra quem combina com o que já foi escolhido,
-// pra lista só mostrar cristal combinável.
+// Prévia das três funções: Ascendência (3 iguais → mesma cor,
+// qualidade acima), Junção (3 perfeitos de cores que combinam →
+// variante rutilada: Obsidiana/Opala/Ágata/Opaco) e Fusão (2 como
+// tinta). A prévia diz o que SAI antes de confirmar, e
+// fusionCandidates filtra quem combina com o que já foi escolhido
+// dentro da função aberta.
 export function fusionPreview(crystals, path = null) {
   if (!Array.isArray(crystals) || ![2, 3].includes(crystals.length))
     return fail("quantidade-invalida", "juntar pede 3 cristais, ou 2 pra misturar como tinta");
@@ -505,12 +481,12 @@ export function fusionPreview(crystals, path = null) {
   if (!result.ok) return result;
   const kind = crystals.length === 2 ? "tinta"
     : crystals.every(c => c.color === crystals[0].color) ? "subir" : "misturar";
-  if (path && path !== kind)
+  if (path && FUSION_PATH_KIND[path] !== kind)
     return fail("caminho-errado", kind === "tinta"
-      ? "2 primárias diferentes é misturar como tinta"
+      ? "2 primárias diferentes é a fusão como tinta"
       : kind === "subir"
-        ? "3 da mesma cor é subir qualidade, não misturar"
-        : "cores diferentes é misturar, não subir qualidade");
+        ? "3 iguais é ascendência, não junção"
+        : "cores diferentes é junção, não ascendência");
   return { ...result, kind,
     label: `${CRYSTAL_COLORS[result.color].label} ${CRYSTAL_QUALITY_LABEL[result.quality]}` };
 }
@@ -523,6 +499,22 @@ export function fusionEligible(crystal) {
     && !c.slots.some(slot => slot.socketed);
 }
 
+
+// Ascendência (Ygor 2026-12-27): a grade só mostra quem está
+// apto — cristal de um tipo (cor + qualidade) do qual o jogador
+// tem 3 ou mais disponíveis (contando os já escolhidos). Tipo
+// com só 2 nem aparece, desde a abertura da tela.
+export function ascensionAptPool(selected, pool) {
+  const counts = new Map();
+  for (const c of [...(selected || []), ...(pool || [])]) {
+    const key = `${c.color}|${c.quality}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return (pool || []).filter(c =>
+    JUNCTION_QUALITIES.includes(c.quality)
+    && (counts.get(`${c.color}|${c.quality}`) || 0) >= 3);
+}
+
 // Quem combina com os já escolhidos (0, 1 ou 2) num caminho: só
 // entra quem ainda permite fechar um trio válido com o estoque que
 // sobra. É o filtro da lista — clicou num, o resto some.
@@ -531,8 +523,9 @@ export function fusionCandidates(selected, available, path = null) {
   const target = FUSION_PATH_SIZE[path] || 3;
   if (sel.length >= target) return [];
   const selUids = new Set(sel.map(c => c.uid));
-  const pool = (available || []).map(c => normalizeCrystal(c))
+  let pool = (available || []).map(c => normalizeCrystal(c))
     .filter(c => !selUids.has(c.uid) && fusionEligible(c));
+  if (FUSION_PATH_KIND[path] === "subir") pool = ascensionAptPool(sel, pool);
   // Completar só depende de cor/qualidade: representantes por tipo,
   // com contagem, pra não varrer o estoque inteiro a cada clique.
   const types = new Map();
@@ -601,12 +594,12 @@ export function fusionOutcomes(selected, available, path = null) {
 // junção o jogador digita o que quer CRIAR e a lista mostra os
 // ingredientes que levam àquilo — "verde" na fusão (tinta) mostra
 // azuis e amarelos, "laranja" mostra vermelhos e amarelos,
-// "Obsidiana" na junção de misturar mostra as cores quentes; e
+// "Obsidiana" na junção mostra as cores quentes; e
 // depois de clicar numa peça, só sobra quem ainda fecha AQUELE
 // resultado com os já escolhidos. Vale pra todo resultado: cor
 // (com ou sem acento) e, se digitar, qualidade do cristal que sai
 // ("verde rutilado" = azul+amarelo rutilados; "azul perfeito" na
-// junção de subir = 3 azuis ásperos). Só qualidade ("rutilado")
+// ascendência = 3 azuis ásperos). Só qualidade ("rutilado")
 // também funciona. Sem cor nem qualidade na busca, devolve null e
 // a tela cai na busca comum (nome/potência) sobre os combináveis.
 const foldFusionText = text => String(text || "").toLowerCase()
@@ -641,8 +634,9 @@ export function fusionCandidatesForResult(selected, available, path, desired) {
   const target = FUSION_PATH_SIZE[path] || 3;
   if (sel.length >= target) return [];
   const selUids = new Set(sel.map(c => c.uid));
-  const pool = (available || []).map(c => normalizeCrystal(c))
+  let pool = (available || []).map(c => normalizeCrystal(c))
     .filter(c => !selUids.has(c.uid) && fusionEligible(c));
+  if (FUSION_PATH_KIND[path] === "subir") pool = ascensionAptPool(sel, pool);
   // Conclusão só depende de cor/qualidade: representantes por tipo,
   // com contagem, respeitando quantos de cada tipo existem.
   const types = new Map();
@@ -743,7 +737,12 @@ export function fuseCrystals(vault, uids, rng = Math.random, path = null) {
   const crystal = {
     uid: nextCrystalUid(vault), color: result.color, quality: result.quality,
     potencies, slots: potencies.map(letter => ({ letter })),
-    powerMult: 1, mods: {}, revealed: true
+    powerMult: 1, revealed: true, novo: true,
+    // Origem registrada: nasceu de fusão (2, tinta), de junção
+    // (3 cores) ou de ascendência (3 iguais) — conta como
+    // modificação na ordem padrão da lista.
+    mods: result.kind === "tinta" ? { fusao: 1 }
+      : result.kind === "subir" ? { ascendencia: 1 } : { juncao: 1 }
   };
   vault.crystalItems.push(crystal);
   syncCrystalCounts(vault);
@@ -779,6 +778,7 @@ export function berloqueSocket(vault, pearlUid) {
   if (index < 0)
     return fail("nao-encontrado", `pérola ${pearlUid} não está no estoque`);
   const [item] = vault.pearls.splice(index, 1);
+  delete item.novo;
   vault.berloque.pearls.push(item);
   return { ok: true, cost: 0, berloque: vault.berloque, item };
 }
@@ -789,6 +789,7 @@ export function berloqueUnsocket(vault, pearlUid) {
   if (index < 0)
     return fail("nao-encontrado", `pérola ${pearlUid} não está no berloque`);
   const [item] = vault.berloque.pearls.splice(index, 1);
+  delete item.novo;
   vault.pearls.push(item);
   return { ok: true, cost: 0, berloque: vault.berloque, item };
 }
@@ -798,7 +799,7 @@ export const crystalPowerMult = crystal => deriveCrystalPowerMult(crystal);
 
 // Potências que valem de verdade: naturais presentes (com o
 // powerMult do cristal) + engastadas (com cor/qualidade/força
-// próprias). pct é o valor em pontos percentuais (ex.: 33 × 1,15).
+// próprias). pct é a força em % (ex.: rutilado purificado 2× = 50).
 export function effectivePotencies(crystal) {
   const c = normalizeCrystal(crystal);
   const out = [];

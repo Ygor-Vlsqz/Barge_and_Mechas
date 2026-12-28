@@ -4,7 +4,10 @@
 const clamp01 = v => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
 
 // view: { wave, phase, timer, left, pulseWarnT, pulseIndex, pulseCount }
-export function waveHeaderModel(view = {}) {
+// Informação de pulso (quantos vêm, em quanto tempo) é só do dev
+// (Ygor 2026-12-27): o jogador não teria como saber. O pulso continua
+// existindo por dentro; na tela do jogador, combate é só combate.
+export function waveHeaderModel(view = {}, dev = false) {
   const wave = Math.max(0, view.wave | 0);
   const timer = Math.max(0, Math.ceil(view.timer || 0));
   const pulseCount = Math.max(0, view.pulseCount | 0);
@@ -44,7 +47,7 @@ export function waveHeaderModel(view = {}) {
     };
   }
   const left = Math.max(0, view.left | 0);
-  const warn = view.pulseWarnT > 0;
+  const warn = dev && view.pulseWarnT > 0;
   // Ygor 2026-12-26: não mostrar QUANTOS inimigos restam — só a
   // barrinha de que ainda existem (fração do total da onda).
   const total = Math.max(left, view.waveTotal | 0);
@@ -140,8 +143,10 @@ export async function enterFullscreen(doc = globalThis.document, nav = globalThi
   } catch {
     try { await el.requestFullscreen?.(); } catch { return false; }
   }
-  // Paisagem é o formato do jogo; se o aparelho recusar, segue em retrato.
-  try { await nav?.orientation?.lock?.("landscape"); } catch { /* sem travar */ }
+  // Sem travar orientação (Ygor 2026-12-27): virando o celular o jogo
+  // acompanha — de lado em paisagem, em pé em retrato. Solta qualquer
+  // trava antiga que uma versão anterior tenha deixado nesta sessão.
+  try { nav?.orientation?.unlock?.(); } catch { /* sem trava */ }
   return isFullscreen(doc);
 }
 

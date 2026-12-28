@@ -196,6 +196,35 @@ export function playSkill(mechType, n, buffSel = 0) {
   } catch {}
 }
 
+// Toque na potência do cristal (lapidação): sininho de cristal curto,
+// parcial aguda bem baixinha pra dar o brilho de vidro. A forma dá a
+// nota dentro da escala (a–e sobem) e a cor do cristal desloca o
+// registro/frequência (decisão do Ygor, 2026-12-27): primárias no
+// meio, secundárias um passo acima, variantes nos extremos —
+// obsidiana/opaco graves, ágata/opala agudas. Deslocamento em semitons.
+// Furo/pérola sem forma cai na posição; sem cor, registro do meio.
+const CRYSTAL_NOTES = { a: 1046.5, b: 1174.7, c: 1318.5, d: 1568, e: 1760 };
+const CRYSTAL_COLOR_SEMITONES = {
+  obsidiana: -12, opaco: -7,
+  vermelho: -2, amarelo: 0, azul: 2,
+  laranja: 4, verde: 5, roxo: 7,
+  agata: 9, opala: 12
+};
+let lastCrystalTapAt = 0;
+export function playCrystalTap(letter, index = 0, color = null) {
+  const now = performance.now();
+  if (now - lastCrystalTapAt < 45) return; // toque repetido não vira metralhadora
+  lastCrystalTapAt = now;
+  const steps = Object.values(CRYSTAL_NOTES);
+  const base = CRYSTAL_NOTES[letter]
+    || steps[Math.abs(Number(index) || 0) % steps.length];
+  const semis = CRYSTAL_COLOR_SEMITONES[color] || 0;
+  const f0 = base * Math.pow(2, semis / 12);
+  tone({ type: "sine", f0, dur: 0.55, vol: 0.16 });
+  tone({ type: "sine", f0: f0 * 2.76, dur: 0.22, vol: 0.045 });
+  tone({ type: "sine", f0: f0 * 5.4, dur: 0.08, vol: 0.015 });
+}
+
 // Clique seco: tentar atirar recarregando (arma vazia), sem cancelar recarga.
 let lastDryClickAt = 0;
 export function playDryClick() {

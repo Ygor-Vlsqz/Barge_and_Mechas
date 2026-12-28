@@ -1,23 +1,43 @@
 // Formas das potências (Ygor 2026-12-26): jogador não vê letra
 // a/b/c/d/e, vê forma. Mapeamento fixo:
-//   a = triângulo ▲
-//   b = dois triângulos se tocando, um pra cada lado ⋈
-//   c = losango ◆
-//   d = pentágono ⬟
-//   e = hexágono ⬢
+// Conjunto final (Ygor 2026-12-27):
+//   a = estrela de três pontas pra cima ▲
+//   b = dois triângulos apontando pra dentro, um pro outro,
+//       com folguinha entre as pontas ⋈
+//   c = estrela de três pontas pra baixo ▼
+//   d = estrela de quatro pontas, faísca ✦
+//   e = dois triângulos apontando pra fora, costas um pro
+//       outro, com folga entre as bases (não sobrepostos).
+//       O contorno do cristal
+//       inteiro continua o hexágono comprido de sempre.
 // O círculo ● fica pra pérola / furo de perfuração "o".
 // Letras continuam internas no código e no save.
 import { CRYSTAL_COLORS, normalizeCrystal, potencyGlyph } from "./crystals.js";
 export { potencyGlyph };
 
 export const POTENCY_SHAPES = {
-  a: { name: "triângulo", glyph: "▲" },
-  b: { name: "dois triângulos", glyph: "⋈" },
-  c: { name: "losango", glyph: "◆" },
-  d: { name: "pentágono", glyph: "⬟" },
-  e: { name: "hexágono", glyph: "⬢" }
+  a: { name: "estrela de três pontas pra cima", glyph: "▲" },
+  b: { name: "dois triângulos pra dentro", glyph: "⋈" },
+  c: { name: "estrela de três pontas pra baixo", glyph: "▼" },
+  d: { name: "estrela de quatro pontas", glyph: "✦" },
+  e: { name: "dois triângulos pra fora", glyph: "⇵" }
 };
 export const potencyShapeName = letter => POTENCY_SHAPES[letter]?.name || "forma";
+
+// Fios do rutilado por família da cor (Ygor 2026-12-27): dourado em
+// tudo sumia no cristal amarelo. Primária rutilada = fios de cobre
+// (tom avermelhado escuro, lê no vermelho/azul e principalmente no
+// amarelo); secundária = fios prateados (prata clara, lê no
+// verde/roxo/laranja); só as variantes, que só existem rutiladas,
+// ficam douradas. Vale pras agulhas E pra borda do rutilado, no
+// cristal inteiro, na pérola e na gema. Áspero/perfeito não mudam.
+export const RUTILADO_WIRE = {
+  primaria: { name: "cobre", hex: "#8c4a2f" },
+  secundaria: { name: "prata", hex: "#e8edf3" },
+  variante: { name: "dourado", hex: "#fbbf24" }
+};
+export const rutiladoWire = color =>
+  RUTILADO_WIRE[CRYSTAL_COLORS[color]?.group] || RUTILADO_WIRE.variante;
 
 // Ícone-constelação (Ygor 2026-12-26): a forma é desenhada como
 // constelação — estrelinhas nos vértices ligadas por linhas finas,
@@ -42,22 +62,51 @@ const polyPts = (cx, cy, r, sides, rot = -Math.PI / 2) =>
     return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   });
 
+// Estrela de faísca (Ygor 2026-12-27): pontas finas com os lados
+// curvos pra dentro, constelação com estrelinha em cada ponta.
+const sparkle = (cx, cy, r, tips, fill, rot = -Math.PI / 2) => {
+  const tipPts = polyPts(cx, cy, r, tips, rot);
+  const waist = polyPts(cx, cy, r * 0.2, tips, rot + Math.PI / tips);
+  const path = tipPts.map(([x, y], i) => {
+    const [wx, wy] = waist[i];
+    const [nx, ny] = tipPts[(i + 1) % tips];
+    return `${i ? "" : `M${x.toFixed(1)},${y.toFixed(1)} `}`
+      + `Q${wx.toFixed(1)},${wy.toFixed(1)} ${nx.toFixed(1)},${ny.toFixed(1)}`;
+  }).join(" ") + " Z";
+  return `<path data-sparkle="${tips}" d="${path}" fill="${fill}" fill-opacity=".16" stroke="${fill}" `
+    + `stroke-width="1.7" stroke-linejoin="round"/>`
+    + tipPts.map(([x, y]) => star(x, y, 2.1, fill)).join("");
+};
+
 // Desenha a forma da potência centrada em (cx,cy), raio r, como
 // constelação de pontos e linhas.
 export function potencyShapeSvg(letter, cx, cy, r, fill) {
   switch (letter) {
-    case "a": return constellation(polyPts(cx, cy, r, 3), fill);
-    case "b": // dois triângulos apontando um pro outro, pontas se tocando
-      return constellation([[cx, cy], [cx - r, cy - r * 0.85], [cx - r, cy + r * 0.85]], fill)
-        + constellation([[cx, cy], [cx + r, cy - r * 0.85], [cx + r, cy + r * 0.85]], fill);
-    case "c": return constellation(
-      [[cx, cy - r], [cx + r * 0.72, cy], [cx, cy + r], [cx - r * 0.72, cy]], fill);
-    case "d": return constellation(polyPts(cx, cy, r, 5), fill);
-    case "e": return constellation(polyPts(cx, cy, r, 6, 0), fill);
+    case "a": return sparkle(cx, cy, r * 1.08, 3, fill);
+    case "b": // dois triângulos apontando um pro outro, com uma
+      // folguinha entre as pontas, sem se tocar (Ygor 2026-12-27)
+      return constellation([[cx - r * 0.2, cy], [cx - r, cy - r * 0.85], [cx - r, cy + r * 0.85]], fill)
+        + constellation([[cx + r * 0.2, cy], [cx + r, cy - r * 0.85], [cx + r, cy + r * 0.85]], fill);
+    case "c": return sparkle(cx, cy, r * 1.08, 3, fill, Math.PI / 2);
+    case "d": return sparkle(cx, cy, r * 1.08, 4, fill);
+    case "e": // dois triângulos apontando pra fora, costas um
+      // pro outro, com folga entre as bases (não sobrepostos)
+      return `<g data-two-triangles="outward">`
+        + constellation([[cx, cy - r], [cx - r * 0.82, cy - r * 0.16], [cx + r * 0.82, cy - r * 0.16]], fill)
+        + constellation([[cx, cy + r], [cx + r * 0.82, cy + r * 0.16], [cx - r * 0.82, cy + r * 0.16]], fill) + `</g>`;
     default: return constellation(polyPts(cx, cy, r * 0.8, 8, 0), fill);
   }
 }
 
+
+// Ícone solto da forma, pras listas (lapidação): mesmo desenho da
+// constelação, na cor dada. Selecionado, quem chama põe
+// drop-shadow no SVG e o brilho segue o formato da forma.
+export function potencyIconSvg(letter, fill = "#fff", size = 38) {
+  return `<svg viewBox="0 0 40 40" width="${size}" height="${size}" role="img" `
+    + `aria-label="${potencyShapeName(letter)}" style="display:block">`
+    + potencyShapeSvg(letter, 20, 20, 14, fill) + `</svg>`;
+}
 
 // Ágata (Ygor 2026-12-26): círculos concêntricos ENTRE SI, com centro
 // próprio deslocado — NÃO concêntricos com o contorno do cristal.
@@ -91,7 +140,8 @@ function agateItemBands(kind, cx, cy, r) {
 // RADIANTE (quadrado de cantos cortados, referência que ele mandou),
 // pérola redondinha mesmo, na cor do item, forma-constelação dentro.
 // Áspera: só pontinhos (pérola continua redonda). Perfeita: limpa,
-// com brilho. Rutilada: traços dourados por dentro e borda dourada.
+// com brilho. Rutilada: fios por dentro e borda na cor do metal da
+// família (cobre primária, prata secundária, dourado variante).
 // Contorno radiante: octógono de lados retos, cantos cortados a
 // ~38% do raio; mesa interna menor ligada aos cantos = facetas.
 const radiantPts = (cx, cy, r, jitter = 0) => {
@@ -148,16 +198,19 @@ export function socketedItemGroup(item, cx, cy, r) {
           const x=cx-r*.82+((i*29)%(r*1.6)), y=cy-r*.82+((i*41)%(r*1.6));
           return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r*.03+(i%4)*r*.018).toFixed(1)}" fill="${i%4?"rgba(0,0,0,.3)":"rgba(255,255,255,.35)"}"/>`;
         }).join("");
-  // Rutilado: agulhas douradas na diagonal, espalhadas pela peça
-  // inteira e em sentidos variados (não concentradas numa direção só).
-  const golden = q === "rutilado" ? Array.from({length:16},(_,i)=>{
+  // Rutilado: agulhas na diagonal, espalhadas pela peça inteira e
+  // em sentidos variados (não concentradas numa direção só), no
+  // metal da família da cor (cobre/prata/dourado).
+  const wire = rutiladoWire(item.color);
+  const golden = q === "rutilado" ? `<g data-rutilado-wire="${wire.name}">`
+    + Array.from({length:16},(_,i)=>{
       const x=cx-r*.88+((i*37)%(r*1.7)), y=cy-r*.9+((i*53)%(r*1.55));
       const dx=(i%3-1)*r*.22+(i%2?r*.14:-r*.1), dy=r*(.34+(i%4)*.13);
-      return `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${(x+dx).toFixed(1)}" y2="${(y+dy).toFixed(1)}" stroke="#fbbf24" stroke-width="${i%3?Math.max(.8,r*.035):Math.max(1.2,r*.06)}" opacity=".85" stroke-linecap="round"/>`;
-    }).join("") : "";
+      return `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${(x+dx).toFixed(1)}" y2="${(y+dy).toFixed(1)}" stroke="${wire.hex}" stroke-width="${i%3?Math.max(.8,r*.035):Math.max(1.2,r*.06)}" opacity=".9" stroke-linecap="round"/>`;
+    }).join("") + `</g>` : "";
   const shine = q === "perfeito"
     ? `<ellipse cx="${(cx-r*.38).toFixed(1)}" cy="${(cy-r*.45).toFixed(1)}" rx="${(r*.34).toFixed(1)}" ry="${(r*.18).toFixed(1)}" fill="rgba(255,255,255,.55)" transform="rotate(-28 ${cx} ${cy})"/>` : "";
-  const border = q === "rutilado" ? "#fbbf24" : "rgba(0,0,0,.45)";
+  const border = q === "rutilado" ? wire.hex : "rgba(0,0,0,.45)";
   return `<defs><clipPath id="${uid}">${clipShape}</clipPath></defs>`
     + shape.replace('fill=', `stroke="${border}" stroke-width="${Math.max(1.4,r*.09)}" stroke-linejoin="round" fill=`)
     + `<g clip-path="url(#${uid})">${item.color === "agata" ? agateItemBands(item.kind, cx, cy, r) : ""}${facets}${rough}${golden}${shine}</g>`
@@ -177,7 +230,8 @@ export function socketedItemSvg(item, { size = 72 } = {}) {
 // - pérola engastada: círculo cheio na cor original dela + forma dentro
 //   (Ygor gostou); gema engastada: corte radiante na cor dela idem;
 // - qualidade no desenho: áspero com borda irregular e textura rugosa,
-//   perfeito limpo/normal, rutilado com traços dourados por dentro;
+//   perfeito limpo/normal, rutilado com fios do metal da família
+//   por dentro (cobre primária, prata secundária, dourado variante);
 // - polido: brilho diagonal + faíscas SÓ dentro da borda (clip);
 //   força maior = halo mais forte.
 // Potências flutuam de leve enquanto o cristal não está aplicado nem
@@ -213,12 +267,30 @@ export function crystalSvg(rawCrystal,
   c.slots.forEach((slot, i) => {
     const y0 = tipH + i * compH, cy = y0 + compH / 2;
     if (i > 0) inner += `<line x1="14" y1="${y0}" x2="86" y2="${y0}" stroke="rgba(255,255,255,.35)" stroke-width="1.4"/>`;
-    if (i === selectedSlot)
-      inner += `<rect x="12" y="${y0 + 3}" width="76" height="${compH - 6}" rx="9" fill="rgba(255,255,255,.18)" stroke="#fff" stroke-width="2"/>`;
     // Ágata: véu escuro atrás de cada espaço pras formas lerem sobre
     // as bandas claras de creme.
     if (c.color === "agata")
       inner += `<ellipse cx="50" cy="${cy}" rx="25" ry="19" fill="rgba(30,15,5,.42)"/>`;
+    // Selecionado (Ygor 2026-12-27): sem quadrinho ao redor — só a
+    // própria forma/peça brilhando no formato dela, em dourado.
+    if (i === selectedSlot) {
+      const glowStyle = `style="filter:drop-shadow(0 0 5px #fbbf24) drop-shadow(0 0 11px rgba(251,191,36,.85))"`;
+      if (slot.letter)
+        inner += `<g data-selected-glow="shape" ${glowStyle}>`
+          + potencyShapeSvg(slot.letter, 50, cy, 17.5, "#fbbf24") + `</g>`;
+      else if (slot.socketed)
+        inner += `<g data-selected-glow="shape" ${glowStyle}>`
+          + (slot.socketed.kind === "perola"
+            ? `<circle cx="50" cy="${cy}" r="18.5" fill="none" stroke="#fbbf24" stroke-width="3"/>`
+            : `<polygon points="${ptsAttr(radiantPts(50, cy, 18.5))}" fill="none" stroke="#fbbf24" stroke-width="3" stroke-linejoin="round"/>`)
+          + `</g>`;
+      else if (slot.hole === "o")
+        inner += `<g data-selected-glow="shape" ${glowStyle}>`
+          + `<circle cx="50" cy="${cy}" r="16" fill="none" stroke="#fbbf24" stroke-width="3"/></g>`;
+      else
+        inner += `<g data-selected-glow="shape" ${glowStyle}>`
+          + `<rect x="28" y="${cy - 4}" width="44" height="8" rx="4" fill="none" stroke="#fbbf24" stroke-width="3"/></g>`;
+    }
     // Cada potência flutua no seu ritmo (duração/atraso por espaço).
     const wrapFloat = svg => floats
       ? `<g class="crystal-potency-float" style="animation-duration:${(3.1 + (i % 4) * 0.45).toFixed(2)}s;animation-delay:${(-i * 0.7).toFixed(2)}s">${svg}</g>`
@@ -242,16 +314,20 @@ export function crystalSvg(rawCrystal,
           + `fill="${i % 4 ? "rgba(0,0,0,.28)" : "rgba(255,255,255,.32)"}"/>`;
       }).join("")
     : "";
-  // Rutilado: agulhas douradas na diagonal, espalhadas pelo cristal
-  // inteiro (largura e altura toda) e em sentidos variados — não
-  // concentradas numa direção só (Ygor 2026-12-26).
+  // Rutilado: agulhas na diagonal, espalhadas pelo cristal inteiro
+  // (largura e altura toda) e em sentidos variados — não
+  // concentradas numa direção só (Ygor 2026-12-26) — no metal da
+  // família da cor: cobre primária, prata secundária, dourado só
+  // nas variantes (Ygor 2026-12-27; dourado sumia no amarelo).
+  const wire = rutiladoWire(c.color);
   const golden = c.quality === "rutilado"
-    ? Array.from({ length: 20 }, (_, i) => {
+    ? `<g data-rutilado-wire="${wire.name}">`
+      + Array.from({ length: 20 }, (_, i) => {
         const x = 13 + ((i * 31) % 74), y = 10 + ((i * 47) % Math.max(24, H - 44));
         const dx = (i % 3 - 1) * 7 + (i % 2 ? 5 : -4), dy = 15 + (i % 4) * 7;
         return `<line x1="${x}" y1="${y}" x2="${x + dx}" y2="${y + dy}" `
-          + `stroke="#fbbf24" stroke-width="${i % 3 ? 1.3 : 2.2}" opacity=".8" stroke-linecap="round"/>`;
-      }).join("")
+          + `stroke="${wire.hex}" stroke-width="${i % 3 ? 1.3 : 2.2}" opacity=".9" stroke-linecap="round"/>`;
+      }).join("") + `</g>`
     : "";
   // Faíscas do polido ficam dentro do clip (nunca fora da borda).
   const sparkles = polished
@@ -271,7 +347,7 @@ export function crystalSvg(rawCrystal,
       + `animation-name:crystal-potency-float;animation-timing-function:ease-in-out;animation-iteration-count:infinite}`
       + `@media (prefers-reduced-motion: reduce){.crystal-potency-float{animation:none}}</style>` : "")
     + outlineShape.replace("/>", ` fill="url(#${uid})" data-quality="${c.quality}" `
-      + `stroke="${c.quality === "rutilado" ? "#fbbf24" : "rgba(255,255,255,.65)"}" `
+      + `stroke="${c.quality === "rutilado" ? wire.hex : "rgba(255,255,255,.65)"}" `
       + `stroke-width="2.4" stroke-linejoin="round"/>`)
     + `<g clip-path="url(#${uid}c)">${c.color === "agata" ? agateCrystalBands(H, tipH) : ""}${rough}${golden}${inner}`
     + (polished ? `<polygon points="18,0 46,0 20,${H} -6,${H}" fill="rgba(255,255,255,.28)"/>${sparkles}` : "")

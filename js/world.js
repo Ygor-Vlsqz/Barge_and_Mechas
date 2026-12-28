@@ -3,7 +3,7 @@ import { attrPctForLevel, configUnlockLevel, skillUnlockLevel, skillEnergyCost, 
 import { parryArcDeg, guardAngleDeg } from "./weapons.js";
 import { applyDecorDamage, decorBroken, isRock, packDecorHp, rockMatReward } from "./decor-hp.js";
 import { addMatToInventory, boardingStatus, difficultyScale, extractionPlan, normalizeWorld } from "./worlds.js";
-import { BARGE_W, BARGE_D } from "./barge-structure.js";
+import { BARGE_W, BARGE_D, BARGE_BASE_Z } from "./barge-structure.js";
 
 // Coleta de Mat (Ygor 2026-12-26): 30% vira material do bioma atual
 // (inventory.biomeMat), o resto é Mat genérico. Vale pra toda coleta
@@ -162,7 +162,8 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
     const mechBonus = upgrades.mechBonus?.[mechType] || {};
     const progression = entry.progression || {};
     const level = Math.max(0, Math.min(10, Math.floor(progression.level ?? 10))); // sem registro = save antigo/teste: nível 10
-    const maxHp = Math.round(baseStats.hp * attrPctForLevel(level) * (1 + (mechBonus.hp || 0)));
+    const maxHp = Math.round(baseStats.hp * attrPctForLevel(level) * (1 + (mechBonus.hp || 0))
+      * (level >= 2 ? (baseStats.configs?.[0]?.bonus?.hp || 1) : 1));
     const pilotMaxHp = Math.round(PMAX * (upgrades.fruitEffect === "perfeito" || upgrades.fruitEffect === "raro" ? 1.5 : 1));
 
     return {
@@ -196,7 +197,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
       energy: baseStats.energy || 150, maxEnergy: baseStats.energy || 150,
       skillRepeat: { last: 0, count: 0 }, prevSkill: {}, skillSeq: 0, lastSkill: 0,
       pendingDiagrams: [], craftQueue: [],
-      tow: [],
+      tow: [], towMechId: null,
       captured: null,
       dash: 0,
       input: {},
@@ -318,9 +319,12 @@ export function currentWeaponKindOf(ctx, player) {
   return player.mode === "mecha" ? "ranged" : "melee";
 }
 
-// Altura do convés da barcaça: quem pula e pousa sobre o footprint 6x8
+// Altura do convés da barcaça: quem pula e pousa sobre o footprint
 // fica em cima dela (z = DECK_Z) e pode andar pelo convés e descer.
-export const DECK_Z = 1.1;
+// A estrutura senta sobre o Z0 (BARGE_BASE_Z), então o convés é um
+// nível acima do desenho antigo.
+export const DECK_Z = BARGE_BASE_Z + 1.1;
+export const BARGE_HEAL_PCT_PER_S = 0.02; // HP do mecha perto da barcaça
 export function overBargeDeck(barge, actor) {
   return Math.abs(actor.x - barge.x) < (barge.w || BARGE_W) / 2
     && Math.abs(actor.y - barge.y) < (barge.d || BARGE_D) / 2;
@@ -608,13 +612,12 @@ function updatePlayer(ctx, player, dt) {
   if (player.grownTimer > 0) {
     player.grownTimer -= dt;
     if (player.grownTimer <= 0) {
-      player.grown = false;
-      player.maxHp = baseStats.hp;
-      player.hp = Math.min(player.hp, player.maxHp);
+      player.grown = false; // maxHp recalcula em stats() logo abaixo
     }
   }
 
   player.maxHp = st.hp;
+  if (player.hp > player.maxHp) player.hp = player.maxHp;
 
   if (player.wreck > 0 && (player.wreck -= dt) <= 0) {
     player.wreck = 0;
@@ -777,7 +780,7 @@ function updatePlayer(ctx, player, dt) {
     pilot.vz -= 18 * dt;
     pilot.z += pilot.vz * dt;
     const deck = G.barges.find(barge => overBargeDeck(barge, pilot));
-    if (deck && pilot.vz <= 0 && pilot.z <= DECK_Z && pilot.z > DECK_Z - 0.6) {
+    if (deck && pilot.vz <= 0 && pilot.z <= DECK_Z && pilot.z > DECK_Z - 0.75) {
       pilot.z = DECK_Z; pilot.vz = 0; pilot.onBarge = true;
     } else if (pilot.z <= 0) {
       pilot.z = 0; pilot.vz = 0; pilot.onBarge = false;
@@ -808,7 +811,7 @@ function updatePlayer(ctx, player, dt) {
     player.vz -= 18 * dt;
     player.z += player.vz * dt;
     const deck = G.barges.find(barge => overBargeDeck(barge, player));
-    if (deck && player.vz <= 0 && player.z <= DECK_Z && player.z > DECK_Z - 0.7) {
+    if (deck && player.vz <= 0 && player.z <= DECK_Z && player.z > DECK_Z - 1.25) {
       player.z = DECK_Z; player.vz = 0; player.onBarge = true;
     } else if (player.z <= 0) {
       player.onBarge = false;
@@ -840,7 +843,7 @@ function updatePlayer(ctx, player, dt) {
   const mechBonus = player.upgrades?.mechBonus?.[mechType] || {};
   let speed = (inMecha ? st.spd * (1 + (mechBonus.spd || 0))
     : 3.2 * (player.upgrades?.fruitEffect === "podre" || player.upgrades?.fruitEffect === "raro" ? 1.3 : 1))
-    * (inMecha && towIds(player).length ? 0.75 : 1); // reboque é do mecha, não do piloto
+    * (inMecha && (towIds(player).length || player.towMechId) ? 0.75 : 1); // reboque é do mecha, não do piloto
   // Água = terreno difícil (-30%: anda a 70%, Ygor 2026-12-24). Exceções:
   // quem voa (Roamer/Stinger, ou pulando — isFlying), Juggler
   // (ignoresDifficultTerrain na definição dele) e quem está no convés.
@@ -909,6 +912,18 @@ function updatePlayer(ctx, player, dt) {
 
   if (inMecha && L(ctx, "regen") && player.hp > 0) {
     player.hp = Math.min(player.maxHp, player.hp + 1.5 * L(ctx, "regen") * dt);
+  }
+  // Perto da barcaça o mecha recupera vida (Ygor 2026-12-27): mesmo
+  // raio da energia (footprint + 3), 2% do HP máximo por segundo —
+  // voltar pra base conserta, sem cura instantânea que quebre a wave.
+  // Quebrado não recupera: reinicia nos 40% de sempre.
+  if (player.hp > 0 && player.wreck <= 0) {
+    const barge = G.barges[player.base];
+    if (barge && Math.abs(player.x - barge.x) < (barge.w || BARGE_W) / 2 + 3
+      && Math.abs(player.y - barge.y) < (barge.d || BARGE_D) / 2 + 3) {
+      player.hp = Math.min(player.maxHp,
+        player.hp + player.maxHp * BARGE_HEAL_PCT_PER_S * dt);
+    }
   }
 
   const carcassCount = towIds(player).length;
@@ -1115,6 +1130,7 @@ function updatePlayer(ctx, player, dt) {
     harvestCrop(ctx, player);
     offerFruit(ctx, player);
   }
+  if (input.drop && inMecha && player.towMechId) player.towMechId = null;
   if (input.drop && inMecha) {
     // Solta na direção encarada/mirada: mira manual quando há (mouse no PC,
     // joystick de tiro no celular); sem mira manual, a direção que o mecha
@@ -1141,9 +1157,62 @@ function updatePlayer(ctx, player, dt) {
   });
   player.tow = ids;
 
+  // Rebocar o mecha caído de um colega (Ygor 2026-12-27): encostar e
+  // apertar coletar engata; ele arrasta atrás igual carcaça; chegando
+  // na barcaça do dono, volta a funcionar com HP cheio e o dono entra
+  // de novo. Soltar (drop) desengata. Posição/wreck já vão no pack,
+  // então o cliente vê o reboque sem formato novo.
+  if (inMecha && !player.towMechId && (input.pickup || input.pickupHeld)) {
+    const fallen = G.players.find(other => other.id !== player.id
+      && other.wreck > 0 && other.mode === "pilot"
+      && !G.players.some(p => p.towMechId === other.id)
+      && Math.hypot(other.x - player.x, other.y - player.y) < 2.5);
+    if (fallen) {
+      player.towMechId = fallen.id;
+      say(`🪝 ${player.name} rebocando o mecha de ${fallen.name}`, "#7dd3fc");
+    }
+  }
+  if (player.towMechId) {
+    const fallen = G.players.find(other => other.id === player.towMechId);
+    if (!inMecha || player.wreck > 0 || !fallen || fallen.wreck <= 0) {
+      player.towMechId = null;
+    } else {
+      const angle = player.ang ?? player.aim;
+      const distance = Math.max(1.8, mechTilesOf(ctx, player) / 2 + 1.2);
+      const blend = Math.min(1, 10 * dt);
+      fallen.x += (player.x - Math.cos(angle) * distance - fallen.x) * blend;
+      fallen.y += (player.y - Math.sin(angle) * distance - fallen.y) * blend;
+      fallen.tLevel = player.tLevel;
+      const home = G.barges[fallen.base];
+      if (home && Math.abs(fallen.x - home.x) < (home.w || BARGE_W) / 2 + 1.2
+        && Math.abs(fallen.y - home.y) < (home.d || BARGE_D) / 2 + 1.2) {
+        fallen.wreck = 0;
+        fallen.hp = fallen.maxHp;
+        player.towMechId = null;
+        say(`🤖 Mecha de ${fallen.name} de volta na barcaça`, "#7dd3fc");
+      }
+    }
+  }
+
   if (!inMecha) {
     const barge = nearBarge(ctx, activeActor, 1.2);
     if (barge) barge.hp = Math.min(barge.maxHp, barge.hp + 12 * dt);
+    // Mecha quebrou e o piloto chegou na barcaça: gera o mecha dele
+    // de novo ali, HP cheio, mesma configuração (Ygor 2026-12-27).
+    // É o mesmo mecha movido/gerado de novo — nunca um segundo. Só
+    // com wreck ativo: sair do mecha por vontade não teleporta nada.
+    if (barge && player.wreck > 0 && player.respawn <= 0) {
+      player.wreck = 0;
+      player.hp = player.maxHp;
+      player.x = player.pilot.x;
+      player.y = player.pilot.y;
+      player.onBarge = !!player.pilot.onBarge;
+      player.z = player.onBarge ? DECK_Z : 0;
+      player.vz = 0;
+      player.mode = "mecha";
+      player.pilot.hp = player.pilot.maxHp || ctx.PMAX;
+      say(`🤖 Mecha de ${player.name} gerado de novo na barcaça`, "#7dd3fc");
+    }
   }
   player.prevFire = !!input.fire;
   for (const key of ctx.EDGES) input[key] = 0;
@@ -2074,6 +2143,28 @@ function respawnPilot(ctx, player) {
   player.respawn = 0;
 }
 
+// HP máximo num cálculo só (bug 2026-12-20, corrigido 2026-12-27):
+// (base × nível + Chapas) × cristal/glândula (mechBonus.hp) × bônus de
+// HP da configuração (Islander A 1,15 / B 1,4) × aura azul. Islander
+// crescido: teto de pelo menos os 8.000 da forma crescida enquanto
+// durar. updatePlayer reaplica todo frame e corta o HP atual se o
+// teto cair; teto que sobe não cura de graça (level-up e aura azul
+// escalam proporcionalmente nos seus próprios pontos).
+export function mechMaxHp(ctx, player) {
+  const mech = ctx.MECHS[player.mechType] || ctx.MECHS.Watcher;
+  // Config do MECHA mesmo com piloto fora dele (getPlayerConfig
+  // devolveria a do piloto e o teto cairia ao sair do mecha).
+  const configs = mech.configs || [];
+  const configBonus = (levelOf(player) >= 2 && configs.length
+    ? configs[((player.weaponConfigIndex || 0) % configs.length + configs.length) % configs.length]
+    : {}).bonus || {};
+  const pct = attrPctForLevel(levelOf(player));
+  const computed = Math.round((mech.hp * pct + 40 * L(ctx, "hull"))
+    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.hp || 0))
+    * (configBonus.hp || 1)
+    * (player.aura?.id === "azul" ? 1 + (player.aura.pct ?? 0.2) : 1));
+  return player.grown && mech.grown?.hp ? Math.max(computed, mech.grown.hp) : computed;
+}
 function stats(ctx, player) {
   const { MECHS } = ctx;
   const mech = MECHS[player.mechType] || MECHS.Watcher;
@@ -2088,15 +2179,7 @@ function stats(ctx, player) {
       * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0))
       * (1 + (mechFxOf(player).skillDmg || 0)), // já inclui berloque
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
-    // HP máximo: mechBonus.hp (cristal no mecha 2/4/8% + azul a +
-    // berloque, somados no snapshot) entra AQUI, porque updatePlayer
-    // recalcula player.maxHp = stats().hp todo frame — sem isso o
-    // bônus de HP era apagado no primeiro frame. Aura azul (elite)
-    // +20/30% enquanto dura, por cima.
-    hp: Math.round(mech.hp * pct
-      * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.hp || 0))
-      * (player.aura?.id === "azul" ? 1 + (player.aura.pct ?? 0.2) : 1))
-      + 40 * L(ctx, "hull"),
+    hp: mechMaxHp(ctx, player),
     // Velocidade escala mais suave (50% + 50% do atributo) pra não travar o jogo.
     spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult,
     shots: 1 + L(ctx, "multi")
@@ -2128,7 +2211,7 @@ function updateBarges(ctx, dt) {
         const angle = Math.atan2(enemy.y - barge.y, enemy.x - barge.x);
         G.shots.push({
           x: barge.x, y: barge.y,
-          z0: (MAP.gz ? MAP.gz(barge.x, barge.y) : 0) + 1,
+          z0: (MAP.gz ? MAP.gz(barge.x, barge.y) : 0) + BARGE_BASE_Z + 1,
           vx: Math.cos(angle) * 14, vy: Math.sin(angle) * 14,
           dmg: 8 * L(ctx, "turret"), f: "p", life: 0.8
         });

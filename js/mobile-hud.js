@@ -18,7 +18,7 @@ const SHAPE_SIZES = {
   direction_left:               { w: 128, h: 128 },
   direction_right:              { w: 128, h: 128 },
   stick_pad:                    { w: 256, h: 256 },
-  stick_nub:                    { w: 128, h: 128 },
+  stick_nub:                    { w: 148, h: 148 },
   icon:                         { w:  96, h:  96 }
 };
 
@@ -46,7 +46,6 @@ const CFG = {
     nubHighlight: "joystick_hexagon_nub_highlight"
   },
   orbit: 165,
-  orbitMove: 115,
   buttons: {
     // Ângulo entre os botões da órbita aumentado pra não se sobreporem.
     special1: { ang: -55, shape: "button_bean",         highlight: "button_bean_highlight",         icon: "icon_burst",        hold: true },
@@ -58,11 +57,13 @@ const CFG = {
   },
   // Button Bean maior acima dos botões da órbita: ativa o modo corpo a corpo.
   melee: { shape: "button_bean", highlight: "button_bean_highlight", label: "⚔️" },
-  // Câmera giratória: dois botões acima do joystick de movimento (acima do
-  // botão de entrar/sair do mecha, que já mora logo acima do stick).
+  // Câmera giratória: dois botões acima do joystick de movimento.
   camLeft:  { shape: "button_circle", highlight: "button_circle_highlight", icon: "icon_arrow_rotate", iconTransform: "scaleX(-1) rotate(-90deg)" },
   camRight: { shape: "button_circle", highlight: "button_circle_highlight", icon: "icon_arrow_rotate", iconTransform: "rotate(90deg)" },
-  toggle: { ang: -180, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
+  // Entrar/sair do mecha: à direita do stick de andar, fora da área dele
+  // (antes caía dentro do stick, sobreposto). dx a partir do centro do
+  // stick: raio do pad (128) + meia largura do bean (64) + folga.
+  toggle: { dx: 208, dy: 0, shape: "button_bean", highlight: "button_bean_highlight", icon: "icon_steering_wheel" },
   topBar: {
     top: 140,
     gap: 16,
@@ -91,9 +92,13 @@ const CSS = `
 #mhud .mh.buff-heat .icon{filter:sepia(1) saturate(6) hue-rotate(-48deg) brightness(1.1) drop-shadow(0 0 10px #ef4444)}
 #mhud .mh.buff-cold .icon{filter:sepia(1) saturate(5) hue-rotate(165deg) brightness(1.15) drop-shadow(0 0 10px #22d3ee)}
 #mhud .mh.buff-regen .icon{filter:sepia(1) saturate(5) hue-rotate(72deg) brightness(1.1) drop-shadow(0 0 10px #22c55e)}
-#mhud .mh .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:52px;z-index:2;pointer-events:none;text-shadow:0 2px 6px #000}
+#mhud .mh .btn-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:64px;z-index:2;pointer-events:none;text-shadow:0 2px 6px #000}
+/* Botões sempre por cima dos sticks: o joystick flutuante nasce onde o
+   dedo tocou e não pode cobrir botão nenhum (entrar/sair do mecha). */
+#mhud .stick{z-index:1}
+#mhud .mh:not(.stick){z-index:2}
 #mhud .stick{width:256px;height:256px}
-#mhud .knob{position:absolute;width:128px;height:128px;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
+#mhud .knob{position:absolute;width:148px;height:148px;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;background-repeat:no-repeat}
 #mhud .button_bean{width:128px;height:84px;border-radius:42px}
 #mhud .button_circle{width:128px;height:128px;border-radius:50%}
 #mhud .button_hexagon{width:116px;height:128px;border-radius:16px}
@@ -104,7 +109,7 @@ const CSS = `
   transform:translate(-50%,-50%) scale(var(--mhud-scale))}
 #mhud .mh-weapon{position:relative;width:92px;height:92px;border-radius:18px;flex-shrink:0;
   border:3px solid rgba(255,255,255,0.35);box-shadow:0 4px 14px rgba(0,0,0,0.5)}
-#mhud .mh-weapon img{position:absolute;left:50%;top:44%;width:76%;height:76%;object-fit:contain;
+#mhud .mh-weapon img{position:absolute;left:50%;top:44%;width:90%;height:90%;object-fit:contain;
   transform:translate(-50%,-50%);image-rendering:pixelated;pointer-events:none}
 #mhud .mh-weapon .fb{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);font-size:44px;pointer-events:none}
 #mhud .mh-weapon .ammo{position:absolute;left:0;right:0;bottom:2px;text-align:center;color:#fff;
@@ -132,6 +137,9 @@ const state = {
 
 let root = null;
 const els = {};
+let moveStick = null;      // controlador do stick de andar (fixo ou flutuante)
+let moveHome = { x: 0, y: 0 }; // posição padrão do stick de andar
+let floating = null;       // { x, y } base do joystick flutuante ativo
 
 function make(cls, parent = root) {
   const el = document.createElement("div");
@@ -161,13 +169,12 @@ function stick(el, cfg, onMove, onEnd, onStart = null) {
     parseFloat(getComputedStyle(el).getPropertyValue("--mhud-scale")) ||
     parseFloat(getComputedStyle(root).getPropertyValue("--mhud-scale")) || 1;
 
-  const update = e => {
+  // Vetor a partir de um centro em coordenadas de tela (o centro do
+  // elemento no stick fixo; o ponto do toque no flutuante).
+  const updateFrom = (cx, cy, clientX, clientY) => {
     const scale = getScale();
-    const b = el.getBoundingClientRect();
-    const cx = b.left + b.width / 2;
-    const cy = b.top + b.height / 2;
-    let dx = (e.clientX - cx) / scale;
-    let dy = (e.clientY - cy) / scale;
+    let dx = (clientX - cx) / scale;
+    let dy = (clientY - cy) / scale;
     const d = Math.hypot(dx, dy);
     const r = cfg.r;
     if (d > r && r > 0) { dx = dx / d * r; dy = dy / d * r; }
@@ -175,12 +182,26 @@ function stick(el, cfg, onMove, onEnd, onStart = null) {
     onMove(dx / r, dy / r);
   };
 
+  const update = e => {
+    const b = el.getBoundingClientRect();
+    updateFrom(b.left + b.width / 2, b.top + b.height / 2, e.clientX, e.clientY);
+  };
+
+  const press = () => {
+    if (cfg.padHighlight) setImageSprite(el, cfg.padHighlight, SHAPE_SIZES.stick_pad);
+    if (cfg.nubHighlight) setImageSprite(knob, cfg.nubHighlight, SHAPE_SIZES.stick_nub);
+  };
+  const release = () => {
+    knob.style.transform = "";
+    setImageSprite(el, cfg.pad, SHAPE_SIZES.stick_pad);
+    setImageSprite(knob, cfg.nub, SHAPE_SIZES.stick_nub);
+  };
+
   el.onpointerdown = e => {
     e.preventDefault();
     id = e.pointerId;
     el.setPointerCapture(id);
-    if (cfg.padHighlight) setImageSprite(el, cfg.padHighlight, SHAPE_SIZES.stick_pad);
-    if (cfg.nubHighlight) setImageSprite(knob, cfg.nubHighlight, SHAPE_SIZES.stick_nub);
+    press();
     if (onStart) onStart(e, el);
     update(e);
   };
@@ -188,17 +209,22 @@ function stick(el, cfg, onMove, onEnd, onStart = null) {
   el.onpointerup = el.onpointercancel = e => {
     if (e.pointerId !== id) return;
     id = null;
-    knob.style.transform = "";
-    setImageSprite(el, cfg.pad, SHAPE_SIZES.stick_pad);
-    setImageSprite(knob, cfg.nub, SHAPE_SIZES.stick_nub);
+    release();
     onEnd();
+  };
+
+  return {
+    knob, press, release, updateFrom,
+    get activeId() { return id; },
+    get scale() { return getScale(); }
   };
 }
 
 function updateMechConfigIcon() {
   const iconEl = els.mechConfig?.querySelector(".icon");
   const iconName = state.mechConfigs[state.mechConfigIdx];
-  if (iconEl && iconName) setImageSprite(iconEl, iconName, { w: 76, h: 76 });
+  const iconSize = Number(iconEl?.dataset.size) || 96;
+  if (iconEl && iconName) setImageSprite(iconEl, iconName, { w: iconSize, h: iconSize });
 }
 
 function button(name, cfg, onPress) {
@@ -208,7 +234,12 @@ function button(name, cfg, onPress) {
 
   if (cfg.icon || cfg.iconUrl) {
     const icon = make("icon", el);
-    const iconSize = Math.round(Math.min(size.w, size.h) * 0.6);
+    // Ícone preenche o espaço do botão (centralizado pelo CSS), sem
+    // ficar pequeno perdido no meio. Bean é baixo e gira na órbita, com
+    // o ícone contra-girado: fração um pouco menor pra não vazar.
+    const iconSize = Math.round(Math.min(size.w, size.h) *
+      (cfg.shape === "button_bean" ? 0.8 : 0.88));
+    icon.dataset.size = String(iconSize);
     if (cfg.iconUrl) {
       icon.style.backgroundImage = `url("${hudIconUrl(cfg.iconUrl)}")`;
       icon.style.width = `${iconSize}px`; icon.style.height = `${iconSize}px`;
@@ -252,14 +283,14 @@ function build() {
 
   els.move = make("mh stick");
   setImageSprite(els.move, CFG.move.pad, SHAPE_SIZES.stick_pad);
-  stick(els.move, CFG.move,
+  moveStick = stick(els.move, CFG.move,
     (x, y) => { state.move.x = x; state.move.y = y; },
     () => { state.move.x = 0; state.move.y = 0; });
 
   els.fire = make("mh stick");
   setImageSprite(els.fire, CFG.fire.pad, SHAPE_SIZES.stick_pad);
   const fireIcon = make("icon", els.fire);
-  setImageSprite(fireIcon, CFG.fire.icon, { w: 72, h: 72 });
+  setImageSprite(fireIcon, CFG.fire.icon, { w: 112, h: 112 });
   // Divisão visual normal/pesado (só visível em meleeMode).
   const split = make("fire-split", els.fire);
   const divider = make("divider", split);
@@ -326,7 +357,8 @@ function layout() {
   root.style.setProperty("--mhud-scale", scale.toFixed(3));
 
   const mx = CFG.move.left * scale, my = H - CFG.move.bottom * scale;
-  place(els.move, mx, my);
+  moveHome = { x: mx, y: my };
+  if (!floating) place(els.move, mx, my);
 
   const fx = W - CFG.fire.right * scale, fy = H - CFG.fire.bottom * scale;
   place(els.fire, fx, fy);
@@ -343,15 +375,14 @@ function layout() {
   // Button Bean de corpo a corpo: maior, acima dos botões da órbita.
   if (els.melee) place(els.melee, fx - 24 * scale, fy - orbit - 108 * scale);
 
-  const orbitMove = CFG.orbitMove * scale;
-  const tcfg = CFG.toggle;
-  const ta = tcfg.ang * Math.PI / 180;
-  place(els.toggle, mx + orbitMove * Math.sin(ta), my - orbitMove * Math.cos(ta));
-  els.toggle.style.setProperty("--r", `${tcfg.shape.includes("bean") ? tcfg.ang : 0}deg`);
+  // Entrar/sair do mecha à direita do stick de andar, fora da área dele
+  // (antes caía dentro do pad, sobreposto e atrapalhando o andar).
+  place(els.toggle, mx + CFG.toggle.dx * scale, my + CFG.toggle.dy * scale);
+  els.toggle.style.setProperty("--r", "0deg");
 
-  // Girar câmera: fileira acima do toggle (que fica a 150 do centro do
-  // stick), botões de 128*0.8 — sem cobrir stick nem toggle e sem sair
-  // da tela pela esquerda (centro do stick a 160*scale da borda).
+  // Girar câmera: fileira acima do stick de andar, botões de 128*0.8 —
+  // sem cobrir stick nem toggle e sem sair da tela pela esquerda
+  // (centro do stick a 160*scale da borda).
   if (els.camLeft) place(els.camLeft, mx - 75 * scale, my - 190 * scale);
   if (els.camRight) place(els.camRight, mx + 75 * scale, my - 190 * scale);
 
@@ -436,6 +467,7 @@ export const mobileHud = {
   },
   disable() {
     if (root) root.style.display = "none";
+    this.floatMoveEnd();
     state.move.x = state.move.y = 0;
     state.aim.on = false; state.aim.heavy = false;
     state.edges = {}; state.held = {};
@@ -462,12 +494,16 @@ export const mobileHud = {
       const icon = el?.querySelector(".icon");
       if (!icon) return;
       const url = skillIconUrl(mechType, n, buffType);
+      const iconSize = Number(icon.dataset.size) || 67;
       if (url) {
         icon.style.backgroundImage = `url("${url}")`;
-        icon.style.backgroundSize = "78% 78%";
-      } else {
-        setImageSprite(icon, CFG.buttons["special" + n].icon, { w: 50, h: 50 });
+        icon.style.width = `${iconSize}px`; icon.style.height = `${iconSize}px`;
         icon.style.backgroundSize = "contain";
+        icon.style.backgroundPosition = "center";
+        icon.style.backgroundRepeat = "no-repeat";
+      } else {
+        setImageSprite(icon, CFG.buttons["special" + n].icon,
+          { w: iconSize, h: iconSize });
       }
     });
   },
@@ -523,6 +559,31 @@ export const mobileHud = {
       updateMechConfigIcon();
     }
   },
+
+  // Joystick flutuante: nasce onde o dedo tocou (zona decidida em
+  // floating-joystick.js); ao soltar, volta pra posição padrão.
+  floatMoveStart(x, y) {
+    if (!root || root.style.display === "none" || !els.move || !moveStick)
+      return false;
+    if (floating || moveStick.activeId !== null) return false;
+    floating = { x, y };
+    place(els.move, x, y);
+    moveStick.press();
+    state.move.x = 0; state.move.y = 0;
+    return true;
+  },
+  floatMoveTo(x, y) {
+    if (!floating || !moveStick) return;
+    moveStick.updateFrom(floating.x, floating.y, x, y);
+  },
+  floatMoveEnd() {
+    if (!floating) return;
+    floating = null;
+    state.move.x = 0; state.move.y = 0;
+    moveStick?.release();
+    if (els.move) place(els.move, moveHome.x, moveHome.y);
+  },
+  get floatingMove() { return !!floating; },
 
   read() {
     const out = {

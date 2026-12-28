@@ -2,9 +2,11 @@
 // própria — cor, qualidade e potências sorteadas. Sem DOM aqui.
 //
 // Regras desenhadas por Ygor (design-potencias-cristais.md):
-// - áspero: 3 potências, 11% cada, só cores primárias;
-// - perfeito: 4 potências, 22% cada, primárias + secundárias;
-// - rutilado: 5 potências, 33% cada, todas (variantes só aqui).
+// - áspero: 3 potências, 10% cada, só cores primárias;
+// - perfeito: 4 potências, 20% cada, primárias + secundárias;
+// - rutilado: 5 potências, 30% cada, todas (variantes só aqui).
+// (Forças fechadas por Ygor em 2026-12-27; cristal antigo gravado
+// na regra 11/22/33 é tratado pela qualidade, sem quebrar save.)
 // A tabela de efeitos por letra/contexto é a PROPOSTA v2
 // (proposta-potencias-cristais-v2.md), aguardando revisão dele: as
 // potências são sorteadas e registradas, mas o efeito fino de cada
@@ -17,9 +19,9 @@ export const CRYSTAL_QUALITY_LABEL = {
   aspero: "áspero", perfeito: "perfeito", rutilado: "rutilado"
 };
 export const CRYSTAL_QUALITY_RULE = {
-  aspero: { potencies: 3, pct: 11 },
-  perfeito: { potencies: 4, pct: 22 },
-  rutilado: { potencies: 5, pct: 33 }
+  aspero: { potencies: 3, pct: 10 },
+  perfeito: { potencies: 4, pct: 20 },
+  rutilado: { potencies: 5, pct: 30 }
 };
 
 export const CRYSTAL_COLORS = {
@@ -44,17 +46,20 @@ export function colorsForQuality(quality) {
 }
 
 export const POTENCY_LETTERS = ["a", "b", "c", "d", "e"];
-// Jogador vê forma, não letra (Ygor 2026-12-26): a triângulo,
-// b dois triângulos, c losango, d pentágono, e hexágono.
-// Círculo = pérola/furo "o". Letras seguem internas/save.
-export const POTENCY_GLYPHS = { a: "▲", b: "⋈", c: "◆", d: "⬟", e: "⬢" };
+// Jogador vê forma, não letra (Ygor 2026-12-26; desenhos novos
+// 2026-12-27): a triângulo, b dois triângulos sem se tocar,
+// c estrela de três pontas, d estrela de quatro pontas (faísca),
+// e dois triângulos opostos. Círculo = pérola/furo "o".
+// Letras seguem internas/save.
+export const POTENCY_GLYPHS = { a: "▲", b: "⋈", c: "▼", d: "✦", e: "⇵" };
 export const potencyGlyph = letter => POTENCY_GLYPHS[letter] || "?";
 export const POTENCY_CONTEXTS = ["mech", "ranged", "melee"];
 export const POTENCY_CONTEXT_LABEL = {
   mech: "no mecha", ranged: "em arma de tiro", melee: "em corpo a corpo"
 };
-// {p} = porcentagem da qualidade (11/22/33). Textos da proposta v2,
-// com os percentuais antigos (10/20/30) trocados pela regra atual.
+// {p} = força da potência em % (base 10/20/30 pela qualidade,
+// já amplificada pela purificação quando quem chama passa o pct).
+// Textos da proposta v2.
 export const POTENCY_TABLE = {
   amarelo: {
     a: ["dano das skills a distância +{p}%", "dano de tiro +{p}%", "dano do golpe arremessado/jogado +{p}%"],
@@ -130,12 +135,15 @@ export const POTENCY_TABLE = {
 export const POTENCY_TABLE_STATUS =
   "proposta v2 — aguardando revisão do Ygor (efeito fino ainda não aplicado)";
 
-export function potencyText(color, letter, context, quality) {
+export function potencyText(color, letter, context, quality, pctOverride = null) {
   const cell = POTENCY_TABLE[color]?.[letter];
   if (!cell) return "";
   const index = Math.max(0, POTENCY_CONTEXTS.indexOf(context));
-  const pct = CRYSTAL_QUALITY_RULE[quality]?.pct ?? 0;
-  return cell[index].replaceAll("{p}", String(pct));
+  const raw = Number.isFinite(Number(pctOverride)) && pctOverride !== null
+    ? Number(pctOverride) : CRYSTAL_QUALITY_RULE[quality]?.pct ?? 0;
+  const pct = Math.round(raw * 10) / 10;
+  return cell[index].replaceAll("{p}",
+    String(pct).replace(".", ","));
 }
 
 const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
@@ -147,13 +155,19 @@ const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * li
 // pérola/gema engastada ou null. `potencies` continua derivada dos
 // slots (só as letras naturais presentes), pra UI atual seguir
 // funcionando. `powerMult` é a força das potências naturais:
-// purificação/refino somam +5% cada até o teto de +15% no total, e
+// cada purificação (máx. 2) soma +10 PONTOS percentuais à força
+// das que sobram (Ygor 2026-12-27: rutilado 30% → 40% → 50%), e
 // polimento multiplica por 1,30 (e trava modificações pra sempre).
+// powerMult guarda isso como razão sobre a base da qualidade
+// (50% num rutilado = 50/30), pra parte removida herdar a força.
 // Pérola/gema engastada vale pela própria cor/qualidade/powerMult
 // herdados na perfuração — NÃO multiplica de novo pela força do
 // cristal hospedeiro (senão voltar pro mesmo cristal dobraria o bônus).
-export const LAPIDATION_BONUS_CAP_PCT = 15;
-export const LAPIDATION_BONUS_STEP_PCT = 5;
+export const LAPIDATION_BONUS_CAP_PCT = 20;
+export const LAPIDATION_BONUS_STEP_PCT = 10;
+// Ampliação de refino avulso de save antigo (ação que não existe
+// mais): cada uma continua valendo +5 pontos, sem passar do teto.
+export const LEGACY_REFINE_BONUS_PCT = 5;
 export const POLISH_MULT = 1.3;
 
 const clampPowerMult = value => {
@@ -174,6 +188,7 @@ export function normalizeSocketedItem(raw) {
     letter: raw.letter, powerMult: clampPowerMult(raw.powerMult)
   };
   if (typeof raw.uid === "string" && raw.uid) item.uid = raw.uid;
+  if (raw.novo === true) item.novo = true;
   return item;
 }
 
@@ -217,23 +232,39 @@ export function crystalModCounters(raw) {
     refino,
     refinoAmplificacoes,
     berloque: Math.max(count("berloque", "berloques"), listCount("berloque")),
+    fusao: Math.max(count("fusao", "fusoes"), listCount("fusao")),
+    juncao: Math.max(count("juncao", "juncoes"), listCount("juncao")),
+    ascendencia: Math.max(count("ascendencia", "ascendencias"), listCount("ascendencia")),
     polimento: count("polimento", "polished", "polido") > 0 || listCount("polimento") > 0
   };
 }
 
-// Bônus de purificação+refino em pontos percentuais, teto +15 total.
+// Bônus em PONTOS percentuais sobre a base da qualidade: +10 por
+// purificação (máx. 2 = +20), mais o legado do refino avulso.
 export const crystalBonusPct = raw => {
   const counters = crystalModCounters(raw);
   return Math.min(LAPIDATION_BONUS_CAP_PCT,
-    LAPIDATION_BONUS_STEP_PCT * (counters.purificacao + counters.refinoAmplificacoes));
+    LAPIDATION_BONUS_STEP_PCT * Math.min(2, counters.purificacao)
+    + LEGACY_REFINE_BONUS_PCT * counters.refinoAmplificacoes);
 };
 
-// powerMult é derivado dos contadores+polimento (o campo gravado é
-// só cache): normalizar recalcula, então save editado não inventa força.
-export function deriveCrystalPowerMult(raw) {
+// Força de cada potência natural em %: base da qualidade + bônus.
+export function crystalPotencyPct(raw) {
+  const quality = CRYSTAL_QUALITIES.includes(raw?.quality)
+    ? raw.quality : "aspero";
   const counters = crystalModCounters(raw);
-  const base = 1 + crystalBonusPct(raw) / 100;
-  return counters.polimento ? base * POLISH_MULT : base;
+  const pct = CRYSTAL_QUALITY_RULE[quality].pct + crystalBonusPct(raw);
+  return counters.polimento ? pct * POLISH_MULT : pct;
+}
+
+// powerMult é derivado dos contadores+polimento (o campo gravado é
+// só cache): normalizar recalcula, então save editado não inventa
+// força. É a razão força/base, pra parte removida e pérola/gema
+// herdarem o % exato do momento da perfuração.
+export function deriveCrystalPowerMult(raw) {
+  const quality = CRYSTAL_QUALITIES.includes(raw?.quality)
+    ? raw.quality : "aspero";
+  return crystalPotencyPct(raw) / CRYSTAL_QUALITY_RULE[quality].pct;
 }
 
 // Sorteia cor válida pra qualidade + potências (duplicatas valem).
@@ -285,7 +316,7 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   }
   const counters = crystalModCounters(raw);
   const mods = {};
-  for (const key of ["perfuracao", "purificacao", "refino", "berloque"])
+  for (const key of ["perfuracao", "purificacao", "refino", "berloque", "fusao", "juncao", "ascendencia"])
     if (counters[key] > 0) mods[key] = counters[key];
   if (counters.refino > 0) mods.refinoAmplificacoes = counters.refinoAmplificacoes;
   if (counters.polimento) mods.polimento = true;
@@ -310,12 +341,16 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
       "perforations", "purifications", "refinements", "berloque"])
       if (Number(raw[field]) > 0) out[field] = Math.floor(Number(raw[field]));
     if (Number(raw.createdAt) > 0) out.createdAt = Number(raw.createdAt);
+    // Recém-ganho e ainda não selecionado (Ygor 2026-12-27): fica
+    // no início da grade até o jogador tocar nele. Save antigo sem
+    // o campo não ganha "novo" de repente.
+    if (raw.novo === true) out.novo = true;
   }
   return out;
 }
 
-// Padrão dos slots em formas: "▲ ○ — ⬢", engastado entre
-// parênteses — "▲ ○(⋈) ◆(◆) ⬢". Furo "o" vira ○, "-" vira —.
+// Padrão dos slots em formas: "▲ ○ — ⇵", engastado entre
+// parênteses — "▲ ○(⋈) ▼(▼) ⇵". Furo "o" vira ○, "-" vira —.
 export function crystalSlotsText(crystal) {
   const c = normalizeCrystal(crystal);
   return c.slots.map(slot => slot.letter ? potencyGlyph(slot.letter)
@@ -332,6 +367,9 @@ const CRYSTAL_MOD_DEFS = [
   ["purificacao", "purificação", ["purificacoes", "purifications", "purificacao"]],
   ["refino", "refino", ["refinos", "refinements", "refino"]],
   ["berloque", "berloque", ["berloques", "berloque"]],
+  ["fusao", "nasceu de fusão", ["fusoes", "fusao"]],
+  ["juncao", "nasceu de junção", ["juncoes", "juncao"]],
+  ["ascendencia", "nasceu de ascendência", ["ascendencias", "ascendencia"]],
   ["polimento", "polimento", ["polished", "polido", "polimento"]]
 ];
 export function crystalMods(raw) {
@@ -349,6 +387,22 @@ export function crystalMods(raw) {
     count = Math.max(count, list.filter(entry =>
       entry === key || entry?.type === key || entry?.kind === key).length);
     if (count > 0) out.push({ key, label, count });
+  }
+  // Derivado do estado atual (save antigo sem contador não fica
+  // atrás): furo aberto conta a perfuração/purificação que o abriu
+  // (sem dobrar quando o contador já existe) e pérola/gema
+  // engastada conta como modificação enquanto estiver encaixada.
+  const slots = Array.isArray(c.slots) ? c.slots : [];
+  const derived = [
+    ["perfuracao", "perfuração", slots.filter(slot => slot?.hole === "o").length],
+    ["purificacao", "purificação", slots.filter(slot => slot?.hole === "-").length],
+    ["engaste", "engaste", slots.filter(slot => slot?.socketed).length]
+  ];
+  for (const [key, label, count] of derived) {
+    if (!count) continue;
+    const found = out.find(mod => mod.key === key);
+    if (found) found.count = Math.max(found.count, count);
+    else out.push({ key, label, count });
   }
   return out;
 }
@@ -372,9 +426,8 @@ export function crystalLabel(crystal) {
 }
 export function crystalPotenciesText(crystal) {
   const c = normalizeCrystal(crystal);
-  const force = c.powerMult !== 1
-    ? `, força ×${c.powerMult.toFixed(2).replace(".", ",")}` : "";
-  return `potências ${crystalSlotsText(c)} (${CRYSTAL_QUALITY_RULE[c.quality].pct}% cada${force})`;
+  const pct = Math.round(crystalPotencyPct(c) * 10) / 10;
+  return `potências ${crystalSlotsText(c)} (${String(pct).replace(".", ",")}% cada)`;
 }
 export const crystalGroupKey = crystal => {
   const c = normalizeCrystal(crystal);
@@ -441,7 +494,8 @@ export const pendingRevealCrystals = vault =>
 // revelado; a revelação acontece um por um ao voltar ao lobby.
 export function grantCrystal(vault, quality, rng = Math.random) {
   normalizeVaultCrystals(vault, rng);
-  const crystal = { uid: nextCrystalUid(vault), ...rollCrystal(quality, rng), revealed: false };
+  const crystal = { uid: nextCrystalUid(vault), ...rollCrystal(quality, rng),
+    revealed: false, novo: true };
   vault.crystalItems.push(crystal);
   syncCrystalCounts(vault);
   return crystal;
@@ -475,9 +529,21 @@ export function takeCrystalGroups(vault, selected, capacity = 3) {
 
 export function returnCrystals(vault, crystals) {
   normalizeVaultCrystals(vault);
-  for (const raw of crystals || [])
-    vault.crystalItems.push(normalizeCrystal(raw, vault));
+  for (const raw of crystals || []) {
+    const crystal = normalizeCrystal(raw, vault);
+    delete crystal.novo; // voltou pro estoque, não é novidade
+    vault.crystalItems.push(crystal);
+  }
   syncCrystalCounts(vault);
+}
+
+// Jogador tocou/selecionou o cristal na grade: deixa de ser novo e
+// volta pra ordem normal da lista (Ygor 2026-12-27).
+export function markCrystalSeen(vault, uid) {
+  const crystal = (vault.crystalItems || []).find(c => c?.uid === uid);
+  if (!crystal || crystal.novo !== true) return false;
+  delete crystal.novo;
+  return true;
 }
 
 // ===== Escolha individual (Ygor 2026-12-25) =====
@@ -510,27 +576,40 @@ const crystalRecency = crystal => {
   const seq = Number(String(crystal.uid || "").split("#")[1]);
   return Number.isFinite(seq) ? seq : 0;
 };
-export const CRYSTAL_SORTS = ["modificacoes", "cor", "qualidade", "nome"];
-export function sortCrystals(items, mode = "modificacoes") {
+export const CRYSTAL_SORTS = ["padrao", "cor", "qualidade", "nome"];
+// "padrao" (e o apelido antigo "modificacoes"): mais modificado
+// primeiro — é a exibição padrão, pra onde o botão Padrão volta
+// (Ygor 2026-12-27). Cristal novo (recém-ganho, ainda não
+// selecionado) entra sempre no início da grade, em qualquer
+// ordenação, pro jogador ver de primeira; entre os novos, o mais
+// recente primeiro. Filtro de cor/busca continua valendo antes.
+export function sortCrystals(items, mode = "padrao") {
   const byMods = (a, b) => crystalModCount(b) - crystalModCount(a)
     || QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
     || crystalRecency(b) - crystalRecency(a);
   const sorted = [...(items || [])].map(raw => normalizeCrystal(raw));
+  let byMode = byMods;
   if (mode === "cor")
-    sorted.sort((a, b) =>
+    byMode = (a, b) =>
       CRYSTAL_COLOR_ORDER.indexOf(a.color) - CRYSTAL_COLOR_ORDER.indexOf(b.color)
-      || byMods(a, b));
+      || byMods(a, b);
   else if (mode === "qualidade")
-    sorted.sort((a, b) => QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
+    byMode = (a, b) => QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
       || crystalModCount(b) - crystalModCount(a)
-      || crystalRecency(b) - crystalRecency(a));
+      || crystalRecency(b) - crystalRecency(a);
   else if (mode === "nome") {
     const sortName = c => crystalName(c)
       || `${CRYSTAL_COLORS[c.color].label} ${CRYSTAL_QUALITY_LABEL[c.quality]}`;
-    sorted.sort((a, b) => sortName(a).localeCompare(sortName(b), "pt-BR")
-      || byMods(a, b));
+    byMode = (a, b) => sortName(a).localeCompare(sortName(b), "pt-BR")
+      || byMods(a, b);
   }
-  else sorted.sort(byMods);
+  sorted.sort((a, b) => {
+    const aNew = a.novo === true, bNew = b.novo === true;
+    if (aNew !== bNew) return aNew ? -1 : 1;
+    if (aNew && bNew)
+      return crystalRecency(b) - crystalRecency(a) || byMode(a, b);
+    return byMode(a, b);
+  });
   return sorted;
 }
 
@@ -555,10 +634,15 @@ export function crystalMatchesSearch(crystal, query) {
 }
 
 // Lista pronta pra tela de escolha: só disponíveis, filtrada pela
-// busca e organizada do jeito que o jogador escolheu.
-export function listAvailableCrystals(vault, { sort = "modificacoes", query = "" } = {}) {
+// busca e/ou pela cor escolhida no dropdown, organizada do jeito
+// que o jogador escolheu. Cor vazia/desconhecida = todas as cores.
+export function listAvailableCrystals(vault,
+  { sort = "padrao", query = "", color = "" } = {}) {
+  const colorFilter = CRYSTAL_COLORS[color] ? color : "";
   return sortCrystals(
-    availableCrystals(vault).filter(c => crystalMatchesSearch(c, query)), sort);
+    availableCrystals(vault).filter(c =>
+      (!colorFilter || c.color === colorFilter)
+      && crystalMatchesSearch(c, query)), sort);
 }
 
 export function crystalSelectionOk(selectedUids, vault, capacity = 3) {

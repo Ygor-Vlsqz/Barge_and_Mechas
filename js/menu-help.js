@@ -5,8 +5,24 @@
 //
 // Os textos descrevem só o que o jogo já faz hoje (conferido no
 // código): reforjar existe pra mecha que já é seu, não pra arma.
+import {
+  CRYSTAL_COLORS, CRYSTAL_COLOR_ORDER, POTENCY_LETTERS,
+  POTENCY_CONTEXTS, potencyText,
+} from "./crystals.js";
+import { potencyIconSvg, potencyShapeName } from "./crystal-shapes.js";
 
 export const MENU_HELP = {
+  // Primeira abertura (Ygor 2026-12-27): quem abre pela primeira vez
+  // não sabe o que fazer. Mesmos cards curtos da ajuda, uma vez só.
+  bemvindo: {
+    title: "👋 Bem-vindo à barcaça",
+    cards: [
+      { t: "O que é o jogo", b: "Você pilota um mecha que defende a barcaça: ela pousa num mundo, os bichos vêm em ondas e você segura o lugar." },
+      { t: "Antes de sair", b: "Na Montagem você escolhe as armas do mecha. No começo você tem o Watcher e a Blaster Alpha — já dá pra jogar." },
+      { t: "Apertar JOGAR", b: "Aperte JOGAR pra descer no mundo. Defenda a barcaça das ondas: se ela cair, a expedição acaba." },
+      { t: "Coletar e voltar", b: "Bicho morto deixa carcaça: colete e entregue na barcaça pra virar material. Entre ondas, vote pra extrair e voltar com o loot." },
+    ],
+  },
   montagem: {
     title: "🛠️ Montagem",
     cards: [
@@ -37,10 +53,13 @@ export const MENU_HELP = {
   lapidacao: {
     title: "💎 Lapidação",
     cards: [
-      { t: "O que é", b: "Aqui você trabalha os seus cristais: cada um guarda potências que melhoram armas e mechas." },
-      { t: "Mexer num cristal", b: "Toque num cristal e numa potência pra perfurar, purificar ou refinar. Também dá pra polir e dar nome ao cristal." },
-      { t: "Fundir e juntar", b: "Fusão mistura 2 cristais como tinta (azul + amarelo = verde). Junção usa 3 pra subir a qualidade ou criar cores raras." },
-      { t: "Partes removidas", b: "Potência tirada de um cristal não some: ela fica guardada e pode virar uma pérola ou uma gema." },
+      // Cores primeiro (Ygor 2026-12-27): antes de fundir/juntar/
+      // ascender, o jogador vê quais cristais existem — as 10 cores,
+      // cada uma tocável, abrindo as potências daquela cor.
+      { t: "As cores que existem", colors: true, b: "Aqui você trabalha os seus cristais: cada um guarda potências que melhoram armas e mechas. São 10 cores — toque numa pra ver as potências dela." },
+      { t: "Fusão, junção e ascendência", b: "Primeiro pegue o cristal da cor que você quer. Fusão mistura 2 como tinta (azul + amarelo = verde), junção mistura 3 cores perfeitas e ascendência junta 3 iguais num melhor." },
+      { t: "Mexer num cristal", b: "Com o cristal certo na mão: potência vale 10/20/30% (áspero/perfeito/rutilado). Purificar primeiro: ela some e as outras ganham +10%. Perfurar depois: guarda a parte mais forte." },
+      { t: "Partes removidas", b: "Potência tirada perfurando fica guardada com a força que tinha e pode virar uma pérola ou uma gema. Potência purificada some pra sempre." },
     ],
   },
   aparencia: {
@@ -69,7 +88,8 @@ export const MENU_HELP = {
 };
 
 let helpEl = null;
-let helpState = { key: null, index: 0 };
+let helpState = { key: null, index: 0, color: null };
+let helpOnClose = null;
 let helpRefs = null;
 
 function buildHelp(doc) {
@@ -86,6 +106,10 @@ function buildHelp(doc) {
   cardTitle.className = "menu-help-card-title";
   const body = doc.createElement("p");
   body.className = "menu-help-body";
+  // Área extra do card de cores da lapidação: grade das 10 cores ou,
+  // com uma cor escolhida, a lista das potências dela.
+  const extra = doc.createElement("div");
+  extra.className = "menu-help-extra";
   const nav = doc.createElement("div");
   nav.className = "menu-help-nav";
   const prev = doc.createElement("button");
@@ -105,24 +129,107 @@ function buildHelp(doc) {
   close.type = "button";
   close.className = "menu-help-close";
   close.textContent = "Fechar";
-  card.append(title, cardTitle, body, nav, close);
+  card.append(title, cardTitle, body, extra, nav, close);
   overlay.append(card);
   doc.body.appendChild(overlay);
 
+  const clearExtra = () => {
+    extra.innerHTML = "";
+    if (Array.isArray(extra.children)) extra.children.length = 0;
+  };
+  // Grade das 10 cores, cada uma tocável (alvo grande no celular).
+  const renderColors = () => {
+    clearExtra();
+    const grid = doc.createElement("div");
+    grid.className = "menu-help-colors";
+    for (const color of CRYSTAL_COLOR_ORDER) {
+      const info = CRYSTAL_COLORS[color];
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "menu-help-color";
+      btn.setAttribute("data-help-color", color);
+      btn.setAttribute("aria-label", `Potências do cristal ${info.label}`);
+      const dot = doc.createElement("span");
+      dot.className = "menu-help-dot";
+      dot.setAttribute("style", `background:${info.hex}`);
+      const label = doc.createElement("span");
+      label.textContent = info.label;
+      btn.append(dot, label);
+      btn.onclick = () => { helpState.color = color; render(); };
+      grid.append(btn);
+    }
+    extra.append(grid);
+  };
+  // Lista das potências da cor escolhida: as 5 formas com o desenho
+  // novo e o efeito nos 3 contextos, texto da tabela do jogo
+  // (potencyText) com a força base 10/20/30% por qualidade.
+  const renderColorPotencies = color => {
+    clearExtra();
+    const info = CRYSTAL_COLORS[color];
+    const back = doc.createElement("button");
+    back.type = "button";
+    back.className = "menu-help-back";
+    back.textContent = "← Todas as cores";
+    back.onclick = () => { helpState.color = null; render(); };
+    const list = doc.createElement("div");
+    list.className = "menu-help-potencies";
+    const icons = { mech: "🤖", ranged: "🔫", melee: "⚔️" };
+    for (const letter of POTENCY_LETTERS) {
+      const row = doc.createElement("div");
+      row.className = "menu-help-potency";
+      row.setAttribute("data-help-potency", letter);
+      const ico = doc.createElement("span");
+      ico.className = "menu-help-potency-ico";
+      ico.innerHTML = potencyIconSvg(letter, info.hex, 34);
+      const main = doc.createElement("span");
+      main.className = "menu-help-potency-main";
+      const name = doc.createElement("b");
+      name.textContent = potencyShapeName(letter);
+      main.append(name);
+      for (const context of POTENCY_CONTEXTS) {
+        const fx = doc.createElement("span");
+        fx.className = "menu-help-potency-fx";
+        // {p} da tabela vira a força base das 3 qualidades.
+        fx.textContent = `${icons[context]} `
+          + potencyText(color, letter, context, "rutilado")
+            .replaceAll("30%", "10/20/30%");
+        main.append(fx);
+      }
+      row.append(ico, main);
+      list.append(row);
+    }
+    extra.append(back, list);
+  };
   const render = () => {
     const help = MENU_HELP[helpState.key];
     if (!help) return;
     const i = Math.max(0, Math.min(helpState.index, help.cards.length - 1));
     helpState.index = i;
+    const cardDef = help.cards[i];
+    if (!cardDef.colors || !CRYSTAL_COLORS[helpState.color])
+      helpState.color = null;
     title.textContent = help.title;
-    cardTitle.textContent = help.cards[i].t;
-    body.textContent = help.cards[i].b;
+    if (cardDef.colors && helpState.color) {
+      const info = CRYSTAL_COLORS[helpState.color];
+      cardTitle.textContent = `${info.emoji} Cristal ${info.label}`;
+      const nasce = info.group === "primaria" ? "nasce áspero, perfeito e rutilado"
+        : info.group === "secundaria" ? "nasce perfeito e rutilado"
+        : "só existe rutilado";
+      body.textContent = `Foco: ${info.focus}; ${nasce}. `
+        + "Potência vale 10% no áspero, 20% no perfeito e 30% no rutilado.";
+      renderColorPotencies(helpState.color);
+    } else {
+      cardTitle.textContent = cardDef.t;
+      body.textContent = cardDef.b;
+      if (cardDef.colors) renderColors();
+      else clearExtra();
+    }
     pos.textContent = `${i + 1}/${help.cards.length}`;
     prev.disabled = i === 0;
     next.disabled = i === help.cards.length - 1;
   };
-  prev.onclick = () => { helpState.index--; render(); };
-  next.onclick = () => { helpState.index++; render(); };
+  prev.onclick = () => { helpState.index--; helpState.color = null; render(); };
+  next.onclick = () => { helpState.index++; helpState.color = null; render(); };
   close.onclick = () => closeMenuHelp();
   // Tocar fora do cartão fecha, igual aos outros menus do lobby.
   let downOutside = false;
@@ -131,18 +238,19 @@ function buildHelp(doc) {
     if (downOutside && e.target === overlay) closeMenuHelp();
     downOutside = false;
   });
-  helpRefs = { overlay, title, cardTitle, body, pos, prev, next, close, render };
+  helpRefs = { overlay, title, cardTitle, body, extra, pos, prev, next, close, render };
   return helpRefs;
 }
 
-export function openMenuHelp(key, doc = document) {
+export function openMenuHelp(key, doc = document, opts = {}) {
   if (!MENU_HELP[key]) return false;
   if (!helpEl || helpEl.ownerDocument !== doc) {
     helpRefs = buildHelp(doc);
     helpEl = helpRefs.overlay;
     helpEl.ownerDocument = doc;
   }
-  helpState = { key, index: 0 };
+  helpState = { key, index: 0, color: null };
+  helpOnClose = typeof opts.onClose === "function" ? opts.onClose : null;
   helpRefs.render();
   helpEl.classList.remove("hide");
   return true;
@@ -150,6 +258,23 @@ export function openMenuHelp(key, doc = document) {
 
 export function closeMenuHelp() {
   helpEl?.classList.add("hide");
+  const onClose = helpOnClose;
+  helpOnClose = null;
+  onClose?.();
+}
+
+// Boas-vindas: mostra só na primeira abertura. Save que já existia
+// quando o campo nasceu entra como já visto (não interrompe quem já
+// joga); save novo nasce não visto e só marca ao fechar os cards.
+export function ensureWelcomeSeen(vault, hadSave) {
+  if (typeof vault.welcomeSeen !== "boolean")
+    vault.welcomeSeen = !!hadSave;
+  return !vault.welcomeSeen;
+}
+export function markWelcomeSeen(vault) {
+  const changed = vault.welcomeSeen !== true;
+  vault.welcomeSeen = true;
+  return changed;
 }
 
 // Só pros testes headless conferirem estado sem navegador.

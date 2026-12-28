@@ -4,6 +4,8 @@ import { pcHud } from "./pc-hud.js";
 import { EDGES, ISO } from "./config.js";
 import { normalizeCamRot, screenDirToWorld, screenToWorld } from "./camera.js";
 import { BARGE_W, BARGE_D } from "./barge-structure.js";
+import { attachPinchZoom } from "./pinch-zoom.js";
+import { attachFloatingJoystick } from "./floating-joystick.js";
 
 const KEY_TO_HUD = {
   r: "camLeft",
@@ -131,6 +133,21 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       // zoom é manipulado externamente para não criar dependência circular
       window.dispatchEvent(new CustomEvent("mbarge_zoom", { detail: event.deltaY < 0 ? 1.1 : 0.9 }));
     }, { passive: false });
+    // Celular: pinça de dois dedos no canvas, mesmo evento e mesmos
+    // limites da roda do mouse. Um dedo continua o controle normal.
+    attachPinchZoom(cv, factor => {
+      window.dispatchEvent(new CustomEvent("mbarge_zoom", { detail: factor }));
+    });
+    // Celular: toque na metade esquerda, dois terços de baixo, fora dos
+    // controles, vira o joystick de andar onde o dedo tocou; soltar
+    // devolve o stick pra posição padrão. Segundo dedo no canvas é
+    // pinça: o flutuante encerra e o zoom assume (floating-joystick.js).
+    attachFloatingJoystick(cv, {
+      isEnabled: () => state.device === "mobile",
+      onStart: (x, y) => mobileHud.floatMoveStart(x, y),
+      onMove: (x, y) => mobileHud.floatMoveTo(x, y),
+      onEnd: () => mobileHud.floatMoveEnd()
+    });
   }
 
   window.addEventListener("mouseup", event => {
