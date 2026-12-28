@@ -107,14 +107,35 @@ export function unlockedConfigIndexes(ctx, player) {
   const configs = (ctx.MECHS[player.mechType] || ctx.MECHS.Watcher).configs || [];
   return configs.map((c, i) => i).filter(i => levelOf(player) >= configUnlockLevel(configs[i].letter));
 }
-export function skillCost(player, n) {
+// Prole (Teacher): máx. 4 drones no total (fora + guardados dentro
+// dele); cada invocação solta até 2 — guardado sai por metade da
+// energia, novo custa o valor normal dobrado (Ygor 2026-12-28).
+// Custo por drone: novo 10, guardado 5 (par novo = 20, par guardado
+// = 10, misto = 15), repetição sobre essa base.
+export const TEACHER_DRONE_MAX = 4;
+export function teacherDronePlan(ctx, player) {
+  const drones = (ctx?.G?.drones || []).filter(d => d.owner === player.id);
+  const stored = drones.filter(d => d.inside);
+  const outside = drones.filter(d => !d.inside);
+  const slots = Math.max(0, Math.min(2, TEACHER_DRONE_MAX - outside.length));
+  const release = Math.min(slots, stored.length);
+  const create = Math.min(slots - release, TEACHER_DRONE_MAX - drones.length);
+  return { drones, stored, outside, release, create };
+}
+export function skillCost(ctx, player, n) {
   const repeat = player.skillRepeat?.last === n ? player.skillRepeat.count : 0;
+  if (player.mechType === "Teacher" && n === 1 && ctx?.G) {
+    const plan = teacherDronePlan(ctx, player);
+    if (!plan.release && !plan.create) return Infinity; // 4 já fora
+    return skillEnergyCost(n, repeat, player.mechType,
+      plan.create * 10 + plan.release * 5);
+  }
   return skillEnergyCost(n, repeat, player.mechType);
 }
 export function tryUseSkill(ctx, player, n) {
   if (levelOf(player) < skillUnlockLevel(n)) return false;
-  const cost = skillCost(player, n);
-  if ((player.energy ?? 0) < cost) return false;
+  const cost = skillCost(ctx, player, n);
+  if (!Number.isFinite(cost) || (player.energy ?? 0) < cost) return false;
   player.energy -= cost;
   player.skillSeq = (player.skillSeq || 0) + 1; // cliente toca o som da skill ao ver mudar
   player.lastSkill = n;
@@ -1372,6 +1393,8 @@ function orderDrone(ctx, player) {
   }
   if (!drone) {
     drone = { id: G.nid++, owner: player.id, x: player.x, y: player.y,
+      angle: 0, radius: 1.8, speed: 2, life: 20,
+      dmg: teacherDroneDamage(ctx, player),
       hp: 300, maxHp: 300, color: player.color, sprite: null, fury: 0, shootCd: 0 };
     G.drones.push(drone);
   }
@@ -1940,6 +1963,29 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
   return true;
 }
 
+// Dano do tiro do drone do Teacher (Ygor 2026-12-28): dano efetivo
+// da arma equipada na configuração Y (Pastor de Drones) — mesma conta
+// do tiro dela (bônus da config Y, upgrade de dano, cópia, bônus do
+// mecha, cristal da cópia/berloque, atributo por nível) — vezes o
+// droneDmg da configuração vigente. Sem arma no Y: fallback antigo,
+// 35% do dano base do mecha, ainda com o droneDmg vigente.
+export function teacherDroneDamage(ctx, player) {
+  const droneDmg = getPlayerConfig(ctx, player).bonus?.droneDmg || 1;
+  const configs = (ctx.MECHS.Teacher?.configs) || [];
+  const yIndex = configs.findIndex(c => c.letter === "Y");
+  const inst = yIndex >= 0 ? player.loadouts?.[yIndex]?.[0] : null;
+  const def = inst ? ctx.Wep?.WEAPONS[inst.id] : null;
+  if (!inst || !def) return stats(ctx, player).dmg * 0.35 * droneDmg;
+  const crystalFx = weaponFxOf(player, inst, def, "ranged");
+  const dmgMult = ((configs[yIndex].bonus || {}).dmg || 1)
+    * (1 + 0.15 * L(ctx, "dmg"))
+    * (1 + (Number.isFinite(inst.copyBonus) ? inst.copyBonus
+        : player.upgrades?.weaponBonus?.[inst.id] || 0))
+    * (1 + (player.upgrades?.mechBonus?.[player.mechType]?.dmg || 0))
+    * (1 + (crystalFx.dmg || 0));
+  return Math.round(def.dmg * dmgMult * attrPctForLevel(levelOf(player))) * droneDmg;
+}
+
 function useSpecial1(ctx, player, input) {
   const { G, MAP, MECHS, UPG, fx } = ctx;
   const type = player.mechType;
@@ -1948,23 +1994,34 @@ function useSpecial1(ctx, player, input) {
 
   switch (type) {
     case "Teacher": {
-      // Prole: só energia (base dobrada em skillEnergyCost), sem
-      // exigir nem consumir carcaças rebocadas (Ygor 2026-12-28).
-      for (let i = 0; i < 2; i++) {
+      // Prole: só energia, sem carcaças. Solta até 2: primeiro os
+      // guardados (metade do custo, já cobrado em skillCost), depois
+      // novos até o teto de 4 no total (Ygor 2026-12-28).
+      const plan = teacherDronePlan(ctx, player);
+      const dmg = teacherDroneDamage(ctx, player);
+      let orbit = plan.outside.length;
+      const place = drone => {
         const angle = Math.random() * Math.PI * 2;
-        G.drones.push({
-          id: G.nid++,
-          owner: player.id,
-          x: player.x + Math.cos(angle) * 1.5,
-          y: player.y + Math.sin(angle) * 1.5,
-          angle,
-          radius: 1.8 + i * 0.6,
-          speed: 2 + i * 0.5,
-          life: 20,
-          dmg: st.dmg * 0.35,
+        drone.inside = false;
+        drone.x = player.x + Math.cos(angle) * 1.5;
+        drone.y = player.y + Math.sin(angle) * 1.5;
+        drone.angle = angle;
+        drone.radius = 1.8 + (orbit % 4) * 0.6;
+        drone.speed = 2 + (orbit % 4) * 0.5;
+        drone.life = 20;
+        drone.dmg = dmg;
+        drone.orderX = null; drone.orderY = null;
+        orbit++;
+      };
+      plan.stored.slice(0, plan.release).forEach(place);
+      for (let i = 0; i < plan.create; i++) {
+        const drone = {
+          id: G.nid++, owner: player.id, x: player.x, y: player.y,
           color: player.color,
           sprite: "sprites/actors/enemies/fish_grey.png"
-        });
+        };
+        place(drone);
+        G.drones.push(drone);
       }
       player.specialCd = 3;
       fx(player.x, player.y, "PROLE", "#c084fc");
@@ -2329,12 +2386,21 @@ function updateDrones(ctx, dt) {
   if (!G.drones) return;
   for (let i = G.drones.length - 1; i >= 0; i--) {
     const drone = G.drones[i];
-    drone.life -= dt;
-    if (drone.life <= 0) {
-      G.drones.splice(i, 1);
+    const owner = G.players.find(p => p.id === drone.owner);
+    if (drone.inside) { // guardado dentro do Teacher: não orbita nem atira
+      if (owner) { drone.x = owner.x; drone.y = owner.y; }
       continue;
     }
-    const owner = G.players.find(p => p.id === drone.owner);
+    drone.life -= dt;
+    if (drone.life <= 0) {
+      // Vida acabou: volta pra dentro do Teacher (guardado), não some.
+      drone.inside = true;
+      drone.orderX = null; drone.orderY = null;
+      if (owner) { drone.x = owner.x; drone.y = owner.y; }
+      continue;
+    }
+    if (owner?.mechType === "Teacher")
+      drone.dmg = teacherDroneDamage(ctx, owner);
     if (owner && owner.mode === "mecha") {
       drone.angle += drone.speed * dt;
       drone.x = owner.x + Math.cos(drone.angle) * drone.radius;
@@ -4721,7 +4787,7 @@ export function pack(ctx) {
       level: levelOf(player), xp: Math.round(player.xp || 0),
       xpNext: levelOf(player) >= 10 ? null : xpForNextLevel(levelOf(player)),
       energy: Math.round(player.energy || 0), maxEnergy: player.maxEnergy || 150,
-      skillCosts: [1, 2, 3].map(n => skillCost(player, n)),
+      skillCosts: [1, 2, 3].map(n => skillCost(ctx, player, n)),
       craftQueue: (player.craftQueue || []).map(j => ({ weaponId: j.weaponId, readyAt: j.readyAt })),
       pilot: { x: r2(player.pilot.x), y: r2(player.pilot.y), z: r2(player.pilot.z || 0),
         gz: r2(player.pilot.tLevel ?? MAP.gz(player.pilot.x, player.pilot.y)),
@@ -4797,7 +4863,7 @@ export function pack(ctx) {
       id: mech.id, mechType: mech.mechType, x: r2(mech.x), y: r2(mech.y),
       aim: r2(mech.aim), hp: Math.round(mech.hp), maxHp: mech.maxHp, skill1: mech.skill1
     })),
-    drones: G.drones.map(d => ({
+    drones: G.drones.filter(d => !d.inside).map(d => ({
       id: d.id,
       owner: d.owner,
       x: d.x, y: d.y,
