@@ -6339,6 +6339,22 @@ function buildDev() {
       log(`🛠️ DEV: ${made.length}× cristal ${crystalLabel(made[0])} ${POTENCY_GLYPHS[cShape.value]} no cofre`, "#c084fc");
     };
     grp.appendChild(cBtn);
+    const bBiome = mkSelect(Object.entries(BIOMES).map(([biome, info]) =>
+      [biome, info.nome || biome]), "Bioma do material");
+    const bQty = mkQty(); bQty.value = "1000"; bQty.max = "99999";
+    const bRow = document.createElement("div"); bRow.className = "dev-selects";
+    bRow.append(bBiome, bQty); grp.appendChild(bRow);
+    const bBtn = document.createElement("button"); bBtn.className = "dev-btn";
+    bBtn.textContent = "🌿 Gerar material de bioma";
+    bBtn.onclick = () => {
+      const qty = Math.max(1, Math.min(99999, Math.floor(Number(bQty.value) || 1)));
+      vault.biomeMat = vault.biomeMat || {};
+      vault.biomeMat[bBiome.value] = (vault.biomeMat[bBiome.value] || 0) + qty;
+      refresh();
+      if (!$("agroarea").classList.contains("hide")) renderAgroarea();
+      log(`🛠️ DEV: +${qty} material de ${BIOMES[bBiome.value]?.nome || bBiome.value} no cofre`, "#c084fc");
+    };
+    grp.appendChild(bBtn);
     dropdown.appendChild(grp);
   }
 
