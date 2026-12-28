@@ -790,6 +790,29 @@ button.crystal-row { cursor: pointer; }
 .agro-btn:active:not(:disabled) { border-color: #fbbf24; background: #334155; }
 .agro-btn:disabled { opacity: .45; cursor: default; }
 .agro-btn span { display: block; font-size: 13px; font-weight: 600; color: #93c5fd; margin-top: 2px; }
+/* Grid de glândulas do Biolaboratório: tocar numa célula mostra a
+   peça em 3D no palco de cima; selecionada ganha destaque. */
+/* Biolaboratório: computador com a glândula 3D em cima; celular com
+   a 3D à esquerda e grid/ações/baias à direita, sem sobrepor. */
+.biolab-layout { display: flex; flex-direction: column; }
+.biolab-content { min-width: 0; }
+@media (max-width: 640px) {
+  .biolab-layout { flex-direction: row; align-items: flex-start; gap: 10px; }
+  .biolab-layout .gland-3d-stage { flex: 0 0 36%; height: 220px; margin-bottom: 0;
+    position: sticky; top: 0; }
+  .biolab-content { flex: 1 1 auto; }
+  .biolab-content .gland-grid { grid-template-columns: repeat(auto-fill, minmax(min(104px, 100%), 1fr)); }
+}
+.gland-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 8px; }
+.gland-grid-cell { min-height: 76px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 2px; border-radius: 14px; border: 1px solid #475569;
+  background: #1e293b; color: #e2e8f0; cursor: pointer; padding: 8px 6px; overflow-wrap: anywhere; }
+.gland-grid-cell:active { border-color: #fbbf24; background: #334155; }
+.gland-grid-selected { border-color: #fbbf24; background: linear-gradient(170deg, #3b2f12, #1e293b);
+  box-shadow: 0 0 0 2px #fbbf2455; }
+.gland-grid-icon { font-size: 26px; line-height: 1; }
+.gland-grid-name { font-size: 13px; font-weight: 800; text-align: center; }
+.gland-grid-level { font-size: 12px; font-weight: 600; color: #93c5fd; text-align: center; }
 .agro-harvest { background: linear-gradient(180deg, #4ade80, #16a34a); color: #04150a;
   border: none; text-align: center; font-size: 18px; }
 .agro-ready { color: #6ee7b7; font-weight: 800; }

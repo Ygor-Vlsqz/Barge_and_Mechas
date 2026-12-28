@@ -212,3 +212,98 @@ export function useFertilizer(vault, areaUid, now = Date.now()) {
   area.fertilizerUntil = now + FERTILIZER_DURATION_MS;
   return { ok: true, area, fertilizerUntil: area.fertilizerUntil };
 }
+
+// ===== Extratos (Ygor 2026-12-28): usa planta/fruto, então a bancada
+// fica na Agroárea, não no Biolaboratório. Receita fechada por ele:
+// 100 Mat + 1 fruto. Perfeito (Nv.2) faz o base: +25% em 2 cristais
+// aleatórios da build por 3min de missão. Raro (Nv.3) faz o puro:
+// +50% em todos os cristais por 3min de missão. Se os 100 são
+// genéricos nos dois ficou em dúvida na proposta — aqui é Mat
+// genérico nos dois, constante única pra ele corrigir.
+export const EXTRACT_COST_MAT = 100;
+export const EXTRACT_DURATION_MS = 3 * 60 * 1000;
+export const EXTRACTS = {
+  base: { label: "Extrato base", fruit: "perfeito", pct: 25, crystals: 2 },
+  puro: { label: "Extrato puro", fruit: "raro", pct: 50, crystals: Infinity },
+};
+export const EXTRACT_KINDS = Object.keys(EXTRACTS);
+
+export function normalizeExtracts(vault) {
+  if (!vault.extracts || typeof vault.extracts !== "object" || Array.isArray(vault.extracts))
+    vault.extracts = {};
+  for (const kind of EXTRACT_KINDS)
+    vault.extracts[kind] = intAtLeast0(vault.extracts[kind]);
+  const active = vault.activeExtract;
+  vault.activeExtract = active && EXTRACTS[active.kind]
+    ? {
+        kind: active.kind,
+        crystalUids: Array.isArray(active.crystalUids)
+          ? active.crystalUids.filter(uid => typeof uid === "string") : [],
+        durationMs: EXTRACT_DURATION_MS,
+      }
+    : null;
+  return vault;
+}
+
+// O que falta pra preparar, sem consumir nada: a tela mostra a falta
+// em linguagem de jogador e o botão fica bloqueado.
+export function canPrepareExtract(vault, kind) {
+  normalizeAgroVault(vault);
+  normalizeExtracts(vault);
+  const recipe = EXTRACTS[kind];
+  if (!recipe) return { ok: false, reason: "tipo-invalido", missing: [] };
+  const missing = [];
+  if ((vault.fruits[recipe.fruit] || 0) < 1)
+    missing.push({ what: "fruto", fruit: recipe.fruit, need: 1, have: vault.fruits[recipe.fruit] || 0 });
+  if ((Number(vault.mat) || 0) < EXTRACT_COST_MAT)
+    missing.push({ what: "mat", need: EXTRACT_COST_MAT, have: Math.floor(Number(vault.mat) || 0) });
+  return missing.length
+    ? { ok: false, reason: "falta-ingrediente", missing }
+    : { ok: true, missing: [] };
+}
+
+export function prepareExtract(vault, kind) {
+  const check = canPrepareExtract(vault, kind);
+  if (!check.ok) return check;
+  const recipe = EXTRACTS[kind];
+  vault.fruits[recipe.fruit]--;
+  vault.mat -= EXTRACT_COST_MAT;
+  vault.extracts[kind]++;
+  return { ok: true, kind, extracts: vault.extracts[kind] };
+}
+
+// Ativa 1 extrato preparado pra próxima expedição. No base, os 2
+// cristais são sorteados na ativação entre os da build (uids que a
+// tela passa: mecha + armas equipadas) e ficam gravados — o efeito
+// não ressorteia a cada snapshot. Sem cristal na build não ativa e
+// não consome: extrato sem cristal não tem onde agir.
+export function activateExtract(vault, kind, buildCrystalUids = [], rng = Math.random) {
+  normalizeExtracts(vault);
+  const recipe = EXTRACTS[kind];
+  if (!recipe) return { ok: false, reason: "tipo-invalido" };
+  if (vault.activeExtract) return { ok: false, reason: "ja-ativo" };
+  if ((vault.extracts[kind] || 0) < 1) return { ok: false, reason: "sem-extrato" };
+  const uids = [...new Set((buildCrystalUids || []).filter(uid => typeof uid === "string" && uid))];
+  if (!uids.length) return { ok: false, reason: "sem-cristal" };
+  let chosen = [];
+  if (kind === "base") {
+    const pool = [...uids];
+    while (chosen.length < Math.min(recipe.crystals, pool.length)) {
+      const i = Math.floor(Math.max(0, Math.min(0.999999, Number(rng()) || 0)) * pool.length);
+      chosen.push(pool.splice(i, 1)[0]);
+    }
+  }
+  vault.extracts[kind]--;
+  vault.activeExtract = { kind, crystalUids: chosen, durationMs: EXTRACT_DURATION_MS };
+  return { ok: true, kind, crystalUids: chosen };
+}
+
+// Multiplicador do extrato ativo num cristal: puro vale pra todos,
+// base só nos sorteados. Sem extrato ativo, 1 (nada muda).
+export function extractMultFor(vault, crystalUid) {
+  const active = vault?.activeExtract;
+  if (!active || !EXTRACTS[active.kind]) return 1;
+  if (active.kind === "puro") return 1 + EXTRACTS.puro.pct / 100;
+  return (active.crystalUids || []).includes(crystalUid)
+    ? 1 + EXTRACTS.base.pct / 100 : 1;
+}

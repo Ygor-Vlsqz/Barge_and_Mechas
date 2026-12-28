@@ -55,7 +55,8 @@ export const serializeAccountExport = account => JSON.stringify(account, null, 2
 const VAULT_OBJECT_FIELDS = [
   "diagFragments", "mobParts", "biomeMat", "arsenal", "loadouts",
   "crystals", "mechCrystals", "glands", "fruits", "weaponBonus",
-  "mechBonus", "mechProgress", "offerings"
+  "mechBonus", "mechProgress", "offerings", "mechGlands",
+  "extracts", "activeExtract", "glandBays"
 ];
 const VAULT_ARRAY_FIELDS = [
   "packs", "unlockedWeapons", "craftQueue", "unlockedMechBlueprints", "ownedMechs",

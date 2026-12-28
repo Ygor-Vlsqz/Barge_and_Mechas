@@ -100,13 +100,22 @@ import {
   FERTILIZER_PER_PERFECT_FRUIT, normalizeAgroVault, canCreateAgroArea,
   createAgroArea, plantFruit, agroCropState, agroUpgradeChance,
   harvestAgroArea, destroyPerfectFruit, useFertilizer, fertilizerActive,
-  isPreferredBiome, fruitPreferredBiomeName
+  isPreferredBiome, fruitPreferredBiomeName,
+  EXTRACTS, EXTRACT_KINDS, EXTRACT_COST_MAT, normalizeExtracts,
+  canPrepareExtract, prepareExtract, activateExtract, extractMultFor
 } from "./agroarea.js";
 import {
   GLAND_TYPES, GLAND_TYPE_LABEL, GLAND_QUALITIES, GLAND_QUALITY_LABEL,
   GLAND_QUALITY_PLURAL, GLAND_MECH_EFFECT, glandLabel, glandQualityOf,
   migrateLegacyGlands, grantGland, takeGlands, takeGlandOfQuality,
-  glandCountsByType, syncGlandCounts,
+  glandCountsByType, syncGlandCounts, normalizeMechGlands, mechGlandsOf,
+  glandCapacityForMech, canApplyGland, applyGlandToMech,
+  finishGlandRemoval, glandUpgradeState, GLAND_REMOVAL_MS,
+  GLAND_BAY_COST, GLAND_BAY_MAX, GLAND_FOCUSES, GLAND_FOCUS_LABEL,
+  hasGlandBay, canBuildGlandBay, buildGlandBay, glandBaysOf,
+  enqueueGlandModification, completeGlandBays, GLAND_MODIFICATION_MS,
+  glandBayQueueState,
+  GLAND_REMOVAL_DEATH_CHANCE, GLAND_LEVEL,
 } from "./glands.js";
 
 
@@ -229,6 +238,9 @@ for (const job of vault.craftQueue)
 // mutagênica nível 3 vira evoluída com top sorteado; tipo sorteado
 // entre os 8. Persistido no saveVault() logo abaixo.
 migrateLegacyGlands(vault);
+normalizeMechGlands(vault); // peças aplicadas por mecha (save antigo: vazio)
+normalizeExtracts(vault); // extratos preparados/ativo (save antigo: zero)
+glandBaysOf(vault); // baias de laboratório (save antigo: nenhuma)
 vault.unlockedMechBlueprints = Array.isArray(vault.unlockedMechBlueprints) ? vault.unlockedMechBlueprints : [];
 {
   const hadProgress = vault.mat > 0 || vault.diag > 0 || vault.unlockedWeapons.length > 0
@@ -1495,44 +1507,205 @@ const fruitStockChips = () => FRUIT_QUALITIES.map(quality =>
   `<span class="part-chip">🍎 <b>${vault.fruits[quality] || 0}×</b> ${quality} `
   + `(Nv.${FRUIT_LEVEL[quality]})</span>`).join("");
 
+let biolabSelectedGlandUid = null;
 function renderBiolab() {
   normalizeAgroVault(vault);
+  normalizeMechGlands(vault);
   syncGlandCounts(vault);
-  // Ygor 2026-12-28: contagem de glândulas por qualidade E por
-  // tipo (os 8 combinados), sem detalhe do cofre nem frutos aqui.
-  const glandCounts = GLAND_QUALITIES.map(quality =>
-    `<span class="part-chip">🧬 <b>${vault.glands[quality] || 0}×</b> ${GLAND_QUALITY_PLURAL[quality]}</span>`).join("");
-  const byType = glandCountsByType(vault);
-  const typeCounts = GLAND_TYPES.map(type =>
-    `<span class="part-chip"><b>${byType[type]}×</b> ${GLAND_TYPE_LABEL[type]}</span>`).join("");
-  // Palco da glândula em metaballs (forma do Ygor no Blender,
-  // 2026-12-28): gira e pulsa como a arma 3D do arsenal, no mesmo
-  // renderer. Forma conforme a melhor peça do estoque: evoluída/
-  // hologênica mostra a de três partes no desenho do top (Alpha
-  // dominante, Beta uma contraída, Ômega rodízio), mutagênica a de
-  // duas; senão a apática. Emoji é o fallback se o 3D não carregar
-  // (sem internet pro Three.js, por exemplo).
-  const glandBest = glandBestForItems(vault.glandItems);
+  completeCraftQueue(); // retirada de glândula vencida conclui aqui
+  completeGlandBays(vault); // modificação vencida entrega a peça
+  const mechType = MECHS[S.selectedMech] ? S.selectedMech : "Watcher";
+  const mech = MECHS[mechType];
+  const items = vault.glandItems || [];
+  if (!items.some(g => g.uid === biolabSelectedGlandUid)) {
+    // Sem clique ainda, abre na melhor peça do estoque; clicando no
+    // grid, a 3D de cima passa a ser a peça clicada (Ygor 2026-12-28).
+    const rank = g => (GLAND_LEVEL[g.quality] || 0) * 10
+      + ({ alpha: 3, beta: 2, omega: 1 }[g.top] || 0);
+    biolabSelectedGlandUid = [...items].sort((a, b) => rank(b) - rank(a))[0]?.uid || null;
+  }
+  const selected = items.find(g => g.uid === biolabSelectedGlandUid) || null;
+  // Forma 3D segue a peça selecionada; sem peça, a melhor do estoque
+  // (e sem nenhuma, apática sarcógena de enfeite, como já era).
+  const glandBest = selected
+    ? glandBestForItems([selected]) : glandBestForItems(items);
   const glandForm = glandBest.form;
   const glandFormLabel = {
     "evoluida-alpha": "evoluída Alpha", "evoluida-beta": "evoluída Beta",
     "evoluida-beta-modificada": "evoluída Beta modificada",
     "evoluida-omega": "evoluída Ômega", mutagenica: "mutagênica",
   }[glandForm] || "apática";
+  const glandCounts = GLAND_QUALITIES.map(quality =>
+    `<span class="part-chip">🧬 <b>${vault.glands[quality] || 0}×</b> ${GLAND_QUALITY_PLURAL[quality]}</span>`).join("");
+  const byType = glandCountsByType(vault);
+  const typeCounts = GLAND_TYPES.map(type =>
+    `<span class="part-chip"><b>${byType[type]}×</b> ${GLAND_TYPE_LABEL[type]}</span>`).join("");
+  // Baia de modificação (Ygor 2026-12-28): sem ela, mutação/evolução
+  // bloqueadas; construir consome 2 cilindros + 3 glândulas (menor
+  // qualidade primeiro — suposição, ele não fechou a qualidade).
+  const bayCheck = canBuildGlandBay(vault);
+  const bayMissing = (bayCheck.missing || []).map(m => m.what === "cilindro"
+    ? `cilindros de fusão prontos e livres: tem ${m.have}, precisa de ${m.need}`
+    : `glândulas no cofre: tem ${m.have}, precisa de ${m.need}`).join(" • ");
+  const bays = glandBaysOf(vault);
+  const queueState = glandBayQueueState(vault);
+  const jobLabel = job => ({
+    mutacao: "Mutação → mutagênica", evolucao: "Evolução → evoluída",
+    hologenica: "Graduação → hologênica",
+  }[job.kind] || job.kind);
+  const bayCards = bays.map((bay, index) => {
+    const jobs = bay.queue.map((job, jobIndex) =>
+      `<div>${jobIndex === 0 ? "▶️ Fazendo" : "⏳ Esperando"}: ${escapeHtml(jobLabel(job))} `
+      + `(${job.ingredients.map(g => escapeHtml(glandLabel(g))).join(" + ")})`
+      + `${job.focus ? ` • foco ${escapeHtml(GLAND_FOCUS_LABEL[job.focus] || job.focus)}` : ""}`
+      + ` — pronto em <b>${fmtRemaining(job.readyAt - Date.now())}</b></div>`).join("");
+    return `<div class="agro-card"><div class="agro-card-title">🛠️ Baia ${index + 1}</div>`
+      + (jobs || `<div>Baia livre — nenhuma modificação rodando.</div>`) + `</div>`;
+  }).join("");
+  const bayHtml = `<div class="parts-title">🛠️ Baias de laboratório (${bays.length}/${GLAND_BAY_MAX})</div>`
+    + `<p class="agro-hint">É na baia que dá pra fazer todos os tipos de modificação nas glândulas. `
+    + `Cada baia faz uma coisa por vez; a fila de espera é pilotos − 1 `
+    + `(${queueState.pilots} piloto(s): ${queueState.bays} fazendo + ${queueState.waitingCapacity} esperando). `
+    + `Cada modificação leva ${GLAND_MODIFICATION_MS / 3600000}h na baia.</p>`
+    + (bays.length ? `<div class="agro-grid">${bayCards}</div>` : "")
+    + `<div class="agro-card${bays.length ? "" : " agro-shell"}">`
+    + `<div class="agro-card-title">➕ Construir baia</div>`
+    + `<div>Consome <b>${GLAND_BAY_COST.cylinders} cilindros de fusão</b> + `
+    + `<b>${GLAND_BAY_COST.glands} glândulas</b> do cofre, os de menor qualidade primeiro. `
+    + `Pode ter até ${GLAND_BAY_MAX} baias ao mesmo tempo.</div>`
+    + (bayCheck.reason === "limite-baias"
+      ? `<div class="agro-hint">Limite de ${GLAND_BAY_MAX} baias atingido.</div>`
+      : bayMissing ? `<div class="agro-hint">Falta: ${escapeHtml(bayMissing)}.</div>` : "")
+    + `<button type="button" class="agro-btn" data-biolab-build-bay ${bayCheck.ok ? "" : "disabled"}>`
+    + `🛠️ Construir baia (${GLAND_BAY_COST.cylinders} cilindros + ${GLAND_BAY_COST.glands} glândulas)</button></div>`;
+  // Lista das peças do cofre, selecionável: tocar escolhe e a forma
+  // 3D + as ações seguem a escolhida.
+  const pieceList = items.length ? items.map(gland =>
+    `<button type="button" class="gland-grid-cell${gland.uid === biolabSelectedGlandUid ? " gland-grid-selected" : ""}" `
+    + `data-biolab-gland="${escapeHtml(gland.uid)}" aria-pressed="${gland.uid === biolabSelectedGlandUid}" `
+    + `aria-label="${escapeHtml(glandLabel(gland))}">`
+    + `<span class="gland-grid-icon">🧬</span>`
+    + `<span class="gland-grid-name">${escapeHtml(glandLabel(gland))}</span>`
+    + `<span class="gland-grid-level">Nv.${GLAND_LEVEL[gland.quality]}`
+    + `${gland.focus ? ` • ${escapeHtml(GLAND_FOCUS_LABEL[gland.focus] || gland.focus)}` : ""}`
+    + `${gland.betaModified ? " • modificada" : ""}</span></button>`).join("")
+    : `<p>Nenhuma glândula no cofre ainda.</p>`;
+  let actionsHtml = "";
+  if (selected) {
+    const applyCheck = canApplyGland(vault, selected.uid, mechType, mech);
+    const applyReason = {
+      "sem-efeito-ainda": "Hologênica ainda não tem efeito aplicado — aplicar agora perderia a peça.",
+      "mecha-cheio": `${mechType} já está com o máximo de glândulas (${glandCapacityForMech(mech)} pelo tamanho dele).`,
+      "mesmo-tipo": `${mechType} já tem 2 glândulas ${GLAND_TYPE_LABEL[selected.type]}s (máximo do mesmo tipo).`,
+    }[applyCheck.reason] || "";
+    const upgrade = glandUpgradeState(vault, selected.uid);
+    actionsHtml = `<div class="parts-title">🧬 ${escapeHtml(glandLabel(selected))}</div>`
+      + `<div class="agro-card"><div class="agro-card-title">Ações nesta glândula</div>`
+      + `<button type="button" class="agro-btn" data-biolab-apply ${applyCheck.ok ? "" : "disabled"}>`
+      + `🤖 Aplicar no ${escapeHtml(mechType)}<span>${escapeHtml(applyReason
+        || `Entra no mecha escolhido e soma o bônus dela. ${mechType}: ${mechGlandsOf(vault, mechType).length}/${glandCapacityForMech(mech)} glândulas.`)}</span></button>`
+      + (upgrade ? (upgrade.blocked
+        ? `<button type="button" class="agro-btn" disabled>${escapeHtml(upgrade.label)}`
+          + `<span>${escapeHtml(upgrade.detail)}</span>`
+          + `<span>🔒 ${escapeHtml(upgrade.blocked)}</span></button>`
+        : upgrade.needsFocus
+          ? GLAND_FOCUSES.map(focus =>
+              `<button type="button" class="agro-btn" data-biolab-modify data-biolab-focus="${focus}">`
+              + `${escapeHtml(upgrade.label)} — foco ${escapeHtml(GLAND_FOCUS_LABEL[focus])}`
+              + `<span>${escapeHtml(upgrade.detail)} Vai pra fila da baia que liberar primeiro (${GLAND_MODIFICATION_MS / 3600000}h).</span></button>`).join("")
+          : `<button type="button" class="agro-btn" data-biolab-modify>${escapeHtml(upgrade.label)}`
+            + `<span>${escapeHtml(upgrade.detail)} Vai pra fila da baia que liberar primeiro (${GLAND_MODIFICATION_MS / 3600000}h).</span></button>`) : "")
+      + `</div>`;
+  }
+  // Peças já aplicadas no mecha escolhido: tirar leva 1 hora (fila)
+  // e tem chance de a glândula morrer, por nível.
+  const applied = mechGlandsOf(vault, mechType);
+  const removing = new Set((vault.craftQueue || [])
+    .filter(job => job.kind === "gland-removal" && job.targetId === mechType)
+    .map(job => job.glandUid));
+  const appliedHtml = applied.length
+    ? `<div class="parts-title">🤖 No ${escapeHtml(mechType)} (${applied.length}/${glandCapacityForMech(mech)})</div>`
+      + applied.map(gland => {
+          const death = Math.round((GLAND_REMOVAL_DEATH_CHANCE[gland.quality] || 0) * 100);
+          return `<div class="agro-card"><div class="agro-card-title">🧬 ${escapeHtml(glandLabel(gland))}</div>`
+            + (removing.has(gland.uid)
+              ? `<div>⏳ Tirando… volta pra cá quando a hora passar.</div>`
+              : `<button type="button" class="agro-btn" data-biolab-remove="${escapeHtml(gland.uid)}">`
+                + `↩️ Tirar do ${escapeHtml(mechType)}<span>Leva 1 hora e ela tem ${death}% de chance de morrer ao sair.</span></button>`)
+            + `</div>`;
+        }).join("")
+    : "";
   $("biolab-body").innerHTML =
-    `<div class="gland-3d-stage" id="biolab-gland-stage" role="img" `
+    `<div class="biolab-layout">`
+    + `<div class="gland-3d-stage" id="biolab-gland-stage" role="img" `
     + `aria-label="Glândula ${glandFormLabel} girando e pulsando">`
     + `<span class="gland-3d-fallback">🧬</span></div>`
-    + `<div class="parts-title">🧬 Glândulas</div>`
+    + `<div class="biolab-content">`
+    + bayHtml
+    + `<div class="parts-title">🧬 Suas glândulas (${items.length}) — toque pra ver em 3D</div>`
+    + `<div class="gland-grid">${pieceList}</div>`
+    + actionsHtml + appliedHtml
+    + `<div class="parts-title">🧬 Por qualidade</div>`
     + `<div class="parts-grid">${glandCounts}</div>`
     + `<div class="parts-title">🧬 Por tipo</div>`
     + `<div class="parts-grid">${typeCounts}</div>`
-    + `<div class="parts-title">🧪 Extratos</div>`
-    + `<div class="agro-card agro-shell"><div class="agro-card-title">🧪 Extrato em preparação</div>`
-    + `<div>A bancada de extratos ainda está sendo montada — por enquanto nada pra preparar aqui.</div></div>`;
+    + `</div></div>`;
+  document.querySelectorAll("[data-biolab-gland]").forEach(button => {
+    button.onclick = () => {
+      biolabSelectedGlandUid = button.dataset.biolabGland;
+      renderBiolab();
+    };
+  });
+  const bayBtn = document.querySelector("[data-biolab-build-bay]");
+  if (bayBtn) bayBtn.onclick = () => {
+    if (!confirm(`Construir a baia consumindo ${GLAND_BAY_COST.cylinders} cilindros de fusão `
+      + `e ${GLAND_BAY_COST.glands} glândulas, os de menor qualidade primeiro?`)) return;
+    const result = buildGlandBay(vault);
+    if (!result.ok) { renderBiolab(); return; }
+    saveVault(); renderBiolab(); refreshLobbyMechs();
+    showToast(`🛠️ Baia de laboratório construída! (${glandBaysOf(vault).length}/${GLAND_BAY_MAX})`);
+  };
+  document.querySelectorAll("[data-biolab-modify]").forEach(button => {
+    button.onclick = () => {
+      if (!selected) return;
+      const result = enqueueGlandModification(vault, selected.uid,
+        { focus: button.dataset.biolabFocus || null });
+      if (!result.ok) {
+        showToast(result.blocked || "🧬 Não deu pra enfileirar a modificação.");
+        renderBiolab();
+        return;
+      }
+      biolabSelectedGlandUid = null;
+      saveVault(); renderBiolab(); refreshLobbyMechs();
+      showToast(`🛠️ Modificação na fila da baia — pronta em ${fmtRemaining(result.job.readyAt - Date.now())}.`);
+    };
+  });
+  const applyBtn = document.querySelector("[data-biolab-apply]");
+  if (applyBtn && selected) applyBtn.onclick = () => {
+    const result = applyGlandToMech(vault, selected.uid, mechType, mech);
+    if (!result.ok) { renderBiolab(); return; }
+    saveVault(); renderBiolab(); refreshLobbyMechs();
+    showToast(`🧬 ${glandLabel(result.gland)} aplicada no ${mechType}!`);
+  };
+  document.querySelectorAll("[data-biolab-remove]").forEach(button => {
+    button.onclick = () => {
+      const gland = mechGlandsOf(vault, mechType)
+        .find(item => item.uid === button.dataset.biolabRemove);
+      if (!gland) return;
+      const death = Math.round((GLAND_REMOVAL_DEATH_CHANCE[gland.quality] || 0) * 100);
+      if (!confirm(`Tirar a ${glandLabel(gland)} do ${mechType}? Leva 1 hora `
+        + `e ela tem ${death}% de chance de morrer ao sair.`)) return;
+      vault.craftQueue.push({
+        uid: nextCraftJobUid(), kind: "gland-removal",
+        targetId: mechType, glandUid: gland.uid,
+        readyAt: Date.now() + GLAND_REMOVAL_MS,
+      });
+      saveVault(); renderBiolab();
+      showToast("⏳ Tirando a glândula — pronta em 1 hora.");
+    };
+  });
   const stage = $("biolab-gland-stage");
   if (stage) queueMicrotask(() => {
-    // Só monta com a aba aberta; fechar desmonta e para a animação.
     if ($("biolab").classList.contains("hide") || !stage.isConnected) return;
     mountGland3D(stage, glandForm,
       () => { stage.innerHTML = `<span class="gland-3d-fallback">🧬</span>`; },
@@ -1592,12 +1765,50 @@ function renderAgroarea() {
   const createButtons = Object.keys(BIOMES).map(biome => {
     const check = canCreateAgroArea(vault, biome);
     const biomeMat = Math.floor(Number(vault.biomeMat?.[biome]) || 0);
+    // O que falta pra ESTE bioma, item a item — botão apagado sem
+    // explicação lia como bug ("não tem como criar", Ygor 2026-12-28).
+    const falta = [];
+    if ((vault.fruits.podre || 0) < AGRO_AREA_COST.rottenFruits)
+      falta.push(`${AGRO_AREA_COST.rottenFruits - (vault.fruits.podre || 0)} frutos podres`);
+    if ((Number(vault.mat) || 0) < AGRO_AREA_COST.genericMat)
+      falta.push(`${AGRO_AREA_COST.genericMat - (Number(vault.mat) || 0)} Mat`);
+    if (biomeMat < AGRO_AREA_COST.biomeMat)
+      falta.push(`${AGRO_AREA_COST.biomeMat - biomeMat} de material de ${biomeName(biome)}`);
     return `<button type="button" class="agro-btn agro-create" data-agro-create="${biome}" `
-      + `${check.ok ? "" : "disabled"}>🌱 ${escapeHtml(biomeName(biome))}`
-      + `<span>🪨 material do bioma: ${biomeMat}/${AGRO_AREA_COST.biomeMat}</span></button>`;
+      + `${check.ok ? "" : "disabled"}>🌱 Criar área de ${escapeHtml(biomeName(biome))}`
+      + `<span>🪨 material de ${escapeHtml(biomeName(biome))}: você tem ${biomeMat} de ${AGRO_AREA_COST.biomeMat}</span>`
+      + (check.ok ? `<span>✅ Dá pra criar agora</span>`
+        : falta.length ? `<span>❌ Falta: ${escapeHtml(falta.join(" + "))}</span>` : "")
+      + `</button>`;
+  }).join("");
+  normalizeExtracts(vault);
+  const extractCards = EXTRACT_KINDS.map(kind => {
+    const recipe = EXTRACTS[kind];
+    const check = canPrepareExtract(vault, kind);
+    const missing = (check.missing || []).map(m => m.what === "fruto"
+      ? `1 fruto ${m.fruit} Nv.${FRUIT_LEVEL[m.fruit]} (tem ${m.have})`
+      : `${m.need} Mat (tem ${m.have})`).join(" + ");
+    const effect = kind === "base"
+      ? `+${recipe.pct}% no efeito de ${recipe.crystals} cristais aleatórios da build por 3min de missão`
+      : `+${recipe.pct}% no efeito de todos os cristais da build por 3min de missão`;
+    return `<div class="agro-card"><div class="agro-card-title">🧪 ${recipe.label} `
+      + `(tem ${vault.extracts[kind]})</div>`
+      + `<div>${effect}.</div>`
+      + `<button type="button" class="agro-btn" data-agro-extract-prepare="${kind}" ${check.ok ? "" : "disabled"}>`
+      + `🧪 Preparar (${EXTRACT_COST_MAT} Mat + 1 fruto ${recipe.fruit} Nv.${FRUIT_LEVEL[recipe.fruit]})`
+      + (missing ? `<span>Falta: ${escapeHtml(missing)}</span>` : "") + `</button>`
+      + `<button type="button" class="agro-btn" data-agro-extract-activate="${kind}" `
+      + `${vault.extracts[kind] > 0 && !vault.activeExtract ? "" : "disabled"}>`
+      + `▶️ Usar na próxima expedição<span>${vault.activeExtract
+          ? `Já tem ${EXTRACTS[vault.activeExtract.kind].label.toLowerCase()} ativo pra próxima expedição.`
+          : "Ativa um preparado; o relógio só conta em missão."}</span></button></div>`;
   }).join("");
   $("agroarea-body").innerHTML =
-    `<div class="parts-title">🍎 Frutos e fertilizantes</div>`
+    `<div class="parts-title">🧪 Extratos</div>`
+    + `<p class="agro-hint">Extrato usa fruto, então a bancada fica aqui na Agroárea. `
+    + `Receita: ${EXTRACT_COST_MAT} Mat + 1 fruto — perfeito faz o base, raro faz o puro.</p>`
+    + `<div class="agro-grid">${extractCards}</div>`
+    + `<div class="parts-title">🍎 Frutos e fertilizantes</div>`
     + `<div class="parts-grid">${fruitStockChips()}`
     + `<span class="part-chip">🧪 <b>${vault.fertilizers || 0}×</b> fertilizantes</span></div>`
     + `<button type="button" class="agro-btn" data-agro-destroy-perfect `
@@ -1608,10 +1819,12 @@ function renderAgroarea() {
     + (areas.length ? `<div class="agro-grid">${areaCards}</div>`
       : `<p>Nenhuma área ainda. Crie a primeira aqui embaixo.</p>`)
     + `<div class="parts-title">➕ Criar área de cultivo</div>`
-    + `<p>Custa <b>${AGRO_AREA_COST.rottenFruits} frutos podres</b> (tem ${vault.fruits.podre || 0}) `
-    + `+ <b>${AGRO_AREA_COST.genericMat} Mat</b> (tem ${vault.mat}) `
-    + `+ <b>${AGRO_AREA_COST.biomeMat} de material do bioma</b> escolhido. `
-    + `A área leva o nome do bioma.${full ? ` <b>Limite de ${AGRO_MAX_AREAS} áreas atingido.</b>` : ""}</p>`
+    + `<p>Cada área custa <b>${AGRO_AREA_COST.rottenFruits} frutos podres</b> (você tem ${vault.fruits.podre || 0}) `
+    + `+ <b>${AGRO_AREA_COST.genericMat} Mat</b> (você tem ${vault.mat}) `
+    + `+ <b>${AGRO_AREA_COST.biomeMat} de material do bioma</b> da área. `
+    + `Material de bioma vem da coleta: 30% do que você coleta num bioma vira material daquele bioma ao extrair. `
+    + `Sem os três itens, o botão daquele bioma fica apagado e diz o que falta.`
+    + `${full ? ` <b>Limite de ${AGRO_MAX_AREAS} áreas atingido.</b>` : ""}</p>`
     + `<div class="agro-grid">${createButtons}</div>`;
 
   const after = message => {
@@ -1651,6 +1864,36 @@ function renderAgroarea() {
       const result = useFertilizer(vault, button.dataset.agroFertilize);
       if (!result.ok) return;
       after("🧪 Fertilizante ativo: +5% na chance por 5 minutos.");
+    };
+  });
+  document.querySelectorAll("[data-agro-extract-prepare]").forEach(button => {
+    button.onclick = () => {
+      const result = prepareExtract(vault, button.dataset.agroExtractPrepare);
+      if (!result.ok) { renderAgroarea(); return; }
+      after(`🧪 ${EXTRACTS[result.kind].label} preparado! (tem ${result.extracts})`);
+    };
+  });
+  document.querySelectorAll("[data-agro-extract-activate]").forEach(button => {
+    button.onclick = () => {
+      const mechType = MECHS[S.selectedMech] ? S.selectedMech : "Watcher";
+      const buildUids = [
+        ...(vault.mechCrystals?.[mechType] || []),
+        ...mechLoadouts(mechType).flatMap(config => (config || [])
+          .flatMap(entry => {
+            const copy = (vault.weaponCopies?.[entry.id] || [])
+              .find(c => c.uid === entry.copy);
+            return copy?.crystals || [];
+          })),
+      ].map(c => c?.uid).filter(Boolean);
+      const result = activateExtract(vault, button.dataset.agroExtractActivate, buildUids);
+      if (!result.ok) {
+        showToast(result.reason === "sem-cristal"
+          ? "🧪 Sem cristal na build, o extrato não tem onde agir — nada foi consumido."
+          : "🧪 Não deu pra ativar o extrato agora.");
+        renderAgroarea();
+        return;
+      }
+      after(`🧪 ${EXTRACTS[result.kind].label} ativo pra próxima expedição!`);
     };
   });
   const destroyBtn = document.querySelector("[data-agro-destroy-perfect]");
@@ -1752,6 +1995,23 @@ const addFx = (a, b) => {
   return out;
 };
 
+// Extrato ativo escala a potência dos cristais atingidos só no
+// snapshot da expedição (clone — o cofre não muda). Base: os 2
+// sorteados na ativação; puro: todos. Duração de 3min de missão
+// ainda não expira no meio da expedição: o efeito entra no snapshot
+// inteiro (limite conhecido, reportado).
+const extractScaledCrystals = crystals => (crystals || []).map(crystal => {
+  const mult = extractMultFor(vault, crystal?.uid);
+  if (mult === 1 || !crystal || typeof crystal !== "object") return crystal;
+  const clone = JSON.parse(JSON.stringify(crystal));
+  for (const slot of clone.slots || []) {
+    if (slot.letter && Number.isFinite(Number(slot.pct)))
+      slot.pct = Number(slot.pct) * mult;
+    if (slot.socketed && Number.isFinite(Number(slot.socketed.powerMult)))
+      slot.socketed.powerMult = Number(slot.socketed.powerMult) * mult;
+  }
+  return clone;
+});
 const upgradesSnapshot = () => {
   normalizeVaultWeapons(vault, id => !!Wep.WEAPONS[id], id => Wep.WEAPONS[id]);
   // Bônus por cópia (uid): é o da cópia equipada que vale na expedição.
@@ -1765,8 +2025,8 @@ const upgradesSnapshot = () => {
       // Efeito fino das potências da cópia (amarelo a/c, vermelho
       // a/c, azul a, roxo a/b), por contexto da arma.
       weaponCopyFx[copy.uid] = {
-        ranged: semanticCrystalFx(copy.crystals, "ranged"),
-        melee: semanticCrystalFx(copy.crystals, "melee")
+        ranged: semanticCrystalFx(extractScaledCrystals(copy.crystals), "ranged"),
+        melee: semanticCrystalFx(extractScaledCrystals(copy.crystals), "melee")
       };
     }
   const snapshot = JSON.parse(JSON.stringify({
@@ -1787,7 +2047,7 @@ const upgradesSnapshot = () => {
   };
   snapshot.crystalFx = { berloque, byMech: {} };
   for (const mechType of Object.keys(MECHS)) {
-    const crystals = vault.mechCrystals?.[mechType] || [];
+    const crystals = extractScaledCrystals(vault.mechCrystals?.[mechType] || []);
     const mechFx = addFx(semanticCrystalFx(crystals, "mech"), berloque.mech);
     snapshot.crystalFx.byMech[mechType] = {
       skillDmg: mechFx.skillDmg || 0,
@@ -1877,14 +2137,16 @@ function renderVaultUpgrades() {
   }
   // Hologênica não entra aqui: efeito dela ainda não existe e
   // consumir a peça por nada seria perder a glândula.
+  // Mesmo caminho do Biolaboratório: peça rastreada no mecha, com
+  // limite por tamanho e 2 do mesmo tipo (peça escolhida é a
+  // primeira da qualidade que couber).
   for (const quality of Object.keys(GLAND_MECH_EFFECT)) {
+    const candidate = (vault.glandItems || []).find(gland =>
+      gland.quality === quality
+      && canApplyGland(vault, gland.uid, mechType, mech).ok);
     addButton(`🧬 Glândula ${GLAND_QUALITY_LABEL[quality]} no ${mechType}`,
-      vault.glands[quality] > 0, () => {
-        if (!takeGlandOfQuality(vault, quality)) return;
-        vault.mechBonus[mechType] = vault.mechBonus[mechType] || {};
-        for (const [key, value] of Object.entries(GLAND_MECH_EFFECT[quality])) {
-          vault.mechBonus[mechType][key] = (vault.mechBonus[mechType][key] || 0) + value;
-        }
+      !!candidate, () => {
+        if (candidate) applyGlandToMech(vault, candidate.uid, mechType, mech);
       });
   }
   for (const quality of ["podre", "perfeito", "raro"]) {
@@ -1919,7 +2181,11 @@ function completeCraftQueue() {
   vault.craftQueue = vault.craftQueue.filter(job => {
     if (job.readyAt > now) return true;
     changed = true;
-    if (job.kind === "weapon") {
+    if (job.kind === "gland-removal") {
+      // Tirar glândula (1 hora): rola a chance de morte por nível;
+      // viva volta pro cofre, morta some. Bônus genérico descontado.
+      finishGlandRemoval(vault, job.targetId, job.glandUid);
+    } else if (job.kind === "weapon") {
       vault.arsenal[job.targetId] = (vault.arsenal[job.targetId] || 0) + 1;
       // Registro da cópia pro desmanche devolver o que estava nela.
       // Fila antiga com glândula continua valendo (só não entra mais).
@@ -1994,7 +2260,8 @@ function renderCraft() {
   vault.craftQueue.forEach((job, index) => {
     const row = document.createElement("div");
     row.className = "card";
-    const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name : job.targetId;
+    const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name
+      : job.kind === "gland-removal" ? `tirar glândula do ${job.targetId}` : job.targetId;
     row.textContent = `🛠️ ${name} — faltam ${fmtRemaining(job.readyAt - Date.now())} `;
     const acc = document.createElement("button");
     acc.textContent = "⏩ Acelerar 1h (1000 Mat)";
@@ -5538,6 +5805,8 @@ async function beginGame(seed, roster, world = null) {
     || (TEST_MODE && pendingTestBiome ? worldForBiome(pendingTestBiome) : null);
   S.roster = roster;
   ended = false;
+  // Extrato ativo foi consumido nesta expedição (snapshot já tirado).
+  if (vault.activeExtract) { vault.activeExtract = null; saveVault(); }
   MAP = generateMap(BASE, roster.length, seed,
     S.world?.mainBiome || (TEST_MODE ? (pendingTestBiome || undefined) : undefined));
   if (!S.world) S.world = worldForBiome(MAP.biome);

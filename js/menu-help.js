@@ -65,10 +65,10 @@ export const MENU_HELP = {
   biolaboratorio: {
     title: "🧬 Biolaboratório",
     cards: [
-      { t: "O que é", b: "Aqui ficam suas glândulas e, em breve, os extratos. O estoque é o mesmo do Cofre." },
+      { t: "O que é", b: "Aqui você mexe nas suas glândulas: escolhe a peça, aplica no mecha e tira depois. Extrato é na Agroárea, porque usa fruto." },
       { t: "Glândulas", b: "Apática +3% de velocidade, mutagênica +5% de dano, evoluída +5% de vida e +3% de velocidade no mecha. A contagem por tipo fica no Biolaboratório." },
-      { t: "Usar", b: "Aplique no mecha pelo Cofre ou leve até 3 na fabricação de um mecha novo." },
-      { t: "Extratos", b: "Extrato ainda está em preparação: por enquanto nada pra preparar aqui." },
+      { t: "Usar", b: "Toque numa glândula do grid pra ver ela em 3D e aplicar no mecha: pequeno 3, médio 5, grande 7, máx. 2 do mesmo tipo. Tirar leva 1h e ela pode morrer." },
+      { t: "Baia de laboratório", b: "Na baia dá pra fazer toda modificação: 2 apáticas viram mutagênica, 3 mutagênicas evoluída, evoluída + 3 raros hologênica. Baia custa 2 cilindros + 3 glândulas; até 10 baias." },
     ],
   },
   agroarea: {
@@ -77,8 +77,8 @@ export const MENU_HELP = {
       { t: "O que é", b: "Cultive frutos nas suas áreas: plante 1 fruto e colha vários depois de 30 minutos." },
       { t: "Criar área", b: "Cada área custa 10 frutos podres + 300 Mat + 200 de material do bioma. Máximo de 10 áreas." },
       { t: "Colheita", b: "Colhe 3–7 frutos, cada um com 25% de subir de nível: podre, perfeito, raro. Pai nível 3 dá fruto extra." },
-      { t: "Bioma certo e fertilizante", b: "No bioma que o fruto prefere, colhe o dobro e a chance vai a 50%. Fertilizante soma +5% por 5 minutos." },
-    ],
+      { t: "Bioma certo e extrato", b: "Bioma certo colhe o dobro e chance 50%; fertilizante +5% por 5min. Extrato: 100 Mat + fruto, base +25% em 2 cristais, puro +50% em todos, 3min." },
+          ],
   },
   aparencia: {
     title: "🎨 Aparência",
