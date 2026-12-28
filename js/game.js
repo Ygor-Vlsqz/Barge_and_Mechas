@@ -2487,9 +2487,9 @@ function maybeShowReequipOffer() {
         data-reequip-place="${i}" checked>
         ${escapeHtml(mech?.name || place.mechType)} — configuração ${escapeHtml(letter)} posição ${(place.slot ?? 0) + 1}</label>`;
     }).join("")}
-    <div class="menu-foot">
+    <div class="reequip-actions">
       <button type="button" data-reequip-yes>✔️ Reequipar nas marcadas</button>
-      <button type="button" data-reequip-no class="menu-foot-close">Não, deixar guardada</button>
+      <button type="button" data-reequip-no>Não, deixar guardada</button>
     </div>
   </div>`;
   ov.onclick = event => {
@@ -4947,6 +4947,10 @@ const LAPIDATION_CSS = `
 .lap-grid-fuse { grid-template-columns:minmax(0,1fr); }
 .reequip-place { display:flex; gap:10px; align-items:center; padding:10px 12px; margin:6px 0; border:1px solid rgba(148,197,255,.35); border-radius:12px; cursor:pointer; }
 .reequip-place input { width:22px; height:22px; }
+/* Reequipar x deixar guardada: mesmo tamanho e negrito (Ygor 2026-12-28). */
+.reequip-actions { display:flex; gap:10px; margin-top:12px; }
+.reequip-actions button { flex:1 1 0; min-width:0; min-height:52px; border-radius:14px;
+  font-size:17px; font-weight:800; cursor:pointer; }
 .lap-list-col { display:grid; gap:8px; min-width:0; padding:12px; border-radius:18px;
   background: rgba(15,23,42,.55); border:1px solid rgba(100,116,180,.35);
   backdrop-filter: blur(6px); }
