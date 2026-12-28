@@ -109,7 +109,7 @@ export function unlockedConfigIndexes(ctx, player) {
 }
 export function skillCost(player, n) {
   const repeat = player.skillRepeat?.last === n ? player.skillRepeat.count : 0;
-  return skillEnergyCost(n, repeat);
+  return skillEnergyCost(n, repeat, player.mechType);
 }
 export function tryUseSkill(ctx, player, n) {
   if (levelOf(player) < skillUnlockLevel(n)) return false;
@@ -1948,22 +1948,8 @@ function useSpecial1(ctx, player, input) {
 
   switch (type) {
     case "Teacher": {
-      let consumedValue = 0;
-      const ids = towIds(player);
-      const toConsume = [];
-      for (const id of ids) {
-        const carcass = G.carcasses.find(c => c.id === id);
-        if (!carcass) continue;
-        consumedValue += carcass.mat || 10;
-        toConsume.push(id);
-        if (consumedValue >= 50) break;
-      }
-      if (consumedValue < 50) {
-        fx(player.x, player.y, "MATERIAL INSUFICIENTE", "#f87171");
-        return;
-      }
-      G.carcasses = G.carcasses.filter(c => !toConsume.includes(c.id));
-      player.tow = ids.filter(id => !toConsume.includes(id));
+      // Prole: só energia (base dobrada em skillEnergyCost), sem
+      // exigir nem consumir carcaças rebocadas (Ygor 2026-12-28).
       for (let i = 0; i < 2; i++) {
         const angle = Math.random() * Math.PI * 2;
         G.drones.push({

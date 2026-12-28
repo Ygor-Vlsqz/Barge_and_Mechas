@@ -186,10 +186,10 @@ export const MECHS = {
       1: {
         id: "spawn_drones",
         name: "Prole",
-        cost: { material: 50, corpsesValue: 50 },
+        cost: { energy: 20 },
         cooldown: 3,
         count: 2,
-        effect: "Consome material equivalente a 50 e libera 2 drones que orbitam e atiram ao seu redor.",
+        effect: "Custa só energia (o dobro da skill 1 comum) e libera 2 drones que orbitam e atiram ao seu redor.",
         placeholder: { shape: "diamond", tint: "panels" }
       },
       2: {
@@ -390,7 +390,11 @@ export const xpForNextLevel = level => level >= 10 ? Infinity : 100 + 50 * level
 export const attrPctForLevel = level => level >= 9 ? 1 : level >= 6 ? 0.75 : level >= 3 ? 0.5 : 0.25;
 export const skillUnlockLevel = n => ({ 1: 1, 2: 4, 3: 7 })[n] ?? 99;
 export const configUnlockLevel = letter => ({ A: 2, B: 5, Y: 8, X: 10 })[letter] ?? 2;
-export function skillEnergyCost(n, repeatCount = 0) {
+export function skillEnergyCost(n, repeatCount = 0, mechType = null) {
   const mult = SKILL_REPEAT_MULT[Math.min(repeatCount, SKILL_REPEAT_MULT.length - 1)];
-  return Math.ceil((SKILL_COSTS[n] || 10) * mult);
+  // Prole (Teacher, skill 1): sem custo de material/carcaças (Ygor
+  // 2026-12-28); só energia, com a base dobrada (10 -> 20) e o
+  // multiplicador de repetição aplicado sobre essa base dobrada.
+  const base = (SKILL_COSTS[n] || 10) * (mechType === "Teacher" && n === 1 ? 2 : 1);
+  return Math.ceil(base * mult);
 }
