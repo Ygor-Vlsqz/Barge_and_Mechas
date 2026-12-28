@@ -373,27 +373,22 @@ export function glandBalls(form, t = 0) {
       glandPulseFactor(fase));
     return balls;
   }
-  // Mutagênica: duas grandes lado a lado, cada uma com 3 pequenas
-  // (a direção virada pra outra parte fica sem pequena), uma torcida
-  // pra cima (duas bolinhas pra cima, uma pra baixo) e a outra
-  // torcida pra baixo; pontezinha no meio, na cor das grandes.
-  const pontaCima = [[0, 0, 1]];
-  for (let i = 0; i < 3; i++) {
-    const ang = (90 + i * 120) * Math.PI / 180;
-    const v = [0.94 * Math.cos(ang), 0.94 * Math.sin(ang), -1 / 3];
-    const len = Math.hypot(...v);
-    pontaCima.push(v.map(c => c / len));
-  }
-  const pontaBaixo = pontaCima.map(([x, y, z]) => [x, y, -z]);
+  // Mutagênica (Ygor, 2026-12-28): duas grandes lado a lado,
+  // 4 pontinhas pra cima apontando nas diagonais (2 por grande,
+  // pra fora/frente e pra fora/trás) e 2 pra baixo, uma embaixo
+  // de cada grande apontando direto pra baixo. Vale pra todos
+  // os tipos; a cor é que muda.
   const meia = distanciaPartes / 2;
-  const esquerda = pontaCima.map(d => girarXBlender(d, 30))
-    .filter(d => !(d[0] > 0.45));
-  const direita = pontaBaixo.map(d => girarXBlender(d, -30))
-    .filter(d => !(-d[0] > 0.45));
+  const norm = v => { const l = Math.hypot(...v); return v.map(c => c / l); };
+  const dirsDaParte = sinal => [
+    [0, -1, 0],
+    norm([sinal * 0.55, 0.65, 0.55]),
+    norm([sinal * 0.55, 0.65, -0.55]),
+  ];
   // Pulso alternado: uma fecha enquanto a outra abre, sempre
   // acima do tamanho mínimo.
-  parte([-meia, 0, 0], esquerda, glandPulseFactor(fase));
-  parte([meia, 0, 0], direita, glandPulseFactor(fase + Math.PI));
+  parteThree([-meia, 0, 0], dirsDaParte(-1), glandPulseFactor(fase));
+  parteThree([meia, 0, 0], dirsDaParte(1), glandPulseFactor(fase + Math.PI));
   balls.push({ x: 0, y: 0, z: 0, radius: raioPequena * 1.15, kind: "ponte" });
   return balls;
 }
