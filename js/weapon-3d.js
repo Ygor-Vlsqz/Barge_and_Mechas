@@ -387,8 +387,10 @@ export function glandBalls(form, t = 0) {
   ];
   // Pulso alternado: uma fecha enquanto a outra abre, sempre
   // acima do tamanho mínimo.
-  parteThree([-meia, 0, 0], dirsDaParte(-1), glandPulseFactor(fase));
-  parteThree([meia, 0, 0], dirsDaParte(1), glandPulseFactor(fase + Math.PI));
+  // Grandes maiores (1,45 em vez de 1,2; Ygor, 2026-12-28),
+  // distância das pontinhas mantida (escalaDistancia 1).
+  parteThree([-meia, 0, 0], dirsDaParte(-1), glandPulseFactor(fase), 1.45 / 1.2, 1);
+  parteThree([meia, 0, 0], dirsDaParte(1), glandPulseFactor(fase + Math.PI), 1.45 / 1.2, 1);
   balls.push({ x: 0, y: 0, z: 0, radius: raioPequena * 1.15, kind: "ponte" });
   return balls;
 }
