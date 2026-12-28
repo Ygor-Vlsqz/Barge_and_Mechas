@@ -631,6 +631,15 @@ export function markCrystalSeen(vault, uid) {
   return true;
 }
 
+// Abriu a lapidação e saiu: tudo que estava lá conta como visto,
+// exclamação sai de todos sem clicar um por um (Ygor 2026-12-28).
+export function markAllCrystalsSeen(vault) {
+  let count = 0;
+  for (const crystal of vault.crystalItems || [])
+    if (crystal?.novo === true) { delete crystal.novo; count++; }
+  return count;
+}
+
 // ===== Escolha individual (Ygor 2026-12-25) =====
 // Na fabricação/aplicar não é "qualidade aleatória": é cada cristal
 // que ele tem, com o que já foi feito nele. Só aparece o disponível —

@@ -35,6 +35,8 @@ import {
   normalizeVaultWeapons, findCopy, copyBonus, copyEquippedAt, copyEquippedPlaces, copyInConfig,
   equipWeaponCopy, equipCopyChecked, nextCopyUid, syncWeaponBonus,
   weaponCrystalCapacity, canApplyCrystalToCopy, applyCrystalToCopy,
+  enqueueCrystalApply, completeCrystalApplyJobs, cancelCrystalApply,
+  copyImprovingJob, CRYSTAL_APPLY_MS,
   improvementText, mechCrystalCapacity, trimMechCrystals
 } from "./arsenal.js";
 import {
@@ -44,7 +46,7 @@ import {
   crystalModsText, listAvailableCrystals, availableCrystals, groupCrystals,
   crystalSelectionOk, crystalMatchesSearch,
   takeCrystalsByUid, renameCrystalPaid, CRYSTAL_RENAME_COST, potencyText, returnCrystals, potencyGlyph, slotDivergentColor,
-  markCrystalSeen
+  markCrystalSeen, markAllCrystalsSeen
 } from "./crystals.js";
 import { crystalSvg, potencyShapeName, potencyIconSvg, socketedItemSvg } from "./crystal-shapes.js";
 // Lapidação (frente paralela cria js/lapidation.js com esta API):
@@ -1442,7 +1444,8 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
     render();
   };
   render();
-  return { el, selectedUids: () => [...selected], refresh: render };
+  return { el, selectedUids: () => [...selected], refresh: render,
+    clearSelection: () => { selected.clear(); render(); onChange?.([]); } };
 }
 
 // Cofre (Ygor 2026-12-27): cristal aqui é só resumo por tipo —
@@ -2177,8 +2180,10 @@ function nextCraftJobUid() {
 let craftRoughTarget = null; // uid da fabricação esperando escolha do áspero
 function completeCraftQueue() {
   const now = Date.now();
-  let changed = false;
+  // Modificação de cristal vencida entra na arma e promove a fila.
+  let changed = completeCrystalApplyJobs(vault, Wep.WEAPONS, now);
   vault.craftQueue = vault.craftQueue.filter(job => {
+    if (job.kind === "crystal-apply") return true; // tratado acima
     if (job.readyAt > now) return true;
     changed = true;
     if (job.kind === "gland-removal") {
@@ -2261,11 +2266,27 @@ function renderCraft() {
     const row = document.createElement("div");
     row.className = "card";
     const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name
-      : job.kind === "gland-removal" ? `tirar glândula do ${job.targetId}` : job.targetId;
-    row.textContent = `🛠️ ${name} — faltam ${fmtRemaining(job.readyAt - Date.now())} `;
+      : job.kind === "gland-removal" ? `tirar glândula do ${job.targetId}`
+      : job.kind === "crystal-apply"
+        ? `${Wep.WEAPONS[job.targetId]?.name || job.targetId} em melhoramento (💎 ${(job.crystals || []).map(c => crystalLabel(normalizeCrystal(c, vault))).join(" + ")})`
+        : job.targetId;
+    row.textContent = job.waiting
+      ? `⏳ ${name} — esperando na fila (começa quando a modificação atual terminar) `
+      : `🛠️ ${name} — faltam ${fmtRemaining(job.readyAt - Date.now())} `;
+    if (job.kind === "crystal-apply") {
+      const cancel = document.createElement("button");
+      cancel.textContent = "✖ Cancelar (cristal volta)";
+      cancel.onclick = () => {
+        if (cancelCrystalApply(vault, job.uid).ok) {
+          saveVault(); renderCraft(); refreshLobbyMechs();
+          showToast("Modificação cancelada: cristal de volta no cofre, arma liberada.");
+        }
+      };
+      row.append(cancel);
+    }
     const acc = document.createElement("button");
     acc.textContent = "⏩ Acelerar 1h (1000 Mat)";
-    acc.disabled = vault.mat < 1000;
+    acc.disabled = vault.mat < 1000 || job.waiting;
     acc.onclick = () => {
       if (vault.mat < 1000) return;
       vault.mat -= 1000;
@@ -2277,7 +2298,7 @@ function renderCraft() {
     // qual áspero gasta (lista só com os sem modificação).
     const roughBtn = document.createElement("button");
     roughBtn.textContent = `💎 Áspero sem modificação -${ROUGH_ACCELERATE_MS / 60000}min (${roughStock.length})`;
-    roughBtn.disabled = !roughStock.length;
+    roughBtn.disabled = !roughStock.length || job.waiting;
     roughBtn.onclick = () => {
       craftRoughTarget = craftRoughTarget === job.uid ? null : job.uid;
       renderCraft();
@@ -2508,6 +2529,10 @@ function copyBonusText(copy) {
 }
 // Onde a cópia está equipada (pode ser vários mechas/configs).
 function copyPlacesText(uid) {
+  const improving = copyImprovingJob(vault, uid);
+  if (improving) return improving.waiting
+    ? "🛠️ em melhoramento (esperando na fila)"
+    : `🛠️ em melhoramento (faltam ${fmtRemaining(improving.readyAt - Date.now())})`;
   const places = copyEquippedPlaces(vault, uid);
   if (!places.length) return "livre";
   return "equipada em " + places.map(at =>
@@ -2525,6 +2550,8 @@ function openWeaponDetail(mechType, def, uid) {
   const at = copyEquippedAt(vault, uid);
   const inThisConfig = copyInConfig(vault, mechType, vaultConfigIndex, uid);
   const bonus = copyBonus(copy);
+  completeCraftQueue();
+  const improvingJob = copyImprovingJob(vault, uid);
   const ov = document.createElement("div");
   ov.id = "weapon-detail";
   ov.className = "ov";
@@ -2540,7 +2567,9 @@ function openWeaponDetail(mechType, def, uid) {
   ];
   ov.innerHTML = `<div class="box">
     <h2>${def.name}</h2>
-    <div>${at ? copyPlacesText(uid) : "Livre no cofre"}</div>
+    <div>${improvingJob ? "🛠️ Em melhoramento — fora do mecha até ficar pronta" : at ? copyPlacesText(uid) : "Livre no cofre"}</div>
+    ${improvingJob ? `<div>${improvingJob.waiting ? "⏳ Esperando na fila de modificações" : `▶️ Fazendo: faltam ${fmtRemaining(improvingJob.readyAt - Date.now())}`} — 💎 ${(improvingJob.crystals || []).map(c => escapeHtml(crystalLabel(normalizeCrystal(c, vault)))).join(" + ")}</div>
+    <button type="button" data-detail-cancel-apply>✖ Cancelar modificação (cristal volta)</button>` : ""}
     <div class="weapon-stats">${weaponStatsLines(def).map(line => `<div>${line}</div>`).join("")}</div>
     <div><b>Melhoramentos desta cópia</b></div>
     ${crystalLines.length
@@ -2551,31 +2580,42 @@ function openWeaponDetail(mechType, def, uid) {
       ? ` <span class="bonus-up">${improvementText(bonus)}</span>` : "") + `</div>
     <div>Cristais nesta cópia: ${(copy.crystals || []).length}/${weaponCrystalCapacity(def)}</div>
     <div data-detail-crystal-picker></div>
-    <button type="button" data-detail-apply>Aplicar cristal(is) escolhido(s) nesta cópia</button>
+    <div data-detail-apply-actions hidden>
+      <button type="button" data-detail-apply>💎 Aplicar (1h — arma sai do mecha)</button>
+      <button type="button" data-detail-pick-other>Selecionar outro</button>
+    </div>
     <button type="button" data-detail-equip>Equipar esta cópia na ${config.letter}</button>
     <button type="button" data-detail-dismantle>♻️ Desmanchar 1 cópia</button>
     <div class="menu-foot"><button type="button" data-detail-close class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-detail-help aria-label="Ajuda: Inventário / Arsenal">?</button></div>
   </div>`;
   const close = () => ov.remove();
   const equipBtn = ov.querySelector("[data-detail-equip]");
-  equipBtn.disabled = inThisConfig
+  equipBtn.disabled = !!improvingJob || inThisConfig
     || !Wep.canFitWeapons([...loadoutIds(loadouts[vaultConfigIndex]), def.id], config);
-  equipBtn.title = inThisConfig ? "Esta cópia já está nesta config" : "";
+  equipBtn.title = improvingJob ? "Em melhoramento: volta quando a modificação terminar"
+    : inThisConfig ? "Esta cópia já está nesta config" : "";
   const detailRoom = Math.max(0,
     weaponCrystalCapacity(def) - (copy.crystals || []).length);
-  const detailPicker = detailRoom > 0 && crystalCount(vault) > 0
+  // Ao clicar num cristal, Aplicar/Selecionar outro aparecem logo
+  // abaixo do grid, sem descer a página (Ygor 2026-12-28).
+  const applyActions = ov.querySelector("[data-detail-apply-actions]");
+  const detailPicker = !improvingJob && detailRoom > 0 && crystalCount(vault) > 0
     ? createCrystalBrowser({
         capacity: Math.min(detailRoom, crystalCount(vault)),
-        bonusText: c => crystalPotenciesText(c)
+        bonusText: c => crystalPotenciesText(c),
+        onChange: chosen => { applyActions.hidden = !chosen.length; }
       }) : null;
   if (detailPicker)
     ov.querySelector("[data-detail-crystal-picker]").append(detailPicker.el);
   const applyBtn = ov.querySelector("[data-detail-apply]");
   applyBtn.disabled = !detailPicker || !canApplyCrystalToCopy(def, copy);
+  ov.querySelector("[data-detail-pick-other]").onclick = () =>
+    detailPicker?.clearSelection();
   applyBtn.title = canApplyCrystalToCopy(def, copy) ? ""
     : `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais`;
   const dismantleBtn = ov.querySelector("[data-detail-dismantle]");
-  dismantleBtn.disabled = def.id === "blaster-a" && (vault.arsenal[def.id] || 0) <= 1;
+  dismantleBtn.disabled = !!improvingJob
+    || (def.id === "blaster-a" && (vault.arsenal[def.id] || 0) <= 1);
   dismantleBtn.title = at ? "Sai de todas as configs ao desmanchar" : "";
   let detailDownOutside = false;
   ov.addEventListener("pointerdown", event => {
@@ -2589,17 +2629,31 @@ function openWeaponDetail(mechType, def, uid) {
       if (result.ok) { saveVault(); close(); renderVault(); }
       return;
     }
+    if (event.target.closest("[data-detail-cancel-apply]")) {
+      if (improvingJob && cancelCrystalApply(vault, improvingJob.uid).ok) {
+        saveVault(); close(); renderVault();
+        showToast("Modificação cancelada: cristal de volta no cofre, arma liberada.");
+        openWeaponDetail(mechType, def, uid);
+      }
+      return;
+    }
     if (event.target.closest("[data-detail-apply]")) {
       if (!canApplyCrystalToCopy(def, copy) || !detailPicker) return;
       const chosen = detailPicker.selectedUids();
       if (!chosen.length) return;
       const crystals = takeCrystalsByUid(vault, chosen, detailRoom);
       if (!crystals) return;
-      for (const crystal of crystals)
-        if (!applyCrystalToCopy(def, copy, crystal))
-          returnCrystals(vault, [crystal]);
-      syncWeaponBonus(vault);
-      saveVault(); close(); renderVault();
+      const result = enqueueCrystalApply(vault, def, uid, crystals,
+        { jobUid: nextCraftJobUid() });
+      if (!result.ok) {
+        returnCrystals(vault, crystals);
+        showToast(result.message || "Não deu pra começar a modificação.");
+        return;
+      }
+      saveVault(); close(); renderVault(); refreshLobbyMechs();
+      showToast(result.waiting
+        ? `⏳ ${def.name} em melhoramento: esperando na fila, depois leva 1h. Ela saiu do mecha.`
+        : `🛠️ ${def.name} em melhoramento por 1h — saiu do mecha e volta pronta.`);
       openWeaponDetail(mechType, def, uid);
       return;
     }
@@ -3024,6 +3078,11 @@ function cycleHangarMech(step) {
 // (listAvailableCrystals) — aplicado em arma/mecha ou reservado na
 // fabricação fica fora, com aviso na tela. As regras/custos são de
 // js/lapidation.js; aqui é só desenho + chamar a API e persistir.
+const cylinderIconSvg = (size = 18) =>
+  `<svg class="cyl-icon" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">`
+  + `<rect x="7" y="2.5" width="10" height="19" rx="5" fill="rgba(148,197,255,.18)" stroke="#9fb6c9" stroke-width="1.6"/>`
+  + `<path d="M12 6.5 L15.5 12 L12 17.5 L8.5 12 Z" fill="#7dd3fc" stroke="#e0f2fe" stroke-width=".8"/>`
+  + `<path d="M7 6.5 h10 M7 17.5 h10" stroke="#9fb6c9" stroke-width="1.2"/></svg>`;
 const lapState = {
   uid: null, slot: 0, query: "", sort: "padrao",
   colorFilter: "", colorMenuOpen: false,
@@ -3032,7 +3091,7 @@ const lapState = {
   fuseSel: new Set(), msg: "", armed: null,
   berloquePick: false, fuseResult: null, tab: "cristais",
   // Cilindro novo: qualidade, 2 biomas e 6 cristais escolhidos.
-  cylQuality: null, cylBiomes: new Set(), cylSel: new Set(),
+  cylQuality: null, cylBiomes: new Set(), cylSel: new Set(), cylBuildOpen: false,
   // Fila esperando a escolha do áspero: "remocao:<uid>" ou
   // "cilindro:<uid>".
   roughTarget: null
@@ -3508,7 +3567,7 @@ function renderLapidation() {
       <div class="lap-fuse-arrow" aria-hidden="true">⬇</div>
       ${fuseResultHtml}
       ${fuseBlocked
-        ? `<div class="lap-warn">🛢️ ${escapeHtml(fuseBlocked.reason)}</div>` : ""}
+        ? `<div class="lap-warn">${cylinderIconSvg(15)} ${escapeHtml(fuseBlocked.reason)}</div>` : ""}
       ${fuseSlot.ok && fuseSlot.waiting && fuseSufficient
         ? `<div class="lap-warn">⏳ Já há um trabalho executando: esta combinação entra na fila (${unlockedPilotCount(vault)} vaga(s), 1 por piloto) e começa sozinha quando liberar.</div>` : ""}
       ${lapArmedButton("fuse",
@@ -3640,7 +3699,7 @@ function renderLapidation() {
     && vault.mat >= cylCost.genericMat;
   const cylindersHtml = `
     <section class="lap-section lap-cylinders">
-      <h3>🛢️ Cilindros de fusão — ${cylinders.length}</h3>
+      <h3>${cylinderIconSvg(20)} Cilindros de fusão — ${cylinders.length}</h3>
       <p>Combinar exige um cilindro que alcance a qualidade, só a dele ou inferior. `
       + `O cilindro é permanente. Fila da lapidação: ${unlockedPilotCount(vault)} vaga(s) `
       + `(1 por piloto desbloqueado) — 1 trabalho executando e o resto esperando.</p>
@@ -3659,7 +3718,7 @@ function renderLapidation() {
             ? `🛠️ fabricando — faltam ${fmtRemaining(timerAt - Date.now())}`
             : `🧬 ocupado combinando ${cylinder.job.ingredients.length} cristais `
               + `${CRYSTAL_QUALITY_LABEL[cylinder.job.ingredientQuality]}s — faltam ${fmtRemaining(timerAt - Date.now())}`;
-        return `<div class="lap-job"><span>🛢️ Cilindro até `
+        return `<div class="lap-job"><span>${cylinderIconSvg()} Cilindro até `
           + `${CRYSTAL_QUALITY_LABEL[cylinder.quality]} — ${statusText}</span>`
           + (timerAt ? `<button type="button" class="lap-action" `
             + `data-cyl-accelerate="${escapeHtml(cylinder.uid)}" `
@@ -3668,7 +3727,9 @@ function renderLapidation() {
             + roughButton(`cilindro:${cylinder.uid}`) : "")
           + `</div>`;
       }).join("") : `<div class="lap-empty">Nenhum cilindro ainda — sem cilindro não dá pra combinar. Fabrique o primeiro abaixo.</div>`}
-      <h4>Fabricar cilindro novo — ${fmtRemaining(FUSION_CYLINDER_BUILD_MS)}</h4>
+      <button type="button" class="lap-action" data-cyl-build-open="1">${cylinderIconSvg(15)} Fabricar cilindro novo — ${fmtRemaining(FUSION_CYLINDER_BUILD_MS)}</button>
+      ${lapState.cylBuildOpen ? `<div class="ov cyl-build-ov"><div class="box">
+      <h3>${cylinderIconSvg(20)} Fabricar cilindro novo — ${fmtRemaining(FUSION_CYLINDER_BUILD_MS)}</h3>
       <p>Custa ${cylCost.totalMaterials} materiais (${cylCost.genericMat} Mat genérico `
       + `+ ${cylCost.biomeMatEach} de um bioma + ${cylCost.biomeMatEach} de outro bioma) `
       + `e ${cylCost.crystals} cristais da qualidade do cilindro, consumidos na hora.</p>
@@ -3698,10 +3759,12 @@ function renderLapidation() {
         }).join("") : `<span>Nenhum cristal ${CRYSTAL_QUALITY_LABEL[lapState.cylQuality]} disponível pra consumir.</span>`}
       </div>
       ${lapArmedButton("cyl-build",
-        `🛢️ Fabricar cilindro até ${CRYSTAL_QUALITY_LABEL[lapState.cylQuality]} `
+        `Fabricar cilindro até ${CRYSTAL_QUALITY_LABEL[lapState.cylQuality]} `
         + `(${cylCost.genericMat} Mat + ${cylCost.biomeMatEach}+${cylCost.biomeMatEach} de bioma `
         + `+ ${cylCost.crystals} cristais, ${fmtRemaining(FUSION_CYLINDER_BUILD_MS)})`,
         !cylReady)}` : ""}
+      <div class="menu-foot"><button type="button" class="menu-foot-close" data-cyl-build-close="1">Fechar</button></div>
+      </div></div>` : ""}
     </section>`;
 
   // Escolha do áspero que vai ser gasto na fila tocada.
@@ -3720,7 +3783,7 @@ function renderLapidation() {
     <div class="lap-head">
       <span class="res-chip">📦 <b>${vault.mat}</b> Mat</span>
       <span class="res-chip">🪨 <b>${biomeMatTotal(vault.biomeMat)}</b> material de bioma</span>
-      <span class="res-chip">🛢️ <b>${cylinders.length}</b> cilindros</span>
+      <span class="res-chip">${cylinderIconSvg(15)} <b>${cylinders.length}</b> cilindros</span>
       <span class="res-chip">💎 <b>${allAvailable.length}</b> disponíveis</span>
       <span class="res-chip">⚪ <b>${pearls.length}</b> pérolas</span>
       <span class="res-chip">■ <b>${gems.length}</b> gemas</span>
@@ -3960,6 +4023,18 @@ function renderLapidation() {
         "Remoção acelerada em 1h.");
       return;
     }
+    if (target.dataset.cylBuildOpen) {
+      lapState.cylBuildOpen = true;
+      renderLapidation();
+      return;
+    }
+    if (target.dataset.cylBuildClose
+        || target.classList?.contains("cyl-build-ov")) {
+      lapState.cylBuildOpen = false;
+      lapState.armed = null;
+      renderLapidation();
+      return;
+    }
     if (target.dataset.cylQuality) {
       lapState.cylQuality = target.dataset.cylQuality;
       lapState.cylSel.clear();
@@ -4124,6 +4199,7 @@ function renderLapidation() {
         lapState.cylQuality = null;
         lapState.cylSel.clear();
         lapState.cylBiomes.clear();
+        lapState.cylBuildOpen = false;
         renderLapidation();
       }
     } else if (action === "fuse") {
@@ -4926,7 +5002,7 @@ function buildUI() {
         lapState.fuseResult = done;
         lapState.uid = done.crystal.uid;
         showToast(`🧬 Combinação pronta: saiu ${crystalLabel(done.crystal)}.`);
-      } else showToast("🛢️ Cilindro de fusão pronto pra combinar.");
+      } else showToast("Cilindro de fusão pronto pra combinar.");
       if (!$("lapidation").classList.contains("hide")) renderLapidation();
     }
     if (craftDone) { refreshLobbyMechs(); if (!$("craft").classList.contains("hide")) renderCraft(); }
@@ -5062,6 +5138,9 @@ function buildUI() {
   $("b-craft-close").onclick = closeCraft;
   closeOnOutside($("craft"), closeCraft);
   const closeLapidation = () => {
+    // Saiu da lapidação: cristal novo que estava lá conta como visto.
+    if (markAllCrystalsSeen(vault)) saveVault();
+    lapState.cylBuildOpen = false;
     $("lapidation").classList.add("hide"); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };

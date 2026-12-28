@@ -5,7 +5,8 @@
 import { normalizeCrystal, returnCrystals, nextCrystalUid,
   syncCrystalCounts, CRYSTAL_QUALITY_RULE, POTENCY_LETTERS,
   rollPotencyPct } from "./crystals.js";
-import { GLAND_COPY_BONUS, glandQualityOf, returnGlands } from "./glands.js";
+import { GLAND_COPY_BONUS, glandQualityOf, returnGlands,
+  glandPilotCount } from "./glands.js";
 
 // Bônus genérico de cristal por qualidade ACABOU (Ygor
 // 2026-12-28): cristal vale só pelas potências que tem nele, no
@@ -32,6 +33,102 @@ export function applyCrystalToCopy(def, copy, crystal) {
   if (!canApplyCrystalToCopy(def, copy) || !crystal) return false;
   copy.crystals = [...(copy.crystals || []), crystal];
   return true;
+}
+
+// Aplicar cristal em arma pronta é MODIFICAÇÃO com tempo (Ygor
+// 2026-12-28): 1h por trabalho (a proposta não tem tempo por
+// qualidade), na fila limitada pelos pilotos desbloqueados —
+// 1 executando, o resto esperando, vagas = pilotos. Durante o
+// trabalho a arma SAI do mecha (todas as configs) e fica "em
+// melhoramento": não equipa, não desmancha, cristal só vale
+// quando termina. Cancelar devolve o cristal e libera a arma
+// (sem reequipar sozinha — suposição, ele não fechou).
+export const CRYSTAL_APPLY_MS = 3600000;
+export const crystalApplyJobs = vault =>
+  (vault.craftQueue || []).filter(job => job?.kind === "crystal-apply");
+export const copyImprovingJob = (vault, copyUid) =>
+  crystalApplyJobs(vault).find(job => job.copyUid === copyUid) || null;
+
+export function enqueueCrystalApply(vault, def, copyUid, crystals,
+    { now = Date.now(), jobUid = null } = {}) {
+  const copy = findCopy(vault, def?.id, copyUid);
+  if (!def || !copy) return { ok: false, reason: "sem-copia",
+    message: "Essa cópia não está mais no cofre." };
+  if (!crystals?.length) return { ok: false, reason: "sem-cristal",
+    message: "Escolha pelo menos um cristal." };
+  const pending = crystalApplyJobs(vault)
+    .filter(job => job.copyUid === copyUid)
+    .reduce((sum, job) => sum + (job.crystals || []).length, 0);
+  if ((copy.crystals || []).length + pending + crystals.length
+      > weaponCrystalCapacity(def))
+    return { ok: false, reason: "sem-espaco",
+      message: `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais (contando o que está em melhoramento).` };
+  const pilots = glandPilotCount(vault);
+  const jobs = crystalApplyJobs(vault);
+  if (jobs.length >= pilots)
+    return { ok: false, reason: "fila-cheia",
+      message: pilots <= 1
+        ? "Só há 1 piloto: uma modificação por vez, sem fila de espera. Desbloqueie outro piloto na campanha pra enfileirar."
+        : `Fila de modificações cheia: ${pilots} vagas (1 por piloto desbloqueado), espera uma terminar.` };
+  // A arma sai do mecha: slot fica vazio até voltar pronta.
+  for (const loadouts of Object.values(vault.loadouts || {}))
+    for (let i = 0; i < (loadouts || []).length; i++)
+      if (Array.isArray(loadouts[i]))
+        loadouts[i] = loadouts[i].filter(entry => entry?.copy !== copyUid);
+  const waiting = jobs.some(job => !job.waiting);
+  const job = { uid: jobUid, kind: "crystal-apply", targetId: def.id,
+    copyUid, crystals: [...crystals], waiting,
+    enqueuedAt: now, startedAt: waiting ? null : now,
+    readyAt: waiting ? null : now + CRYSTAL_APPLY_MS };
+  (vault.craftQueue ||= []).push(job);
+  return { ok: true, job, waiting };
+}
+
+// Conclui o que venceu e promove o próximo esperando (começa a
+// contar 1h na hora da promoção). defsById resolve a capacidade.
+export function completeCrystalApplyJobs(vault, defsById, now = Date.now()) {
+  let changed = false;
+  for (;;) {
+    const jobs = crystalApplyJobs(vault);
+    const due = jobs.find(job => !job.waiting
+      && job.readyAt != null && job.readyAt <= now);
+    if (!due) break;
+    vault.craftQueue = vault.craftQueue.filter(job => job !== due);
+    const def = defsById?.[due.targetId];
+    const copy = findCopy(vault, due.targetId, due.copyUid);
+    for (const raw of due.crystals || []) {
+      const crystal = normalizeCrystal(raw, vault);
+      if (!def || !copy || !applyCrystalToCopy(def, copy, crystal))
+        returnCrystals(vault, [crystal]); // sem cópia/espaço: volta
+    }
+    changed = true;
+    const next = crystalApplyJobs(vault).find(job => job.waiting);
+    if (next) {
+      next.waiting = false;
+      next.startedAt = now;
+      next.readyAt = now + CRYSTAL_APPLY_MS;
+    }
+  }
+  if (changed) syncWeaponBonus(vault);
+  return changed;
+}
+
+export function cancelCrystalApply(vault, jobUid, now = Date.now()) {
+  const job = crystalApplyJobs(vault).find(j => j.uid === jobUid);
+  if (!job) return { ok: false, reason: "sem-trabalho" };
+  vault.craftQueue = vault.craftQueue.filter(j => j !== job);
+  returnCrystals(vault, (job.crystals || [])
+    .map(raw => normalizeCrystal(raw, vault)));
+  // Cancelou o que estava executando: o esperando começa agora.
+  if (!job.waiting) {
+    const next = crystalApplyJobs(vault).find(j => j.waiting);
+    if (next) {
+      next.waiting = false;
+      next.startedAt = now;
+      next.readyAt = now + CRYSTAL_APPLY_MS;
+    }
+  }
+  return { ok: true, job };
 }
 // "+" verdinho só onde há melhoramento de verdade (Ygor 2026-12-25):
 // sem melhoramento, nenhum "+0%".
@@ -267,6 +364,8 @@ export function equipCopyChecked(vault, mechType, configIndex, def, uid, config,
 export function equipWeaponCopy(vault, mechType, configIndex, weaponId, uid) {
   const copy = findCopy(vault, weaponId, uid);
   if (!copy) return { ok: false, reason: "sem-copia" };
+  if (copyImprovingJob(vault, uid))
+    return { ok: false, reason: "em-melhoramento" };
   if (copyInConfig(vault, mechType, configIndex, uid))
     return { ok: false, reason: "ja-nesta-config" };
   vault.loadouts[mechType] = vault.loadouts[mechType] || [];
@@ -299,6 +398,8 @@ export function dismantleWeaponCopy(vault, def, recipe, fallbackColor, uid = nul
   const recordIndex = uid ? copies.findIndex(copy => copy.uid === uid)
     : copies.length - 1;
   if (uid && recordIndex < 0) return { ok: false, reason: "sem-copia" };
+  if (uid && copyImprovingJob(vault, uid))
+    return { ok: false, reason: "em-melhoramento" };
   const record = recordIndex >= 0 ? copies[recordIndex] : null;
 
   const crystals = [...(record?.crystals || [])];

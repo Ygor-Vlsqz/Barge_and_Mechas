@@ -32,7 +32,7 @@ export const potencyShapeName = letter => POTENCY_SHAPES[letter]?.name || "forma
 // cristal inteiro, na pérola e na gema. Áspero/perfeito não mudam.
 export const RUTILADO_WIRE = {
   primaria: { name: "cobre", hex: "#8c4a2f" },
-  secundaria: { name: "prata", hex: "#e8edf3" },
+  secundaria: { name: "prata", hex: "#aeb6c2" },
   variante: { name: "dourado", hex: "#fbbf24" }
 };
 export const rutiladoWire = color =>
