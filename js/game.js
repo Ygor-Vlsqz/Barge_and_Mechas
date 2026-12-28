@@ -21,7 +21,7 @@ import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
-import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, glandFormForItems } from "./weapon-3d.js";
+import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, glandBestForItems } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
 import { BARGE_W, BARGE_D, BARGE_BASE_Z, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import {
@@ -89,6 +89,7 @@ import {
   canChooseWorldAfterExtraction
 } from "./worlds.js";
 import { normalizePacks, packLabel, openPack } from "./resource-packs.js";
+import { campaignWorldChoices } from "./campaign.js";
 import {
   accountFileName, buildAccountExport, serializeAccountExport,
   parseAccountImport, applyAccountImport
@@ -1511,7 +1512,8 @@ function renderBiolab() {
   // dominante, Beta uma contraída, Ômega rodízio), mutagênica a de
   // duas; senão a apática. Emoji é o fallback se o 3D não carregar
   // (sem internet pro Three.js, por exemplo).
-  const glandForm = glandFormForItems(vault.glandItems);
+  const glandBest = glandBestForItems(vault.glandItems);
+  const glandForm = glandBest.form;
   const glandFormLabel = {
     "evoluida-alpha": "evoluída Alpha", "evoluida-beta": "evoluída Beta",
     "evoluida-beta-modificada": "evoluída Beta modificada",
@@ -1533,7 +1535,8 @@ function renderBiolab() {
     // Só monta com a aba aberta; fechar desmonta e para a animação.
     if ($("biolab").classList.contains("hide") || !stage.isConnected) return;
     mountGland3D(stage, glandForm,
-      () => { stage.innerHTML = `<span class="gland-3d-fallback">🧬</span>`; });
+      () => { stage.innerHTML = `<span class="gland-3d-fallback">🧬</span>`; },
+      glandBest.type);
   });
 }
 
@@ -4195,7 +4198,17 @@ function buildUI() {
     const style = document.createElement("style");
     style.id = "worlds-css";
     style.textContent = `
-#world-select { z-index: 35; }
+#world-select, #mode-select { z-index: 35; }
+#mode-select .box { width: min(720px, 96vw); }
+#mode-select h2 { margin: 0; font-size: 22px; }
+.mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.mode-card { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;
+  padding: 22px 16px; border-radius: 18px; border: 1px solid #334155;
+  background: linear-gradient(170deg, #16213d, #0a0f1e); color: #e2e8f0; cursor: pointer; min-height: 44px; }
+.mode-card:active, .mode-card:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; }
+.mode-ico { font-size: 52px; line-height: 1; }
+.mode-name { font-size: 24px; font-weight: 900; letter-spacing: .04em; }
+.mode-desc { color: #93c5fd; font-size: 14px; line-height: 1.45; }
 #world-select .box { width: min(880px, 96vw); }
 #world-select h2 { margin: 0; font-size: 22px; }
 #world-select .world-sub { margin: 0; color: #93c5fd; }
@@ -4300,13 +4313,31 @@ function buildUI() {
   </details>
   <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
 </div></div>
+<div id="mode-select" class="ov hide"><div class="box">
+  <h2>🎮 Escolher modo</h2>
+  <div class="mode-grid">
+    <button type="button" class="mode-card" id="b-mode-campaign">
+      <span class="mode-ico" aria-hidden="true">🗺️</span>
+      <span class="mode-name">Campanha</span>
+      <span class="mode-desc">A jornada da barcaça, mundo a mundo.</span>
+    </button>
+    <button type="button" class="mode-card" id="b-mode-expedition">
+      <span class="mode-ico" aria-hidden="true">🪐</span>
+      <span class="mode-name">Expedição Comum</span>
+      <span class="mode-desc">Escolha um mundo e extraia o que conseguir.</span>
+    </button>
+  </div>
+  <div class="menu-foot"><button id="b-mode-cancel" class="menu-foot-close">Voltar</button></div>
+</div></div>
 <div id="world-select" class="ov hide"><div class="box">
-  <h2>🪐 Escolher mundo</h2>
+  <h2 id="world-select-title">🪐 Escolher mundo</h2>
   <p class="world-sub" id="world-select-sub">A escolha do host vale pro grupo inteiro.</p>
   <div class="world-grid" id="world-choices"></div>
+  <div id="world-visited-section">
   <h3 style="margin:8px 0 0">↩️ Revisitar mundo</h3>
   <p class="world-sub">Mundos já visitados (extraiu com 12+ ondas). Mesmo código e biomas, terreno novo.</p>
   <div class="world-grid" id="world-visited"></div>
+  </div>
   <div class="menu-foot"><button id="b-world-cancel" class="menu-foot-close">Voltar</button><button type="button" class="menu-help-btn" data-menu-help="mundo" aria-label="Ajuda: Escolher mundo">?</button></div>
 </div></div>
 <div id="travel-boarding" class="hide"><span id="travel-boarding-text"></span><button id="b-travel-cancel" class="hide">Cancelar viagem</button></div>
@@ -4538,8 +4569,20 @@ function buildUI() {
     S.myId = "host";
     S.code = null;
     S.roster = [{ id: "host", name: myName(), mechType: S.selectedMech, pilotColor: vault.pilotColor, vault: vaultSnapshot(), loadouts: mechLoadouts(S.selectedMech), upgrades: upgradesSnapshot(), progression: progressionOf(S.selectedMech) }];
+    // Solo: primeiro o modo (Campanha ou Expedição Comum), depois
+    // o mundo. Área de testes com bioma pula direto, como antes.
+    if (TEST_MODE && pendingTestBiome) openWorldSelect();
+    else openModeSelect();
+  };
+  $("b-mode-expedition").onclick = () => {
+    $("mode-select").classList.add("hide");
     openWorldSelect();
   };
+  $("b-mode-campaign").onclick = () => {
+    $("mode-select").classList.add("hide");
+    openCampaignWorldSelect();
+  };
+  $("b-mode-cancel").onclick = () => $("mode-select").classList.add("hide");
   $("b-host").onclick = () => {
     clearPendingGroupJoin();
     readLobbySelection();
@@ -4565,7 +4608,10 @@ function buildUI() {
     setTimeout(sendMechChoice, 600);
   };
   $("b-start").onclick = () => { readLobbySelection(); openWorldSelect(); };
-  $("b-world-cancel").onclick = () => $("world-select").classList.add("hide");
+  $("b-world-cancel").onclick = () => {
+    $("world-select").classList.add("hide");
+    if (worldSelectMode === "campaign") openModeSelect();
+  };
   $("world-choices").onclick = event => pickWorldCard(event, pendingWorldChoices);
   $("world-visited").onclick = event => pickWorldCard(event, pendingVisitedChoices);
   $("b-end-lobby").onclick = () => returnToLobby();
@@ -4969,6 +5015,7 @@ function say(message, color) {
 let pendingReturnGroup = { role: "solo" };
 let pendingGroupJoin = null; // { code, tries, timer } entrada automática
 let pendingWorldChoices = [];
+let worldSelectMode = "expedition"; // "expedition" | "campaign"
 let pendingVisitedChoices = [];
 
 function showEnd(title, description, group = null, { otherWorld = false } = {}) {
@@ -5048,7 +5095,7 @@ function returnToLobby() {
   G = null;
   VIEW = null;
   MAP = null;
-  for (const id of ["end", "hud", "vote", "travel-vote", "travel-boarding", "term", "pause", "world-select"])
+  for (const id of ["end", "hud", "vote", "travel-vote", "travel-boarding", "term", "pause", "world-select", "mode-select"])
     $(id)?.classList.add("hide");
   mobileHud.disable();
   pcHud.disable();
@@ -5116,12 +5163,19 @@ function worldCardHtml(world, index, visited) {
   </button>`;
 }
 
+function openModeSelect() {
+  $("mode-select").classList.remove("hide");
+}
+
 function openWorldSelect() {
   // Área de testes com bioma escolhido: entra direto naquele bioma.
   if (TEST_MODE && pendingTestBiome) {
     startAsHost(worldForBiome(pendingTestBiome));
     return;
   }
+  worldSelectMode = "expedition";
+  $("world-select-title").textContent = "🪐 Escolher mundo";
+  $("world-visited-section").classList.remove("hide");
   const visited = loadVisitedWorlds();
   pendingVisitedChoices = visited;
   pendingWorldChoices = generateWorldChoices(3, Math.random,
@@ -5144,6 +5198,26 @@ function openWorldSelect() {
     : "Escolha o planeta da expedição.";
   $("world-select").classList.remove("hide");
   markMenuSeenAndRefresh("mundo");
+}
+
+// Campanha: por enquanto um único mundo de opção (estrutura em
+// campaign.js, pronta pro Ygor detalhar). Mesma tela de cards da
+// expedição comum, sem a seção de revisitar.
+function openCampaignWorldSelect() {
+  worldSelectMode = "campaign";
+  pendingWorldChoices = campaignWorldChoices();
+  pendingVisitedChoices = [];
+  $("world-select-title").textContent = "🗺️ Campanha";
+  $("world-select-sub").textContent =
+    pendingWorldChoices[0]?.campaignDescription || "Escolha o mundo da campanha.";
+  $("world-visited-section").classList.add("hide");
+  $("world-choices").innerHTML =
+    pendingWorldChoices.map((world, i) => worldCardHtml(world, i, false)).join("");
+  document.querySelectorAll("#world-choices .world-planet canvas")
+    .forEach((canvas, i) => {
+      if (pendingWorldChoices[i]) renderPlanet(canvas, pendingWorldChoices[i].planet);
+    });
+  $("world-select").classList.remove("hide");
 }
 
 function pickWorldCard(event, choices) {

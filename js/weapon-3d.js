@@ -24,13 +24,33 @@ export const hasWeapon3D = def => !!weapon3DModelId(def);
 // Recriada dos parâmetros dos scripts glandula-apatica.py e
 // glandula-mutagenica.py, sem arquivo externo. Coordenadas já no
 // espaço do Three (Y pra cima; no Blender era Z pra cima).
-// Cores: ele pediu grande de uma cor e pontinhas de outra, mas ainda
-// não definiu quais — trocar aqui, num lugar só.
-export const GLAND_3D_COLORS = {
-  grande: "#f5b8c4",   // branco rosado (base translúcida)
-  pequena: "#faf0ec",  // branco quase puro nas pontinhas
-  veia: "#7f1d2d",     // vermelho escuro das veias ramificadas
+// Cor por tipo de glândula (Ygor 2026-12-28): cor de órgão de
+// verdade, sem vibrante — o que se veria dentro de um ser vivo.
+// A 3D usa a cor do tipo da melhor peça do estoque; as camadas do
+// material (manchas de tecido, veias, brilho úmido) vão por cima.
+export const GLAND_TYPE_COLORS = {
+  // Paleta do Ygor (2026-12-28), tons de órgão, nada vibrante:
+  // toxófora: verde bem verde com um pouco amarelado
+  toxofora:       { grande: "#66802f", pequena: "#a8ad5a", veia: "#35451a" },
+  // sarcógena: verde escura com detalhes roxos
+  sarcogena:      { grande: "#2f5d43", pequena: "#7a5a7d", veia: "#50304f" },
+  // semioquímica: laranja com um pouquinho de verde
+  semioquimica:   { grande: "#b06a2c", pequena: "#8a8f4d", veia: "#5f3a1a" },
+  // quimiofágica: laranja com amarelo
+  quimiofagica:   { grande: "#b5712a", pequena: "#d9a84e", veia: "#633d16" },
+  // esporífera: rosa com amarelo
+  esporifera:     { grande: "#b06a7a", pequena: "#d9b36a", veia: "#63303e" },
+  // sinaptomimética: avermelhada com laranja
+  sinaptomimetica:{ grande: "#a04a38", pequena: "#c47a45", veia: "#57241c" },
+  // ferróstea: branca com amarelado (osso)
+  ferrostea:      { grande: "#d8cdb4", pequena: "#e6d9a8", veia: "#8a7648" },
+  // mioelástica: azul clarinho esbranquiçado
+  mioelastica:    { grande: "#a8c4cc", pequena: "#d3e2e2", veia: "#5d7d88" },
 };
+export const glandColorsForType = type =>
+  GLAND_TYPE_COLORS[type] || GLAND_TYPE_COLORS.sarcogena;
+// Sem peça no estoque, a base é a sarcógena da paleta dele.
+export const GLAND_3D_COLORS = GLAND_TYPE_COLORS.sarcogena;
 export const GLAND_SHAPE = {
   raioGrande: 1.2,     // escala 1.2: mínimo que conecta nas pequenas
   raioPequena: 0.55,
@@ -84,14 +104,17 @@ export function glandFormForCounts(glands) {
 // ainda não grava top: se houver evoluída com top no estoque, usa
 // esse top; senão Ômega.
 const GLAND_TOP_RANK = { alpha: 3, beta: 2, omega: 1 };
-export function glandFormForItems(items) {
-  let bestQuality = 0, bestTop = null, bestModified = false;
+export function glandBestForItems(items) {
+  let bestQuality = 0, bestTop = null, bestModified = false, bestType = null;
   for (const gland of items || []) {
     const quality = gland?.quality === "hologenica" ? 4
       : gland?.quality === "evoluida" ? 3
       : gland?.quality === "mutagenica" ? 2
       : gland?.quality === "apatica" ? 1 : 0;
-    if (quality > bestQuality) bestQuality = quality;
+    if (quality > bestQuality) {
+      bestQuality = quality;
+      bestType = GLAND_TYPE_COLORS[gland?.type] ? gland.type : null;
+    }
     if (gland?.quality === "evoluida" && GLAND_TOP_RANK[gland?.top]
         && (!bestTop || GLAND_TOP_RANK[gland.top] > GLAND_TOP_RANK[bestTop]
           // Entre Betas, a modificada manda na forma: é a que
@@ -101,14 +124,16 @@ export function glandFormForItems(items) {
       bestTop = gland.top;
       // Save antigo sem o campo lê como não modificada.
       bestModified = gland.betaModified === true;
+      if (GLAND_TYPE_COLORS[gland?.type]) bestType = gland.type;
     }
   }
-  if (bestQuality >= 3) {
-    if (bestTop === "beta" && bestModified) return "evoluida-beta-modificada";
-    return `evoluida-${bestTop || "omega"}`;
-  }
-  return bestQuality === 2 ? "mutagenica" : "apatica";
+  const form = bestQuality >= 3
+    ? (bestTop === "beta" && bestModified
+        ? "evoluida-beta-modificada" : `evoluida-${bestTop || "omega"}`)
+    : bestQuality === 2 ? "mutagenica" : "apatica";
+  return { form, type: bestType, quality: bestQuality, top: bestTop };
 }
+export const glandFormForItems = items => glandBestForItems(items).form;
 // Alfa: a parte grande dá DOIS pulsos crescentes por ciclo, tipo
 // coração (Ygor, 2026-12-28) — cresce, recua um pouco, cresce mais
 // (segunda batida maior que a primeira), diminui e descansa no
@@ -533,6 +558,8 @@ const GLAND_FRAGMENT = `
   uniform vec3 uColorGrande;
   uniform vec3 uColorPequena;
   uniform vec3 uColorVeia;
+  uniform vec3 uColorEscura; // tecido fundo (manchas)
+  uniform vec3 uColorClara;  // tecido claro (manchas/brilho)
   uniform mat3 uInvRot;  // volta o ponto pro espaço da forma (veia grudada)
   uniform vec3 uPulse;      // fator do pulso de cada parte (até 3)
   uniform vec3 uCentros[3]; // centro de cada parte, espaço da forma
@@ -665,24 +692,50 @@ const GLAND_FRAGMENT = `
     fatorPulso /= somaPeso;
     centroParte /= somaPeso;
     vec3 local = centroParte + (localBruto - centroParte) / fatorPulso;
+    // ===== Material em camadas (Ygor 2026-12-28) =====
+    // Camada 1: base de órgão na cor do tipo (uColorGrande/Pequena).
+    // Camada 2: manchas/variação de tecido — fbm em duas escalas
+    // mistura tecido fundo e tecido claro sobre a base, com
+    // granulação fina, pra não ler cor chapada nem branca.
+    float mancha = fbm(local * 1.6 + 3.1);
+    float manchaFina = ruido(local * 7.0 + 11.7);
+    vec3 tecido = mix(uColorEscura, uColorClara,
+      smoothstep(0.25, 0.8, mancha));
+    base = mix(base, tecido, 0.55);
+    base *= 0.92 + 0.16 * manchaFina;
+    // Camada 3: veias em raiz por cima, pulsando junto com a forma:
+    // no pico do pulso elas engrossam e escurecem (sangue passando),
+    // no repouso afinam de volta.
+    float pulso01 = clamp((fatorPulso - 1.0) / 0.11, 0.0, 1.0);
     float escalaVeia = mix(2.5, 1.75, mixPequena);
-    float forcaVeia = mix(0.92, 0.62, mixPequena);
+    float forcaVeia = mix(0.92, 0.62, mixPequena) * (0.82 + 0.30 * pulso01);
     float veia = veias(local, escalaVeia) * forcaVeia
       * comprimentoVeia(local, mixPequena);
-    base = mix(base, uColorVeia, veia);
+    vec3 corVeia = uColorVeia * (0.85 + 0.35 * pulso01);
+    base = mix(base, corVeia, clamp(veia, 0.0, 1.0));
+    // Camada 4: luz de tecido vivo — difusa com wrap (translucidez),
+    // contraluz avermelhada atravessando a borda, brilho úmido
+    // especular e véu de umidade na silhueta. Normal levemente
+    // perturbada por ruído fino: superfície orgânica, não esfera lisa.
+    vec3 nOrg = normalize(n + 0.10 * vec3(
+      ruido(local * 6.0) - 0.5,
+      ruido(local * 6.0 + 19.1) - 0.5,
+      ruido(local * 6.0 + 37.7) - 0.5));
     vec3 luz = normalize(vec3(-0.45, 0.75, 0.65));
-    // Difusa com wrap: luz vaza um pouco pro lado escuro, tecido
-    // translúcido em vez de plástico liso.
-    float difusa = clamp((dot(n, luz) + 0.55) / 1.55, 0.0, 1.0);
+    float difusa = clamp((dot(nOrg, luz) + 0.55) / 1.55, 0.0, 1.0);
     vec3 vista = vec3(0.0, 0.0, 1.0);
-    float brilho = pow(max(dot(reflect(-luz, n), vista), 0.0), 64.0);
-    float borda = pow(1.0 - max(dot(n, vista), 0.0), 3.0);
-    vec3 cor = base * (0.42 + 0.72 * difusa)
-      + brilho * 0.45 + borda * vec3(1.0, 0.82, 0.82) * 0.38;
+    float atraves = pow(clamp(dot(vista, -luz) * 0.5 + 0.5, 0.0, 1.0), 3.0)
+      * pow(1.0 - max(dot(nOrg, vista), 0.0), 2.0);
+    float brilhoUmido = pow(max(dot(reflect(-luz, nOrg), vista), 0.0), 90.0);
+    float veu = pow(1.0 - max(dot(nOrg, vista), 0.0), 3.0);
+    vec3 cor = base * (0.38 + 0.74 * difusa)
+      + atraves * uColorClara * 0.35
+      + brilhoUmido * mix(vec3(1.0), uColorClara, 0.45) * 0.55
+      + veu * uColorClara * 0.22;
     gl_FragColor = vec4(cor, 1.0);
   }`;
 
-export async function mountGland3D(container, form, onFail) {
+export async function mountGland3D(container, form, onFail, type = null) {
   if (!container) { onFail?.(); return; }
   const token = {};
   unmountWeapon3D();
@@ -693,15 +746,22 @@ export async function mountGland3D(container, form, onFail) {
   try {
     await ensureThree();
     if (current?.token !== token || !container.isConnected) return;
+    const cores = glandColorsForType(type);
     const uniforms = {
       uBalls: { value: Array.from({ length: 19 }, () => new THREE.Vector4()) },
       uKind: { value: new Array(19).fill(0) },
       uCount: { value: 0 },
       uAspect: { value: 1 },
       uExtent: { value: 2.2 },
-      uColorGrande: { value: new THREE.Color(GLAND_3D_COLORS.grande) },
-      uColorPequena: { value: new THREE.Color(GLAND_3D_COLORS.pequena) },
-      uColorVeia: { value: new THREE.Color(GLAND_3D_COLORS.veia) },
+      uColorGrande: { value: new THREE.Color(cores.grande) },
+      uColorPequena: { value: new THREE.Color(cores.pequena) },
+      uColorVeia: { value: new THREE.Color(cores.veia) },
+      // Manchas de tecido derivadas da cor do tipo: fundo escuro
+      // avermelhado e claro rosado, sem sair da família da cor.
+      uColorEscura: { value: new THREE.Color(cores.grande)
+        .multiplyScalar(0.55).lerp(new THREE.Color("#4a1418"), 0.35) },
+      uColorClara: { value: new THREE.Color(cores.pequena)
+        .lerp(new THREE.Color("#e8b4a6"), 0.35) },
       uInvRot: { value: new THREE.Matrix3() },
       uPulse: { value: new THREE.Vector3(1, 1, 1) },
       uCentros: { value: [0, 1, 2].map(i => {
