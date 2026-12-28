@@ -328,6 +328,24 @@ function weaponFxOf(player, inst, def, context) {
 export function activeWeapons(player) {
   return player.loadouts?.[player.weaponConfigIndex || 0] || [];
 }
+// Recarga manual (Ygor 2026-12-28): clicar na arma da HUD recarrega
+// aquela arma mesmo com bala no pente — mesma recarga de hoje, que
+// antes só começava no pente vazio. Pente cheio, já recarregando ou
+// arma corpo a corpo: clique não faz nada (não reinicia o progresso).
+// Bullet/belt já repõem bala a bala sozinhas; o clique só marca o
+// estado "recarregando" pra HUD mostrar, sem mudar o ritmo.
+export function startManualReload(ctx, player, index) {
+  const inst = activeWeapons(player)[index];
+  if (!inst) return false;
+  const def = ctx.Wep.WEAPONS[inst.id];
+  if (!def || def.kind === "melee" || !def.reloadType) return false;
+  const magSize = inst.maxAmmo || def.magSize;
+  if (inst.reloading || inst.ammo >= magSize) return false;
+  inst.reloading = true;
+  inst.reloadProgress = 0;
+  inst.reloadTotal = 0;
+  return true;
+}
 // Pistola do piloto (Ygor 2026-12-26): a pistola (S/P de tiro) que o
 // mecha tinha equipada na config ativa; se não tinha nenhuma, Blaster
 // Alpha padrão (escolha entre as duas opções que ele deu).
@@ -662,6 +680,7 @@ function updatePlayer(ctx, player, dt) {
   if (player.respawn > 0) {
     if ((player.respawn -= dt) <= 0) respawnPilot(ctx, player);
     player.prevFire = !!input.fire;
+    input.reloadWeapon = null;
   for (const key of ctx.EDGES) input[key] = 0;
     return;
   }
@@ -706,6 +725,12 @@ function updatePlayer(ctx, player, dt) {
       player.weaponConfigIndex = unlockedIdx[(pos + dir + unlockedIdx.length) % unlockedIdx.length];
     }
     ctx.fx(player.x, player.y, mechConfigs[player.weaponConfigIndex].name, "#7dd3fc");
+  }
+
+  // Clique na arma da HUD: recarrega aquela arma da config ativa.
+  if (input.reloadWeapon != null) {
+    startManualReload(ctx, player, input.reloadWeapon);
+    input.reloadWeapon = null;
   }
 
   const activeActor = inMecha ? player : player.pilot;
@@ -1265,6 +1290,7 @@ function updatePlayer(ctx, player, dt) {
     }
   }
   player.prevFire = !!input.fire;
+  input.reloadWeapon = null;
   for (const key of ctx.EDGES) input[key] = 0;
 }
 
@@ -1298,6 +1324,7 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
           }
         }
       } else if (def.reloadType === "bullet") {
+        if (inst.ammo >= magSize) inst.reloading = false;
         if (inst.ammo < magSize) {
           inst.reloadProgress += dt * reloadMultiplier;
           if (inst.reloadProgress >= (inst.reloadTotal || def.reloadTime)) {
@@ -1306,6 +1333,7 @@ function updatePlayerWeapons(ctx, player, dt, isShooting) {
           }
         }
       } else if (def.reloadType === "belt") {
+        if (inst.ammo >= magSize) inst.reloading = false;
         if (isActive && isShooting) {
           inst.idleTimer = 0;
         } else {

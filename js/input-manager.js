@@ -43,6 +43,9 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
   const camRot = () => normalizeCamRot(window.__mbarge_camRot || 0);
   const rotateCam = dir => { window.__mbarge_camRot = normalizeCamRot(camRot() + dir); };
 
+  // Clique na arma da HUD pra recarregar: guarda até o envio/host
+  // consumir (clear), senão clique entre envios do cliente se perde.
+  let pendingReloadWeapon = null;
   let mobFire = false;
   let mobSpecial1 = false;
   let mobSpecial2 = false;
@@ -189,6 +192,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       if (hud[key]) edges[key] = 1;
     }
 
+    if (hud.reloadWeapon != null) pendingReloadWeapon = hud.reloadWeapon;
     lastMeleeMode = !!hud.meleeMode;
     mobFire = !!hud.fire;
     mobSpecial1 = !!hud.special1;
@@ -270,6 +274,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       heavyAttack: !!(hud.heavyAttack
         || (state.device === "pc" && (mouse.right || heavyKey))),
       defend: !!(hud.defend || keys.shift), // PC: segurar Shift defendendo
+      reloadWeapon: pendingReloadWeapon,
       mechPrev: !!edges.mechPrev,
       mechConfig: !!edges.mechConfig,
       mechNext: !!edges.mechNext,
@@ -279,6 +284,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
   }
 
   function clear() {
+    pendingReloadWeapon = null;
     for (const key of Object.keys(edges)) edges[key] = 0;
     for (const key of EDGES) edges[key] = 0;
   }

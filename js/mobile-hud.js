@@ -108,7 +108,9 @@ const CSS = `
 #mhud .mh-weapons{position:absolute;pointer-events:none;display:flex;gap:12px;align-items:center;justify-content:center;
   transform:translate(-50%,-50%) scale(var(--mhud-scale))}
 #mhud .mh-weapon{position:relative;width:92px;height:92px;border-radius:18px;flex-shrink:0;
-  border:3px solid rgba(255,255,255,0.35);box-shadow:0 4px 14px rgba(0,0,0,0.5)}
+  border:3px solid rgba(255,255,255,0.35);box-shadow:0 4px 14px rgba(0,0,0,0.5);
+  pointer-events:auto;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
+#mhud .mh-weapon.reloading{border-color:#f59e0b;box-shadow:0 0 14px rgba(245,158,11,0.85)}
 #mhud .mh-weapon img{position:absolute;left:50%;top:44%;width:90%;height:90%;object-fit:contain;
   transform:translate(-50%,-50%);image-rendering:pixelated;pointer-events:none}
 #mhud .mh-weapon .fb{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);font-size:44px;pointer-events:none}
@@ -417,10 +419,18 @@ function setWeapons(list, container) {
   if (signature !== weaponSignature) {
     weaponSignature = signature;
     container.replaceChildren();
-    weaponEls = weapons.map(w => {
+    weaponEls = weapons.map((w, i) => {
       const el = document.createElement("div");
       el.className = "mh-weapon";
-      el.title = w.name || w.id;
+      el.title = `${w.name || w.id} — clique/toque pra recarregar`;
+      // Clicar/tocar na arma recarrega aquela arma (Ygor 2026-12-28),
+      // mesmo com bala no pente. Cheia ou já recarregando, o mundo
+      // ignora. preventDefault pra não virar tiro/joystick flutuante.
+      el.onpointerdown = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.reloadWeapon = i;
+      };
       if (w.sprite) {
         const img = document.createElement("img");
         img.src = w.sprite;
@@ -447,8 +457,10 @@ function setWeapons(list, container) {
     const color = w.reloading ? "#f59e0b" : frac <= 0.25 ? "#ef4444" : "#38bdf8";
     el.style.background =
       `conic-gradient(${color} ${frac * 360}deg, rgba(10,14,24,0.88) ${frac * 360}deg)`;
+    el.classList.toggle("reloading", !!w.reloading);
     const ammo = el.querySelector(".ammo");
-    if (ammo) ammo.textContent = w.kind === "melee" ? "∞" : `${w.ammo ?? 0}`;
+    if (ammo) ammo.textContent = w.kind === "melee" ? "∞"
+      : w.reloading ? `⏳ ${w.ammo ?? 0}` : `${w.ammo ?? 0}`;
   });
 }
 function fallbackIcon(w) {
@@ -608,10 +620,12 @@ export const mobileHud = {
       heavyAttack: !!(state.meleeMode && state.aim.on && state.aim.heavy),
       // Metade de baixo do analógico de movimento = defender andando.
       defend: !!state.meleeMode && state.move.y > 0.2,
+      reloadWeapon: state.reloadWeapon ?? null,
       mechConfigIndex: state.mechConfigIdx,
       mechConfigIcon: state.mechConfigs[state.mechConfigIdx] || null
     };
     state.edges = {};
+    state.reloadWeapon = null;
     return out;
   }
 };

@@ -5195,6 +5195,7 @@ Net.onInput = (id, data) => {
   const old = player.input || {};
   player.input = { ...data };
   for (const key of EDGES) player.input[key] = !!(data[key] || old[key]);
+  player.input.reloadWeapon = data.reloadWeapon ?? old.reloadWeapon ?? null;
 };
 Net.onState = data => {
   VIEW = data;
@@ -8163,6 +8164,9 @@ function frame(now) {
         const old = me.input || {};
         me.input = { ...input };
         for (const key of EDGES) me.input[key] = !!(input[key] || old[key]);
+        // Clique de recarga (índice da arma) sobrevive até o mundo
+        // consumir; índice 0 é válido, não pode virar boolean.
+        me.input.reloadWeapon = input.reloadWeapon ?? old.reloadWeapon ?? null;
       }
       clearEdges();
       if (!(S.paused && !S.online) && !G.over) updateWorld(getGameCtx(), dt);
