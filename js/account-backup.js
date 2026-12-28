@@ -58,7 +58,8 @@ const VAULT_OBJECT_FIELDS = [
   "mechBonus", "mechProgress", "offerings"
 ];
 const VAULT_ARRAY_FIELDS = [
-  "packs", "unlockedWeapons", "craftQueue", "unlockedMechBlueprints", "ownedMechs"
+  "packs", "unlockedWeapons", "craftQueue", "unlockedMechBlueprints", "ownedMechs",
+  "glandItems"
 ];
 
 function invalid(reason) {

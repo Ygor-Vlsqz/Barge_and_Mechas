@@ -21,7 +21,7 @@ import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
-import { hasWeapon3D, mountWeapon3D, unmountWeapon3D } from "./weapon-3d.js";
+import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, glandFormForItems } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
 import { BARGE_W, BARGE_D, BARGE_BASE_Z, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import {
@@ -101,6 +101,12 @@ import {
   harvestAgroArea, destroyPerfectFruit, useFertilizer, fertilizerActive,
   isPreferredBiome, fruitPreferredBiomeName
 } from "./agroarea.js";
+import {
+  GLAND_TYPES, GLAND_TYPE_LABEL, GLAND_QUALITIES, GLAND_QUALITY_LABEL,
+  GLAND_QUALITY_PLURAL, GLAND_MECH_EFFECT, glandLabel, glandQualityOf,
+  migrateLegacyGlands, grantGland, takeGlands, takeGlandOfQuality,
+  glandCountsByType, syncGlandCounts,
+} from "./glands.js";
 
 
 // Câmera e zoom precisam ser acessíveis ao input manager
@@ -217,6 +223,11 @@ vault.craftQueue = Array.isArray(vault.craftQueue) ? vault.craftQueue : [];
 // da fila pra acelerar com áspero sem modificação.
 for (const job of vault.craftQueue)
   if (job && typeof job === "object" && !job.uid) job.uid = nextCraftJobUid();
+// Glândulas antigas migram uma vez só pro sistema novo (Ygor
+// 2026-12-28): apática nível 1, perfeita nível 2 vira mutagênica,
+// mutagênica nível 3 vira evoluída com top sorteado; tipo sorteado
+// entre os 8. Persistido no saveVault() logo abaixo.
+migrateLegacyGlands(vault);
 vault.unlockedMechBlueprints = Array.isArray(vault.unlockedMechBlueprints) ? vault.unlockedMechBlueprints : [];
 {
   const hadProgress = vault.mat > 0 || vault.diag > 0 || vault.unlockedWeapons.length > 0
@@ -338,8 +349,8 @@ function saveInventory(inventory, craftedWeapons = [], defeat = false, pendingDi
   }
   const qualities = {
     rude: { crystals: "aspero", glands: "apatica", fruits: "podre" },
-    normal: { crystals: "perfeito", glands: "perfeita", fruits: "perfeito" },
-    special: { crystals: "rutilado", glands: "mutagenica", fruits: "raro" }
+    normal: { crystals: "perfeito", glands: "mutagenica", fruits: "perfeito" },
+    special: { crystals: "rutilado", glands: "evoluida", fruits: "raro" }
   };
   for (const [origin, count] of Object.entries(inventory.planetary || {})) {
     for (let i = 0; i < (Number(count) || 0); i++) {
@@ -349,6 +360,7 @@ function saveInventory(inventory, craftedWeapons = [], defeat = false, pendingDi
       // Cristal novo nasce peça única com cor e potências, ainda não
       // revelado: a revelação é um por um ao voltar ao lobby.
       if (kind === "crystals") grantCrystal(vault, quality);
+      else if (kind === "glands") grantGland(vault, quality);
       else vault[kind][quality] = (vault[kind][quality] || 0) + 1;
     }
   }
@@ -1106,7 +1118,7 @@ function crystalSlotsEl(def, crystals = [], glands = []) {
     }
     const gland = document.createElement("span");
     gland.className = "gland-slot" + (nextGlands[0] ? " filled" : "");
-    gland.title = nextGlands[0] ? `Glândula ${nextGlands[0]}` : "Espaço de glândula vazio";
+    gland.title = nextGlands[0] ? `Glândula ${glandLabel(nextGlands[0])}` : "Espaço de glândula vazio";
     row.append(gland);
   };
   update(crystals, glands);
@@ -1450,7 +1462,8 @@ function crystalsSummaryHtml() {
 
 function planetaryText() {
   const label = { rutilado: "rutilado", perfeito: "perfeito", aspero: "áspero",
-    mutagenica: "mutagênica", perfeita: "perfeita", apatica: "apática",
+    mutagenica: "mutagênica", evoluida: "evoluída",
+    hologenica: "hologênica", apatica: "apática",
     raro: "raro", podre: "podre" };
   const group = (icon, name, bag) => {
     const entries = Object.entries(bag || {}).filter(([, qty]) => qty > 0);
@@ -1483,31 +1496,45 @@ const fruitStockChips = () => FRUIT_QUALITIES.map(quality =>
 
 function renderBiolab() {
   normalizeAgroVault(vault);
-  const glandCards = [
-    ["apatica", "apática", "+3% de velocidade no mecha"],
-    ["perfeita", "perfeita", "+5% de dano no mecha"],
-    ["mutagenica", "mutagênica", "+5% de vida e +3% de velocidade no mecha"],
-  ].map(([quality, label, effect]) =>
-    `<div class="agro-card"><div class="agro-card-title">🧬 Glândula ${label}</div>`
-    + `<div class="agro-big">${vault.glands[quality] || 0}×</div>`
-    + `<div>${effect}</div></div>`).join("");
+  syncGlandCounts(vault);
+  // Ygor 2026-12-28: contagem de glândulas por qualidade E por
+  // tipo (os 8 combinados), sem detalhe do cofre nem frutos aqui.
+  const glandCounts = GLAND_QUALITIES.map(quality =>
+    `<span class="part-chip">🧬 <b>${vault.glands[quality] || 0}×</b> ${GLAND_QUALITY_PLURAL[quality]}</span>`).join("");
+  const byType = glandCountsByType(vault);
+  const typeCounts = GLAND_TYPES.map(type =>
+    `<span class="part-chip"><b>${byType[type]}×</b> ${GLAND_TYPE_LABEL[type]}</span>`).join("");
+  // Palco da glândula em metaballs (forma do Ygor no Blender,
+  // 2026-12-28): gira e pulsa como a arma 3D do arsenal, no mesmo
+  // renderer. Forma conforme a melhor peça do estoque: evoluída/
+  // hologênica mostra a de três partes no desenho do top (Alpha
+  // dominante, Beta uma contraída, Ômega rodízio), mutagênica a de
+  // duas; senão a apática. Emoji é o fallback se o 3D não carregar
+  // (sem internet pro Three.js, por exemplo).
+  const glandForm = glandFormForItems(vault.glandItems);
+  const glandFormLabel = {
+    "evoluida-alpha": "evoluída Alpha", "evoluida-beta": "evoluída Beta",
+    "evoluida-beta-modificada": "evoluída Beta modificada",
+    "evoluida-omega": "evoluída Ômega", mutagenica: "mutagênica",
+  }[glandForm] || "apática";
   $("biolab-body").innerHTML =
-    `<div class="parts-title">🧬 Glândulas no cofre</div>`
-    + `<div class="agro-grid">${glandCards}</div>`
-    + `<p>Aplique no mecha pelo Cofre, ou leve até 3 na fabricação de um mecha novo.</p>`
-    + `<button type="button" class="agro-btn" data-biolab-vault>🧰 Abrir o Cofre pra aplicar</button>`
-    + `<div class="parts-title">🍎 Frutos no cofre</div>`
-    + `<div class="parts-grid">${fruitStockChips()}</div>`
-    + `<p>Fruto se cultiva na Agroárea; comer ou levar de oferenda continua no Cofre.</p>`
+    `<div class="gland-3d-stage" id="biolab-gland-stage" role="img" `
+    + `aria-label="Glândula ${glandFormLabel} girando e pulsando">`
+    + `<span class="gland-3d-fallback">🧬</span></div>`
+    + `<div class="parts-title">🧬 Glândulas</div>`
+    + `<div class="parts-grid">${glandCounts}</div>`
+    + `<div class="parts-title">🧬 Por tipo</div>`
+    + `<div class="parts-grid">${typeCounts}</div>`
     + `<div class="parts-title">🧪 Extratos</div>`
     + `<div class="agro-card agro-shell"><div class="agro-card-title">🧪 Extrato em preparação</div>`
-    + `<div>A bancada de extratos ainda está sendo montada — por enquanto nada pra preparar aqui. `
-    + `Suas glândulas e frutos ficam guardados no cofre, sem perder nada.</div></div>`;
-  const openVaultBtn = document.querySelector("[data-biolab-vault]");
-  if (openVaultBtn) openVaultBtn.onclick = () => {
-    $("biolab").classList.add("hide");
-    $("b-vault")?.click();
-  };
+    + `<div>A bancada de extratos ainda está sendo montada — por enquanto nada pra preparar aqui.</div></div>`;
+  const stage = $("biolab-gland-stage");
+  if (stage) queueMicrotask(() => {
+    // Só monta com a aba aberta; fechar desmonta e para a animação.
+    if ($("biolab").classList.contains("hide") || !stage.isConnected) return;
+    mountGland3D(stage, glandForm,
+      () => { stage.innerHTML = `<span class="gland-3d-fallback">🧬</span>`; });
+  });
 }
 
 function renderAgroarea() {
@@ -1845,15 +1872,17 @@ function renderVaultUpgrades() {
         (vault.mechCrystals[mechType] ||= []).push(crystal);
     });
   }
-  for (const [quality, effect] of [["apatica", { spd: 0.03 }], ["perfeita", { dmg: 0.05 }],
-      ["mutagenica", { hp: 0.05, spd: 0.03 }]]) {
-    addButton(`🧬 Glândula ${quality} no ${mechType}`, vault.glands[quality] > 0, () => {
-      vault.glands[quality]--;
-      vault.mechBonus[mechType] = vault.mechBonus[mechType] || {};
-      for (const [key, value] of Object.entries(effect)) {
-        vault.mechBonus[mechType][key] = (vault.mechBonus[mechType][key] || 0) + value;
-      }
-    });
+  // Hologênica não entra aqui: efeito dela ainda não existe e
+  // consumir a peça por nada seria perder a glândula.
+  for (const quality of Object.keys(GLAND_MECH_EFFECT)) {
+    addButton(`🧬 Glândula ${GLAND_QUALITY_LABEL[quality]} no ${mechType}`,
+      vault.glands[quality] > 0, () => {
+        if (!takeGlandOfQuality(vault, quality)) return;
+        vault.mechBonus[mechType] = vault.mechBonus[mechType] || {};
+        for (const [key, value] of Object.entries(GLAND_MECH_EFFECT[quality])) {
+          vault.mechBonus[mechType][key] = (vault.mechBonus[mechType][key] || 0) + value;
+        }
+      });
   }
   for (const quality of ["podre", "perfeito", "raro"]) {
     addButton(`🍎 Comer fruto ${quality}`, vault.fruits[quality] > 0, () => {
@@ -1870,14 +1899,9 @@ function renderVaultUpgrades() {
 
 // ===== Área de fabricação (lobby): fila com tempo persistida no cofre =====
 const CRYSTAL_Q = ["rutilado", "perfeito", "aspero"];
-const GLAND_Q = ["mutagenica", "perfeita", "apatica"];
-function takeIngredients(bag, qualities, qty) {
-  const taken = [];
-  for (const q of qualities) {
-    while (taken.length < qty && (bag[q] || 0) > 0) { bag[q]--; taken.push(q); }
-  }
-  return taken;
-}
+// Ordem de consumo na fabricação (melhor primeiro, como já era).
+// Hologênica fica fora: sem efeito aplicado ainda, não queima.
+const GLAND_Q = ["evoluida", "mutagenica", "apatica"];
 function ingredientCount(bag, qualities) {
   return qualities.reduce((a, q) => a + (bag[q] || 0), 0);
 }
@@ -1921,8 +1945,8 @@ function completeCraftQueue() {
         }
         (vault.mechCrystals[job.targetId] ||= []).push(crystal);
       }
-      for (const q of job.glands || []) {
-        const eff = { apatica: { spd: 0.03 }, perfeita: { dmg: 0.05 }, mutagenica: { hp: 0.05, spd: 0.03 } }[q];
+      for (const gland of job.glands || []) {
+        const eff = GLAND_MECH_EFFECT[glandQualityOf(gland)] || {};
         for (const [k, v] of Object.entries(eff))
           vault.mechBonus[job.targetId][k] = (vault.mechBonus[job.targetId][k] || 0) + v;
       }
@@ -2124,7 +2148,7 @@ function renderCraft() {
         return;
       }
       const crystals = takeCrystalsByUid(vault, chosen, 3);
-      const glands = takeIngredients(vault.glands, GLAND_Q, ng);
+      const glands = takeGlands(vault, GLAND_Q, ng) || [];
       vault.craftQueue.push({ uid: nextCraftJobUid(), kind: "mech", targetId: mech.id, crystals, glands,
         startedAt: Date.now(), readyAt: Date.now() + 5 * 3600000 });
       saveVault(); renderCraft();
@@ -2202,7 +2226,7 @@ function refreshLobbyMechs() {
 function copyCrystalsText(copy) {
   const parts = [
     ...(copy?.crystals || []).map(c => crystalLabel(c)),
-    ...(copy?.glands || []).map(q => `🧬 ${q}`)
+    ...(copy?.glands || []).map(gland => `🧬 ${glandLabel(gland)}`)
   ];
   return parts.length ? parts.join(" • ") : "sem cristal";
 }
@@ -2240,9 +2264,9 @@ function openWeaponDetail(mechType, def, uid) {
       return crystalCardHtml(c,
         `${escapeHtml(crystalPotenciesText(c))} • ${escapeHtml(crystalModsText(c))}`);
     }),
-    ...(copy.glands || []).map(q =>
-      `<div class="crystal-row"><span class="crystal-main"><b>🧬 Glândula ${q}</b>`
-      + `<span class="copy-sub"><span class="bonus-up">+${Math.round((GLAND_BONUS[q] || 0) * 100)}% dano</span></span></span></div>`),
+    ...(copy.glands || []).map(gland =>
+      `<div class="crystal-row"><span class="crystal-main"><b>🧬 Glândula ${glandLabel(gland)}</b>`
+      + `<span class="copy-sub"><span class="bonus-up">+${Math.round((GLAND_BONUS[glandQualityOf(gland)] || 0) * 100)}% dano</span></span></span></div>`),
   ];
   ov.innerHTML = `<div class="box">
     <h2>${def.name}</h2>
@@ -2311,7 +2335,7 @@ function openWeaponDetail(mechType, def, uid) {
     }
     if (event.target.closest("[data-detail-dismantle]")) {
       const back = [...(copy.crystals || []).map(c => `💎 cristal ${crystalLabel(c)}`),
-        ...(copy.glands || []).map(q => `🧬 glândula ${q}`)];
+        ...(copy.glands || []).map(gland => `🧬 glândula ${glandLabel(gland)}`)];
       const recipe = Wep.weaponRecipe(def);
       const summary = `Desmanchar esta cópia de ${def.name}?\n`
         + (at ? `Ela sai de: ${copyPlacesText(uid).replace("equipada em ", "")}.\n` : "")
@@ -4738,7 +4762,7 @@ function buildUI() {
   $("b-lapidation-close").onclick = closeLapidation;
   closeOnOutside($("lapidation"), closeLapidation);
   const closeBiolab = () => {
-    $("biolab").classList.add("hide"); refreshLobbyMechs();
+    $("biolab").classList.add("hide"); unmountGland3D(); refreshLobbyMechs();
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-biolab").onclick = () => {
@@ -5968,7 +5992,7 @@ function devLobbyAction(id) {
   else if (id === "lobby_planet") {
     for (const q of CRYSTAL_Q)
       for (let i = 0; i < 5; i++) grantCrystal(vault, q).revealed = true;
-    for (const q of GLAND_Q) vault.glands[q] = (vault.glands[q] || 0) + 5;
+    for (const q of GLAND_Q) for (let i = 0; i < 5; i++) grantGland(vault, q);
     for (const q of ["podre", "perfeito", "raro"]) vault.fruits[q] = (vault.fruits[q] || 0) + 5;
     for (const biome of Object.keys(BIOMES))
       vault.biomeMat[biome] = (vault.biomeMat[biome] || 0) + 1000;

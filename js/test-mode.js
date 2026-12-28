@@ -21,6 +21,7 @@ export const TEST_FILL = { mat: 100000, each: 99, weaponCopies: 4 };
 const clampLevel = level => Math.max(0, Math.min(10, Math.floor(Number(level) || 0)));
 
 import { grantCrystal } from "./crystals.js";
+import { grantGland } from "./glands.js";
 
 export function createTestActions(deps) {
   const log = deps.log || (() => {});
@@ -145,7 +146,8 @@ export function createTestActions(deps) {
       vault.wildDiag = Math.max(vault.wildDiag || 0, each);
       for (const q of deps.fill.crystalQ)
         while ((vault.crystals[q] || 0) < each) grantCrystal(vault, q).revealed = true;
-      for (const q of deps.fill.glandQ) vault.glands[q] = Math.max(vault.glands[q] || 0, each);
+      for (const q of deps.fill.glandQ)
+        while ((vault.glands?.[q] || 0) < each) grantGland(vault, q);
       for (const q of deps.fill.fruitQ) vault.fruits[q] = Math.max(vault.fruits[q] || 0, each);
       for (const part of deps.fill.mobParts)
         for (const color of deps.fill.mobColors) {

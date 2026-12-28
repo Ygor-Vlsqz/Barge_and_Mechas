@@ -66,7 +66,7 @@ export const MENU_HELP = {
     title: "🧬 Biolaboratório",
     cards: [
       { t: "O que é", b: "Aqui ficam suas glândulas e, em breve, os extratos. O estoque é o mesmo do Cofre." },
-      { t: "Glândulas", b: "Apática +3% de velocidade, perfeita +5% de dano, mutagênica +5% de vida e +3% de velocidade no mecha." },
+      { t: "Glândulas", b: "Apática +3% de velocidade, mutagênica +5% de dano, evoluída +5% de vida e +3% de velocidade no mecha. A contagem por tipo fica no Biolaboratório." },
       { t: "Usar", b: "Aplique no mecha pelo Cofre ou leve até 3 na fabricação de um mecha novo." },
       { t: "Extratos", b: "Extrato ainda está em preparação: por enquanto nada pra preparar aqui." },
     ],
@@ -318,7 +318,7 @@ export function menuNoveltyIds(vault, visitedWorldCodes = [], now = Date.now()) 
     lapidacao: (vault.crystalItems || []).map(c => c?.uid).filter(Boolean),
     // Biolaboratório: qualidade de glândula que chegou pela primeira
     // vez. Agroárea: cultivo pronto pra colher (some ao abrir e ver).
-    biolaboratorio: ["apatica", "perfeita", "mutagenica"]
+    biolaboratorio: ["apatica", "mutagenica", "evoluida", "hologenica"]
       .filter(q => (vault.glands?.[q] || 0) > 0).map(q => `glandula:${q}`),
     agroarea: (Array.isArray(vault.agroAreas) ? vault.agroAreas : [])
       .filter(area => area?.crop && (Number(area.crop.readyAt) || 0) <= now)

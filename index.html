@@ -775,6 +775,15 @@ button.crystal-row { cursor: pointer; }
 .agro-card-title { font-weight: 900; font-size: 17px; color: #fde68a; overflow-wrap: anywhere; }
 .agro-big { font-size: 30px; font-weight: 900; }
 .agro-shell { border-style: dashed; opacity: .92; }
+/* Palco da glândula em metaballs no Biolaboratório (Ygor 2026-12-28):
+   objeto grande e central, girando e pulsando; altura fixa pra não
+   empurrar a contagem quando o canvas entra. */
+.gland-3d-stage { height: 230px; display: flex; align-items: center;
+  justify-content: center; border: 1px solid #334155; border-radius: 16px;
+  background: radial-gradient(circle at 50% 42%, #1e293b, #0a0f1e 72%);
+  margin-bottom: 10px; overflow: hidden; }
+.gland-3d-fallback { font-size: 96px; line-height: 1; }
+@media (max-width: 640px) { .gland-3d-stage { height: 200px; } }
 .agro-btn { min-height: 52px; width: 100%; border-radius: 14px; border: 1px solid #475569;
   background: #1e293b; color: #e2e8f0; font-size: 15px; font-weight: 800; cursor: pointer;
   padding: 10px 12px; text-align: left; overflow-wrap: anywhere; }

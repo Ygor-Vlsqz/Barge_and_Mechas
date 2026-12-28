@@ -5,13 +5,16 @@
 import { normalizeCrystal, returnCrystals, nextCrystalUid,
   syncCrystalCounts, CRYSTAL_QUALITY_RULE, POTENCY_LETTERS,
   rollPotencyPct } from "./crystals.js";
+import { GLAND_COPY_BONUS, glandQualityOf, returnGlands } from "./glands.js";
 
 // Bônus genérico de cristal por qualidade ACABOU (Ygor
 // 2026-12-28): cristal vale só pelas potências que tem nele, no
 // valor guardado em cada uma. Constante zerada só pra leitura
 // antiga não quebrar; nada soma isso mais.
 export const CRYSTAL_BONUS = { aspero: 0, perfeito: 0, rutilado: 0 };
-export const GLAND_BONUS = { apatica: 0.02, perfeita: 0.04, mutagenica: 0.06 };
+// Bônus por nível novo (apática/mutagênica/evoluída): mesmos
+// valores de antes da migração das glândulas (Ygor 2026-12-28).
+export const GLAND_BONUS = GLAND_COPY_BONUS;
 export const CRYSTAL_QUALITIES = ["aspero", "perfeito", "rutilado"];
 
 // Capacidade de cristais por tamanho da arma, decidida por Ygor em
@@ -132,7 +135,7 @@ export const damageFxText = (amount, critLevel = 0) =>
 export function copyBonus(copy) {
   if (!copy) return 0;
   let bonus = 0;
-  for (const q of copy.glands || []) bonus += GLAND_BONUS[q] || 0;
+  for (const gland of copy.glands || []) bonus += GLAND_BONUS[glandQualityOf(gland)] || 0;
   return Math.round(bonus * 1e6) / 1e6;
 }
 export function nextCopyUid(vault, weaponId) {
@@ -320,9 +323,9 @@ export function dismantleWeaponCopy(vault, def, recipe, fallbackColor, uid = nul
     vault.mobParts[key] = (vault.mobParts[key] || 0) + part.qty;
   }
   returnCrystals(vault, crystals);
-  vault.glands = vault.glands || {};
-  for (const quality of glands)
-    vault.glands[quality] = (vault.glands[quality] || 0) + 1;
+  // A peça volta pro estoque como ela é (tipo/top dela), sem
+  // virar contagem solta.
+  returnGlands(vault, glands);
 
   // Bônus recalculado das cópias que sobraram (só glândula conta;
   // cristal vale pelas potências, sem legado).
