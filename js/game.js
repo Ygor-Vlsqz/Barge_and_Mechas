@@ -78,6 +78,7 @@ import {
 } from "./config.js";
 import {
   createGameState, updateWorld, pack, rockPassableForMech,
+  carcassCapacity, carcassMaxLoad,
   spawnEnemy, buy, onBlueprint, collectAllLoot,
   handleVote, endVote, hostEnd, gameOver, craftWeapon, unequipWeapon, spawnEnemyMech, requestTravelSearch, travelVote, cancelTravel, accelerateCraft, startWave
 } from "./world.js";
@@ -7753,7 +7754,17 @@ function updateHUD(dt) {
     // rebocadas e tamanho do time — o resto já está nas barras/botões.
     const cfgLetter = MECHS[mechName]?.configs[me.weaponConfigIndex || 0]?.letter;
     if (cfgLetter) chips.push(`Config ${cfgLetter}`);
-    if (towCount) chips.push(`🐟 Rebocando ${towCount}`);
+    if (towCount) {
+      // Carga x capacidade; sobrecarga (acima da capacidade, até o
+      // dobro) em amarelo, e vermelha no dobro cheio (Ygor 2026-12-28).
+      const capacity = me.carcassCapacity || carcassCapacity(mechName);
+      const maxLoad = carcassMaxLoad(mechName);
+      const over = towCount > capacity;
+      chips.push({
+        text: `🐟 Carcaças ${towCount}/${capacity}${over ? " ⚠️ sobrecarga" : ""}`,
+        cls: over ? (towCount >= maxLoad ? "overload-full" : "overload") : ""
+      });
+    }
     if (view.players.length > 1) chips.push(`👥 ${view.players.length} jogadores`);
     if (me.mode === "pilot") {
       const pw = (me.weapons || []).find(w => w.id === me.pilot.weapon);
@@ -7778,7 +7789,9 @@ function updateHUD(dt) {
         + (me.mode === "pilot" ? bar("pilot", "Traje", me.pilot.hp, PMAX) : "")
         + bar("shield", "🛡️ Escudo", barge.shield || 0, barge.maxShield || 1000)
         + bar("energy", "🔋 Energia", me.energy ?? 0, me.maxEnergy ?? 150)
-        + `<div class="hm-chips">${chips.map(c => `<span class="hm-chip">${c}</span>`).join("")}</div>`;
+        + `<div class="hm-chips">${chips.map(c => typeof c === "string"
+            ? `<span class="hm-chip">${c}</span>`
+            : `<span class="hm-chip ${c.cls || ""}">${c.text}</span>`).join("")}</div>`;
 
     const boarding = view.travel?.state === "boarding";
     $("travel-boarding").classList.toggle("hide", !boarding);

@@ -37,6 +37,29 @@ export function carcassValue(carcass) {
   if (!carcass) return 0;
   return carcass.mat || 10;
 }
+// Sobrecarga de carcaças (Ygor 2026-12-28): capacidade normal de hoje
+// (10; Juggler 20), mas dá pra carregar até o dobro. Entre a capacidade
+// e o dobro a velocidade cai proporcionalmente até 50% no dobro cheio;
+// acima da capacidade não corre, só anda (com a lentidão aplicada).
+export function carcassCapacity(mechType) {
+  return mechType === "Juggler" ? 20 : 10;
+}
+export function carcassMaxLoad(mechType) {
+  return carcassCapacity(mechType) * 2;
+}
+export function carcassLoadSpeedFactor(count, mechType) {
+  const capacity = carcassCapacity(mechType);
+  const load = Math.max(0, Math.floor(Number(count) || 0));
+  if (load <= capacity) return 1;
+  const over = Math.min(load, capacity * 2) - capacity;
+  return 1 - 0.5 * (over / capacity);
+}
+export function carcassOverloaded(count, mechType) {
+  return Math.max(0, Math.floor(Number(count) || 0)) > carcassCapacity(mechType);
+}
+export function canMechRun(count, mechType) {
+  return !carcassOverloaded(count, mechType);
+}
 // Pedra menor que o mecha não trava: compara o tamanho da pedra (0,5–4
 // blocos, mapgen) com o footprint do mecha em blocos (size.w: 1, 2 ou 3
 // — Roamer é 2, Juggler e Teacher são 3;
@@ -853,9 +876,18 @@ function updatePlayer(ctx, player, dt) {
   const moving = Math.hypot(input.mx || 0, input.my || 0) > 0.05;
   player.pilot.moving = !inMecha && moving;
   const mechBonus = player.upgrades?.mechBonus?.[mechType] || {};
+  // Carga de carcaças: até a capacidade, velocidade cheia; sobrecarga
+  // até o dobro cai proporcionalmente até 50% e desliga o correr.
+  // Rebocar o mecha caído de um colega continua a 75% (regra própria).
+  const carcassLoad = inMecha ? towIds(player).length : 0;
+  player.carcassLoad = carcassLoad;
+  player.carcassCapacity = carcassCapacity(mechType);
+  player.overloaded = inMecha && carcassOverloaded(carcassLoad, mechType);
+  player.canRun = !player.overloaded;
   let speed = (inMecha ? st.spd * (1 + (mechBonus.spd || 0))
     : 3.2 * (player.upgrades?.fruitEffect === "podre" || player.upgrades?.fruitEffect === "raro" ? 1.3 : 1))
-    * (inMecha && (towIds(player).length || player.towMechId) ? 0.75 : 1); // reboque é do mecha, não do piloto
+    * (inMecha ? carcassLoadSpeedFactor(carcassLoad, mechType) : 1)
+    * (inMecha && player.towMechId ? 0.75 : 1); // reboque é do mecha, não do piloto
   // Água = terreno difícil (-30%: anda a 70%, Ygor 2026-12-24). Exceções:
   // quem voa (Roamer/Stinger, ou pulando — isFlying), Juggler
   // (ignoresDifficultTerrain na definição dele) e quem está no convés.
@@ -1105,7 +1137,10 @@ function updatePlayer(ctx, player, dt) {
     player.pickupHoldT = (player.pickupHoldT || 0) - dt;
     if (input.pickup || player.pickupHoldT <= 0) {
       player.pickupHoldT = PICKUP_HOLD_INTERVAL;
-      const limit = mechType === "Juggler" ? 20 : 10;
+      // Teto de coleta = dobro da capacidade (sobrecarga, Ygor
+      // 2026-12-28); a troca automática só entra lotado no dobro.
+      const capacity = carcassCapacity(mechType);
+      const limit = carcassMaxLoad(mechType);
       const ids = towIds(player).filter(id => G.carcasses.some(item => item.id === id));
       // Coleta prioriza a carcaça de maior valor ao alcance (empate: a mais
       // perto). Lotado, troca automática: se a nova valer mais que a carregada
@@ -1120,7 +1155,10 @@ function updatePlayer(ctx, player, dt) {
         candidate.by = player.id;
         ids.push(candidate.id);
         player.tow = ids;
-        fx(candidate.x, candidate.y, `🪝 ${ids.length}/${limit}`, "#6ee7b7");
+        const over = ids.length > capacity;
+        fx(candidate.x, candidate.y,
+          `🪝 ${ids.length}/${capacity}${over ? " ⚠️ sobrecarga" : ""}`,
+          over ? (ids.length >= limit ? "#f87171" : "#fbbf24") : "#6ee7b7");
       } else if (candidate && ids.length >= limit) {
         const carried = ids.map(id => G.carcasses.find(item => item.id === id));
         const lowest = carried.reduce((min, item) =>
@@ -1129,7 +1167,7 @@ function updatePlayer(ctx, player, dt) {
           lowest.by = null;
           candidate.by = player.id;
           player.tow = ids.filter(id => id !== lowest.id).concat(candidate.id);
-          fx(candidate.x, candidate.y, `🪝 ${limit}/${limit}`, "#6ee7b7");
+          fx(candidate.x, candidate.y, `🪝 ${limit}/${capacity} ⚠️ sobrecarga`, "#f87171");
         }
       }
     }
@@ -1420,6 +1458,10 @@ export function meleeContextOf(player, heavy = false) {
   const airborne = (player?.z || 0) > 0.05 && !player?.onBarge;
   if (airborne && (player.vz || 0) > 0) return "rising";
   if (airborne) return "falling";
+  // Sobrecarregado de carcaças não corre, só anda (Ygor 2026-12-28):
+  // mesmo com velocidade alta logo acima da capacidade, o contexto
+  // "correndo" fica desligado até entregar e voltar pra capacidade.
+  if (player?.canRun === false || player?.overloaded) return "base";
   if ((player?.meleeSpeedFrac || 0) > MELEE_RUN_SPEED_FRAC) return "running";
   return "base";
 }
@@ -4673,6 +4715,9 @@ export function pack(ctx) {
         weapon: pilotWeaponOf(ctx, player).id,
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
       tow: towIds(player),
+      carcassCapacity: carcassCapacity(player.mechType),
+      overloaded: carcassOverloaded(towIds(player).length, player.mechType),
+      canRun: canMechRun(towIds(player).length, player.mechType),
       weapons: activeWeapons(player).map(w => {
         const def = ctx.Wep?.WEAPONS[w.id];
         const reloadTotal = w.reloadTotal || def?.reloadTime || 0;
