@@ -3327,6 +3327,7 @@ function renderVault() {
       open.append(label);
       open.onclick = () => openWeaponDetail(mechType, def, entry.copy);
       const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "hangar-remove";
       remove.textContent = "Remover";
       remove.onclick = () => {
         const at = loadouts[index].indexOf(entry);
@@ -3444,6 +3445,11 @@ function renderVault() {
 // config trancada equipa como já era.
 let hangarTrayConfig = -1;
 let hangarTraySlot = null;
+// Guiazinha P/M/G da bandeja (Ygor 2026-12-28): config que aceita
+// mais de um tamanho ganha abas pra filtrar as armas que cabem.
+// null = Todas. Pistola (P) entra na guia P junto das pequenas (S).
+let hangarTraySize = null;
+const traySizeOf = def => def?.size === "P" ? "S" : def?.size;
 function hangarSparks(x, y) {
   for (let i = 0; i < 14; i++) {
     const el = document.createElement("div");
@@ -3508,6 +3514,7 @@ function renderHangarPanel() {
           const same = hangarTrayConfig === index && hangarTraySlot === slot;
           hangarTrayConfig = same ? -1 : index;
           hangarTraySlot = same ? null : slot;
+          hangarTraySize = null;
           renderHangarPanel();
         };
         const name = document.createElement("div");
@@ -3550,14 +3557,44 @@ function renderHangarPanel() {
         ? `Armas que cabem na posição ${hangarTraySlot + 1} da ${config.letter}:`
         : `Armas que cabem na ${config.letter}:`;
       tray.append(trayTitle);
-      for (const { def, copy } of trayCopies) {
+      // Guiazinha P/M/G: só quando a config aceita mais de um
+      // tamanho entre as armas que cabem agora.
+      const traySizes = ["S", "M", "L", "X"].filter(size =>
+        trayCopies.some(({ def }) => traySizeOf(def) === size));
+      if (hangarTraySize && !traySizes.includes(hangarTraySize))
+        hangarTraySize = null;
+      if (traySizes.length > 1) {
+        const tabs = document.createElement("div");
+        tabs.className = "hangar-tray-tabs";
+        tabs.setAttribute("role", "tablist");
+        const mkTab = (size, label) => {
+          const tab = document.createElement("button");
+          tab.type = "button";
+          tab.className = "hangar-tray-tab"
+            + (hangarTraySize === size ? " sel" : "");
+          tab.setAttribute("role", "tab");
+          tab.setAttribute("aria-selected", hangarTraySize === size);
+          tab.dataset.traySize = size || "";
+          tab.textContent = label;
+          tab.onclick = () => { hangarTraySize = size; renderHangarPanel(); };
+          tabs.append(tab);
+        };
+        mkTab(null, `Todas (${trayCopies.length})`);
+        for (const size of traySizes)
+          mkTab(size, `${SIZE_LABEL[size]} (${trayCopies
+            .filter(({ def }) => traySizeOf(def) === size).length})`);
+        tray.append(tabs);
+      }
+      for (const { def, copy } of trayCopies
+        .filter(({ def }) => !hangarTraySize
+          || traySizeOf(def) === hangarTraySize)) {
         const item = document.createElement("div");
         item.className = "hangar-tray-item";
         const equip = document.createElement("button");
         equip.type = "button"; equip.className = "hangar-tray-equip";
         equip.append(weaponIcon(def));
         const label = document.createElement("span");
-        label.innerHTML = `<b>${def.name}</b>`
+        label.innerHTML = `<b>${def.name}</b> <span class="hangar-size-badge">${SIZE_LABEL[traySizeOf(def)] || def.size}</span>`
           + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "")
           + `<span class="copy-sub">${copyPlacesText(copy.uid)}</span>`;
         equip.append(label);
@@ -3568,7 +3605,7 @@ function renderHangarPanel() {
             Wep.canFitWeapons, hangarTraySlot);
           if (!result.ok) return;
           vaultConfigIndex = index;
-          hangarTrayConfig = -1; hangarTraySlot = null;
+          hangarTrayConfig = -1; hangarTraySlot = null; hangarTraySize = null;
           saveVault();
           hangarSparks(event.clientX, event.clientY);
           renderHangarPanel();
@@ -3603,6 +3640,7 @@ function openHangarPanel() {
   }
   hangarTrayConfig = -1;
   hangarTraySlot = null;
+  hangarTraySize = null;
   markMenuSeenAndRefresh("montagem");
   try { renderHangarPanel(); }
   catch (error) { console.warn("Falha ao desenhar as configurações.", error); }
@@ -9663,6 +9701,7 @@ function renderTerminalWeapons() {
       label.textContent = `Posição ${slot + 1}: ${Wep.WEAPONS[weaponId]?.name || weaponId} — ${Wep.WEAPONS[weaponId] ? weaponStatsText(Wep.WEAPONS[weaponId]) : ""}`;
       row.append(label);
       const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "hangar-remove";
       remove.textContent = "Remover";
       remove.onclick = () => act({ t: "unequip", configIndex: index, slotIndex: slot });
       row.append(remove);

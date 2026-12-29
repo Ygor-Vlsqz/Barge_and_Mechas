@@ -755,9 +755,20 @@ button.crystal-row { cursor: pointer; }
 .hangar-slot .weapon-icon { width: 52px; height: 52px; object-fit: contain; image-rendering: pixelated; font-size: 34px; }
 .hangar-plus { font-size: 30px; color: #94a3b8; }
 .hangar-slot-name { font-size: 11px; color: #cbd5e1; text-align: center; margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
-.hangar-remove { font-size: 11px; padding: 3px 8px; margin-top: 3px; }
+.hangar-remove { font-size: 11px; padding: 3px 8px; margin-top: 3px; cursor: pointer; }
+.hangar-remove:hover { border-color: #f87171; color: #fecaca; background: #450a0a; }
+.hangar-remove:active { border-color: #ef4444; }
 .hangar-tray { display: flex; flex-direction: column; gap: 8px; }
 .hangar-tray-title { color: #93c5fd; font-size: 13px; font-weight: 700; }
+/* Guiazinha P/M/G da bandeja da montagem (Ygor 2026-12-28) */
+.hangar-tray-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.hangar-tray-tab { flex: 1 1 auto; min-height: 40px; padding: 6px 10px; border-radius: 10px;
+  border: 1px solid #334155; background: #0a1122; color: #cbd5e1;
+  font-size: 14px; font-weight: 800; cursor: pointer; }
+.hangar-tray-tab.sel { border-color: #fbbf24; background: #1e293b; color: #fde68a; }
+.hangar-size-badge { display: inline-block; min-width: 18px; text-align: center;
+  padding: 0 5px; border-radius: 6px; border: 1px solid #475569;
+  color: #93c5fd; font-size: 11px; font-weight: 800; vertical-align: 1px; }
 .hangar-tray-item { display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 12px;
   border: 1px solid #334155; background: #0f1a30; color: #e2e8f0; padding: 8px; cursor: pointer; min-height: 56px; }
 .hangar-tray-item:active { border-color: #fbbf24; }
