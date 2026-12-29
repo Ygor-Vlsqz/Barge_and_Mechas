@@ -100,7 +100,7 @@ export function parseAccountImport(text) {
     vault: data.vault,
     visitedWorlds: Array.isArray(data.visitedWorlds) ? data.visitedWorlds : [],
     settings: {
-      playerName: String(data.settings?.playerName || "").slice(0, 12),
+      playerName: String(data.settings?.playerName || "").slice(0, 21),
       muted: data.settings?.muted === true,
       wavePanelCollapsed: data.settings?.wavePanelCollapsed === true
     }
