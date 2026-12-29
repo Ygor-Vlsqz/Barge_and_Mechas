@@ -862,16 +862,24 @@ export async function mountGland3D(container, form, onFail, type = null) {
 const blueprintCache = new Map();
 let blueprintQueue = Promise.resolve();
 export function weaponBlueprintImage(def, color = null) {
+  return weaponSnapshotImage(def, "blueprint", color);
+}
+// Foto colorida da arma (cofre: todas nas cores delas, Ygor
+// 2026-12-28) — mesmo cache/fila do diagrama.
+export function weaponColorImage(def) {
+  return weaponSnapshotImage(def, "spin", null);
+}
+function weaponSnapshotImage(def, mode, color) {
   const id = weapon3DModelId(def);
   if (!id) return Promise.resolve(null);
-  const cacheKey = color ? `${id}|${color}` : id;
+  const cacheKey = `${mode}|${id}` + (color ? `|${color}` : "");
   if (blueprintCache.has(cacheKey)) return blueprintCache.get(cacheKey);
   const job = blueprintQueue.then(async () => {
     const holder = document.createElement("div");
     holder.style.cssText = "position:fixed;left:-9999px;top:0;width:600px;height:340px";
     document.body.appendChild(holder);
     try {
-      await mountWeapon3D(holder, def, "blueprint", () => {}, color);
+      await mountWeapon3D(holder, def, mode, () => {}, color);
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const canvas = holder.querySelector("canvas");
       return canvas ? canvas.toDataURL("image/png") : null;

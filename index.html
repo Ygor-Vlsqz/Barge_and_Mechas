@@ -62,6 +62,10 @@ button {
 .box.wide {
   width: 720px;
 }
+/* Fabricação aproveita o monitor: ~3/4 da largura (Ygor 2026-12-28). */
+#craft .box.wide { width: min(1500px, 94vw); }
+@media (min-width: 900px) { #craft .box.wide { width: 75vw; }
+  #craft .grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); } }
 
 .row {
   display: flex;
@@ -303,14 +307,15 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 }
 .weapon-stats { display: flex; flex-direction: column; gap: 1px; margin: 4px 0; }
 .arsenal-card { display: flex; flex-direction: column; gap: 6px; }
-.weapon-blueprint { background:
+.weapon-blueprint { container-type: inline-size; background:
   linear-gradient(#10306e 1px, transparent 1px),
   linear-gradient(90deg, #10306e 1px, transparent 1px), #081f56;
   background-size: 28px 28px; border: 2px solid #dbeafe; border-radius: 6px;
   padding: 10px; text-align: center; color: #fff; cursor: pointer; }
-.weapon-blueprint-name { font-size: clamp(20px, 6vw, 34px); font-weight: 900;
-  letter-spacing: 2px; text-align: center; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; }
+.weapon-blueprint-name { font-weight: 900; letter-spacing: 1px;
+  text-align: center; white-space: nowrap;
+  /* Nome completo sempre, fonte encolhe pra caber na folha. */
+  font-size: clamp(11px, calc(96cqw / var(--chars, 10) / 0.72), 34px); }
 .weapon-blueprint-img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .arsenal-card > b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .weapon-blueprint-type { font-weight: 800; letter-spacing: 3px; text-align: left; }
@@ -327,7 +332,8 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 .weapon-3d-wrap .weapon-count { right: 6px; bottom: 6px; }
 .crystal-slots { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
 .weapon-blueprint .crystal-slots { justify-content: center; }
-.crystal-slot { width: 18px; height: 18px; transform: rotate(45deg);
+.crystal-slot { width: 18px; height: 18px; aspect-ratio: 1; flex: 0 0 auto;
+  transform: rotate(45deg);
   border: 2px dashed rgba(219,234,254,.75); border-radius: 3px;
   background: transparent; display: inline-block; }
 .crystal-slot.filled { border-style: solid; border-color: #fff;
@@ -362,7 +368,8 @@ button.color-swatch:disabled { cursor: default; opacity: 0.45; }
 .crystal-bonus-detail { display: grid; gap: 2px; text-align: left; font-size: 13px;
   color: #dbeafe; background: #0b1220; border: 1px solid #334155;
   border-radius: 12px; padding: 8px 10px; }
-button.crystal-slot, button.gland-slot { padding: 0; cursor: pointer; font: inherit; }
+button.crystal-slot, button.gland-slot { padding: 0; cursor: pointer; font: inherit;
+  min-height: 0; aspect-ratio: 1; }
 .crystal-slot.clickable, .gland-slot.clickable { width: 26px; height: 26px; flex: 0 0 auto; }
 .crystal-slot-art { display: grid; place-items: center; transform: rotate(-45deg);
   width: 100%; height: 100%; pointer-events: none; }
@@ -984,3 +991,4 @@ button.crystal-row { cursor: pointer; }
 <script type="module" src="js/game.js"></script>
 </body>
 </html>
+<style>.equipped-badge{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:#16a34a;color:#fff;font-size:12px;font-weight:900;vertical-align:-4px}</style>

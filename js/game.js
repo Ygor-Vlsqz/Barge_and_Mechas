@@ -21,7 +21,7 @@ import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
-import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, mountCrystal3D, unmountCrystal3D, glandBestForItems, weaponBlueprintImage } from "./weapon-3d.js";
+import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, mountCrystal3D, unmountCrystal3D, glandBestForItems, weaponBlueprintImage, weaponColorImage } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
 import { BARGE_W, BARGE_D, BARGE_BASE_Z, BARGE_TOP_Z, bargePiecesAt, bargePieceSprite, bargeTerminalAt } from "./barge-structure.js";
 import {
@@ -1186,7 +1186,7 @@ function blueprintEl(def) {
   name.textContent = def.name.toUpperCase();
   // Nome sempre numa fileira só (Ygor 2026-12-28: "Mag/num M"
   // quebrava): fonte encolhe conforme o comprimento do nome.
-  name.style.fontSize = `clamp(13px, ${Math.max(3.2, 34 / Math.max(8, def.name.length) * 2.2)}vw, 34px)`;
+  name.style.setProperty("--chars", String(Math.max(6, def.name.length)));
   const stage = document.createElement("div");
   stage.className = "weapon-3d-stage";
   stage.append(weaponIcon(def)); // sprite até selecionar / se o 3D falhar
@@ -3236,8 +3236,8 @@ function renderVault() {
         const main = document.createElement("span");
         main.className = "copy-main";
         main.innerHTML = `<b>Cópia ${i + 1}</b>`
-          + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "")
-          + `<span class="copy-sub">${copyPlacesText(copy.uid)}</span>`;
+          + (at ? ` <span class="equipped-badge" title="${escapeHtml(copyPlacesText(copy.uid))}">E</span>` : "")
+          + (copyBonusText(copy) ? ` <span class="bonus-up">${copyBonusText(copy)}</span>` : "");
         openCopy.append(main);
         openCopy.onclick = () => openWeaponDetail(mechType, def, copy.uid);
         button.append(openCopy, copySlotsEl(mechType, def, copy));
@@ -3252,13 +3252,13 @@ function renderVault() {
         // volta dentro do palco (fallback do mountWeapon3D).
         const stage = spinStageEl(def);
         stage.classList.add("arsenal-3d-stage");
-        // Diagrama em linhas brancas já ao abrir, sem clique;
-        // tocar gira o modelo colorido (Ygor 2026-12-28).
-        queueMicrotask(() => weaponBlueprintImage(def).then(url => {
+        // Todas nas cores delas já ao abrir (Ygor 2026-12-28):
+        // foto colorida do modelo; tocar gira em 3D.
+        queueMicrotask(() => weaponColorImage(def).then(url => {
           if (!url || !stage.isConnected || stage.querySelector("canvas")) return;
           const img = document.createElement("img");
           img.className = "weapon-blueprint-img";
-          img.alt = `Diagrama: ${def.name}`;
+          img.alt = def.name;
           img.src = url;
           stage.replaceChildren(img);
         }));
@@ -3490,6 +3490,15 @@ function renderPilotPanel() {
   now.innerHTML = currentDef
     ? `<b>Equipada: ${escapeHtml(currentDef.name)}</b>`
     : `<b>Equipada: Blaster Alpha (padrão)</b><div>Escolha uma pistola do cofre abaixo pra trocar.</div>`;
+  const equippedDef = currentDef || Wep.WEAPONS["blaster-a"];
+  if (equippedDef && hasWeapon3D(equippedDef)) {
+    // Equipada girando em 3D, igual ao arsenal/cofre (Ygor 2026-12-28).
+    const stage = spinStageEl(equippedDef);
+    stage.classList.add("arsenal-3d-stage");
+    now.append(stage);
+    queueMicrotask(() => mountWeapon3D(stage, equippedDef, "spin",
+      () => stage.replaceChildren(weaponIcon(equippedDef))));
+  }
   if (currentDef) {
     const copy = findCopy(vault, current.id, current.copy);
     now.append(copySlotsEl(S.selectedMech, currentDef, copy));
@@ -3593,8 +3602,8 @@ function renderPilotPanel() {
       const card = document.createElement("div");
       card.className = "card hangar-config" + (equipped ? " sel" : "");
       const head = document.createElement("b");
-      head.textContent = `${def.name} — cópia ${i + 1}`
-        + (equipped ? " ✔️ equipada" : "");
+      head.innerHTML = `${escapeHtml(def.name)} — cópia ${i + 1}`
+        + (equipped ? ` <span class="equipped-badge" title="Equipada no piloto">E</span>` : "");
       const line = document.createElement("div");
       line.textContent = improving
         ? hostLockText(improving, def.name)
