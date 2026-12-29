@@ -963,9 +963,9 @@ button.crystal-row { cursor: pointer; }
 /* Sem div separando o mecha (Ygor 2026-12-28): palco sem borda nem fundo. */
 #hangar-stage { border: none; background: transparent; }
 .hangar-rail { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
-.hangar-rail button { flex: 0 0 auto; width: 142px; height: 118px; padding: 10px 14px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  text-align: center; font-size: 12px; font-weight: 800; color: #e2e8f0; cursor: pointer;
+#hangar-rail button, #hangar-rail-right button, .hangar-rail button { flex: 0 0 auto; width: 142px; height: 118px; padding: 14px 14px 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  text-align: center; font-size: 11px; font-weight: 800; color: #e2e8f0; cursor: pointer;
   border: none; border-radius: 0;
   clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
   background: linear-gradient(160deg, #1e3a5f, #0f172a); }
@@ -973,7 +973,8 @@ button.crystal-row { cursor: pointer; }
   background: linear-gradient(160deg, #7c5a10, #1e293b); color: #fde68a; }
 .cat-ico { display: inline-block; vertical-align: -0.18em; object-fit: contain; }
 .hangar-rail .rail-ico { display: flex; align-items: center; justify-content: center;
-  font-size: 28px; line-height: 1; margin: 0; }
+  font-size: 40px; line-height: 1; margin: 0; }
+.hangar-rail .cat-ico { width: 40px; height: 40px; }
 /* Arco do semicírculo abraçando o mecha (Ygor 2026-12-28): esquerda
    como um "C" aberto pra dentro — pontas avançam pro mecha, meio recua;
    direita espelhado. */
@@ -993,8 +994,9 @@ button.crystal-row { cursor: pointer; }
   #lobby > .box.hangar-box { width: 98vw; max-width: 98vw; max-height: calc(100vh - 64px); }
   #hangar-main { grid-template-columns: 72px minmax(0, 1fr) 72px; gap: 4px; }
   .hangar-rail { gap: 8px; }
-  .hangar-rail button { width: 70px; height: 72px; font-size: 9px; padding: 6px 10px; }
-  .hangar-rail .rail-ico { font-size: 20px; }
+  .hangar-rail button, #hangar-rail button, #hangar-rail-right button { width: 70px; height: 72px; font-size: 8px; padding: 8px 10px 6px; gap: 6px; }
+  .hangar-rail .rail-ico { font-size: 28px; }
+  .hangar-rail .cat-ico { width: 28px; height: 28px; }
   #hangar-rail button:nth-child(1), #hangar-rail button:nth-child(4) { transform: translateX(6px); }
   #hangar-rail button:nth-child(2), #hangar-rail button:nth-child(3) { transform: translateX(-4px); }
   #hangar-rail-right button:nth-child(1), #hangar-rail-right button:nth-child(4) { transform: translateX(-6px); }
