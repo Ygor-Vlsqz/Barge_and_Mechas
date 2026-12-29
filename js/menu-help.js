@@ -75,7 +75,7 @@ export const MENU_HELP = {
       { t: "O que é", b: "Aqui você mexe nas suas glândulas: escolhe a peça, aplica no mecha e tira depois. Extrato é na Agroárea, porque usa fruto." },
       { t: "Glândulas", b: "Apática +3% de velocidade, mutagênica +5% de dano, evoluída +5% de vida e +3% de velocidade no mecha. A contagem por tipo fica no Biolaboratório." },
       { t: "Usar", b: "Toque numa glândula do grid pra ver ela em 3D e aplicar no mecha: pequeno 3, médio 5, grande 7, máx. 2 do mesmo tipo. Tirar leva 1h e ela pode morrer." },
-      { t: "Baia de laboratório", b: "Na baia dá pra fazer toda modificação: 2 apáticas viram mutagênica, 3 mutagênicas evoluída, evoluída + 3 raros hologênica. Baia custa 2 cilindros + 3 glândulas; até 10 baias." },
+      { t: "Baia de laboratório", b: "2 apáticas viram mutagênica, 3 mutagênicas evoluída, evoluída + 3 raros hologênica. Baia: 2 cilindros + 3 glândulas da mesma qualidade, você escolhe; q2 10% e q3 30% mais rápida." },
     ],
   },
   agroarea: {

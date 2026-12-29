@@ -121,7 +121,8 @@ import {
   GLAND_BAY_COST, GLAND_BAY_MAX, GLAND_FOCUSES, GLAND_FOCUS_LABEL,
   hasGlandBay, canBuildGlandBay, buildGlandBay, glandBaysOf,
   enqueueGlandModification, completeGlandBays, GLAND_MODIFICATION_MS,
-  glandBayQueueState,
+  glandBayQueueState, glandBayQualityOf, glandBaySpeedBonus,
+  glandBayDurationMs, GLAND_BAY_GLAND_QUALITY, cylinderQualityRank,
   GLAND_REMOVAL_DEATH_CHANCE, GLAND_LEVEL,
 } from "./glands.js";
 
@@ -1624,6 +1625,9 @@ const fruitStockChips = () => FRUIT_QUALITIES.map(quality =>
   + `(Nv.${FRUIT_LEVEL[quality]})</span>`).join("");
 
 let biolabSelectedGlandUid = null;
+// Escolha dos ingredientes da baia nova (Ygor 2026-12-28): o jogador
+// escolhe os 2 cilindros e as 3 glândulas; nada sai automático.
+const bayBuildSelection = { cylinders: new Set(), glands: new Set() };
 const biolabFilter = { type: "", quality: "", top: "", focus: "", query: "" };
 function renderBiolab() {
   normalizeAgroVault(vault);
@@ -1658,9 +1662,24 @@ function renderBiolab() {
   const typeCounts = GLAND_TYPES.map(type =>
     `<span class="part-chip"><b>${byType[type]}×</b> ${GLAND_TYPE_LABEL[type]}</span>`).join("");
   // Baia de modificação (Ygor 2026-12-28): sem ela, mutação/evolução
-  // bloqueadas; construir consome 2 cilindros + 3 glândulas (menor
-  // qualidade primeiro — suposição, ele não fechou a qualidade).
-  const bayCheck = canBuildGlandBay(vault);
+  // bloqueadas. Construir consome 2 cilindros + 3 glândulas ESCOLHIDOS
+  // pelo jogador; glândula da mesma qualidade do cilindro (1 apática,
+  // 2 mutagênica, 3 evoluída); cilindro qualidade 2 = baia 10% mais
+  // rápida, qualidade 3 = 30%; diferentes valem pelo pior.
+  const baySelection = { cylinderUids: [...bayBuildSelection.cylinders],
+    glandUids: [...bayBuildSelection.glands] };
+  const bayCheck = canBuildGlandBay(vault, baySelection);
+  const availCyl = bayCheck.availableCylinders || [];
+  const availGlands = bayCheck.availableGlands || [];
+  for (const uid of [...bayBuildSelection.cylinders])
+    if (!availCyl.some(c => c.uid === uid)) bayBuildSelection.cylinders.delete(uid);
+  for (const uid of [...bayBuildSelection.glands])
+    if (!availGlands.some(g => g.uid === uid)) bayBuildSelection.glands.delete(uid);
+  const chosenCyl = availCyl.filter(c => bayBuildSelection.cylinders.has(c.uid));
+  const bayQuality = chosenCyl.length
+    ? Math.min(...chosenCyl.map(c => cylinderQualityRank(c.quality))) : null;
+  const bayGlandQuality = bayQuality ? GLAND_BAY_GLAND_QUALITY[bayQuality] : null;
+  const baySpeedPct = bayQuality ? Math.round(glandBaySpeedBonus({ cylinderQuality: bayQuality }) * 100) : 0;
   const bayMissing = (bayCheck.missing || []).map(m => m.what === "cilindro"
     ? `cilindros de fusão prontos e livres: tem ${m.have}, precisa de ${m.need}`
     : `glândulas no cofre: tem ${m.have}, precisa de ${m.need}`).join(" • ");
@@ -1676,25 +1695,57 @@ function renderBiolab() {
       + `(${job.ingredients.map(g => escapeHtml(glandLabel(g))).join(" + ")})`
       + `${job.focus ? ` • foco ${escapeHtml(GLAND_FOCUS_LABEL[job.focus] || job.focus)}` : ""}`
       + ` — pronto em <b>${fmtRemaining(job.readyAt - Date.now())}</b></div>`).join("");
-    return `<div class="agro-card"><div class="agro-card-title">🛠️ Baia ${index + 1}</div>`
+    const pct = Math.round(glandBaySpeedBonus(bay) * 100);
+    return `<div class="agro-card"><div class="agro-card-title">🛠️ Baia ${index + 1} `
+      + `• cilindro qualidade ${glandBayQualityOf(bay)}${pct ? ` • ${pct}% mais rápida` : ""}</div>`
       + (jobs || `<div>Baia livre — nenhuma modificação rodando.</div>`) + `</div>`;
   }).join("");
+  const cylLabel = c => `Cilindro até ${CRYSTAL_QUALITY_LABEL[c.quality] || c.quality} (qualidade ${cylinderQualityRank(c.quality)})`;
+  const cylPicker = availCyl.length ? `<div class="gland-grid">` + availCyl.map(c => {
+    const on = bayBuildSelection.cylinders.has(c.uid);
+    return `<button type="button" class="gland-grid-cell${on ? " gland-grid-selected" : ""}" `
+      + `data-bay-pick-cylinder="${escapeHtml(c.uid)}" aria-pressed="${on}">`
+      + `<span class="gland-grid-icon">${on ? "✅" : "🧪"}</span>`
+      + `<span class="gland-grid-name">${escapeHtml(cylLabel(c))}</span>`
+      + `<span class="gland-grid-level">${{ 1: "velocidade normal", 2: "10% mais rápida", 3: "30% mais rápida" }[cylinderQualityRank(c.quality)]}</span></button>`;
+  }).join("") + `</div>` : `<p class="agro-hint">Nenhum cilindro pronto e livre.</p>`;
+  const glandPicker = availGlands.length ? `<div class="gland-grid">` + availGlands.map(g => {
+    const on = bayBuildSelection.glands.has(g.uid);
+    const fits = bayGlandQuality && g.quality === bayGlandQuality;
+    return `<button type="button" class="gland-grid-cell${on ? " gland-grid-selected" : ""}" `
+      + `data-bay-pick-gland="${escapeHtml(g.uid)}" aria-pressed="${on}" ${fits || on ? "" : "disabled"}>`
+      + `<span class="gland-grid-icon">${on ? "✅" : "🧬"}</span>`
+      + `<span class="gland-grid-name">${escapeHtml(glandLabel(g))}</span>`
+      + `<span class="gland-grid-level">Nv.${GLAND_LEVEL[g.quality]}${bayGlandQuality && !fits ? " • qualidade diferente" : ""}</span></button>`;
+  }).join("") + `</div>` : `<p class="agro-hint">Nenhuma glândula no cofre.</p>`;
   const bayHtml = `<div class="parts-title">🛠️ Baias de laboratório (${bays.length}/${GLAND_BAY_MAX})</div>`
     + `<p class="agro-hint">É na baia que dá pra fazer todos os tipos de modificação nas glândulas. `
     + `Cada baia faz uma coisa por vez; a fila de espera é pilotos − 1 `
     + `(${queueState.pilots} piloto(s): ${queueState.bays} fazendo + ${queueState.waitingCapacity} esperando). `
-    + `Cada modificação leva ${GLAND_MODIFICATION_MS / 3600000}h na baia.</p>`
+    + `Cada modificação leva ${GLAND_MODIFICATION_MS / 3600000}h na baia de qualidade 1; `
+    + `qualidade 2 é 10% mais rápida e qualidade 3, 30%.</p>`
     + (bays.length ? `<div class="agro-grid">${bayCards}</div>` : "")
     + `<div class="agro-card${bays.length ? "" : " agro-shell"}">`
     + `<div class="agro-card-title">➕ Construir baia</div>`
-    + `<div>Consome <b>${GLAND_BAY_COST.cylinders} cilindros de fusão</b> + `
-    + `<b>${GLAND_BAY_COST.glands} glândulas</b> do cofre, os de menor qualidade primeiro. `
-    + `Pode ter até ${GLAND_BAY_MAX} baias ao mesmo tempo.</div>`
+    + `<div>Escolha <b>${GLAND_BAY_COST.cylinders} cilindros de fusão</b> e `
+    + `<b>${GLAND_BAY_COST.glands} glândulas da mesma qualidade do cilindro</b> `
+    + `(qualidade 1 = apáticas, 2 = mutagênicas, 3 = evoluídas). `
+    + `Cilindros diferentes valem pelo pior. Pode ter até ${GLAND_BAY_MAX} baias.</div>`
+    + `<div class="parts-title">🧪 Cilindros (${bayBuildSelection.cylinders.size}/${GLAND_BAY_COST.cylinders})</div>`
+    + cylPicker
+    + `<div class="parts-title">🧬 Glândulas (${bayBuildSelection.glands.size}/${GLAND_BAY_COST.glands})`
+    + `${bayGlandQuality ? ` — ${GLAND_QUALITY_PLURAL[bayGlandQuality]}` : " — escolha os cilindros primeiro"}</div>`
+    + glandPicker
+    + (bayQuality ? `<div class="agro-hint">Baia resultante: qualidade ${bayQuality}`
+      + `${baySpeedPct ? `, ${baySpeedPct}% mais rápida` : ", velocidade normal"}`
+      + ` — modificação em ${fmtRemaining(glandBayDurationMs({ cylinderQuality: bayQuality }))}.</div>` : "")
     + (bayCheck.reason === "limite-baias"
       ? `<div class="agro-hint">Limite de ${GLAND_BAY_MAX} baias atingido.</div>`
-      : bayMissing ? `<div class="agro-hint">Falta: ${escapeHtml(bayMissing)}.</div>` : "")
+      : bayMissing ? `<div class="agro-hint">Falta: ${escapeHtml(bayMissing)}.</div>`
+      : bayCheck.reason === "glandula-qualidade-diferente"
+        ? `<div class="agro-hint">⚠️ As glândulas têm que ser ${GLAND_QUALITY_PLURAL[bayGlandQuality]} (mesma qualidade do pior cilindro).</div>` : "")
     + `<button type="button" class="agro-btn" data-biolab-build-bay ${bayCheck.ok ? "" : "disabled"}>`
-    + `🛠️ Construir baia (${GLAND_BAY_COST.cylinders} cilindros + ${GLAND_BAY_COST.glands} glândulas)</button></div>`;
+    + `🛠️ Construir baia com os escolhidos</button></div>`;
   // Lista das peças do cofre, selecionável: tocar escolhe e a forma
   // 3D + as ações seguem a escolhida.
   const visibleItems = items.filter(gland =>
@@ -1736,9 +1787,9 @@ function renderBiolab() {
           ? GLAND_FOCUSES.map(focus =>
               `<button type="button" class="agro-btn" data-biolab-modify data-biolab-focus="${focus}">`
               + `${escapeHtml(upgrade.label)} — foco ${escapeHtml(GLAND_FOCUS_LABEL[focus])}`
-              + `<span>${escapeHtml(upgrade.detail)} Vai pra fila da baia que liberar primeiro (${GLAND_MODIFICATION_MS / 3600000}h).</span></button>`).join("")
+              + `<span>${escapeHtml(upgrade.detail)} Vai pra baia que terminar primeiro (tempo conforme a qualidade dela).</span></button>`).join("")
           : `<button type="button" class="agro-btn" data-biolab-modify>${escapeHtml(upgrade.label)}`
-            + `<span>${escapeHtml(upgrade.detail)} Vai pra fila da baia que liberar primeiro (${GLAND_MODIFICATION_MS / 3600000}h).</span></button>`) : "")
+            + `<span>${escapeHtml(upgrade.detail)} Vai pra baia que terminar primeiro (tempo conforme a qualidade dela).</span></button>`) : "")
       + `</div>`;
   }
   // Peças já aplicadas no mecha escolhido: tirar leva 1 hora (fila)
@@ -1799,12 +1850,38 @@ function renderBiolab() {
       renderBiolab();
     };
   });
+  document.querySelectorAll("[data-bay-pick-cylinder]").forEach(button => {
+    button.onclick = () => {
+      const uid = button.dataset.bayPickCylinder;
+      if (bayBuildSelection.cylinders.has(uid)) bayBuildSelection.cylinders.delete(uid);
+      else if (bayBuildSelection.cylinders.size < GLAND_BAY_COST.cylinders)
+        bayBuildSelection.cylinders.add(uid);
+      renderBiolab();
+    };
+  });
+  document.querySelectorAll("[data-bay-pick-gland]").forEach(button => {
+    button.onclick = () => {
+      const uid = button.dataset.bayPickGland;
+      if (bayBuildSelection.glands.has(uid)) bayBuildSelection.glands.delete(uid);
+      else if (bayBuildSelection.glands.size < GLAND_BAY_COST.glands)
+        bayBuildSelection.glands.add(uid);
+      renderBiolab();
+    };
+  });
   const bayBtn = document.querySelector("[data-biolab-build-bay]");
   if (bayBtn) bayBtn.onclick = () => {
-    if (!confirm(`Construir a baia consumindo ${GLAND_BAY_COST.cylinders} cilindros de fusão `
-      + `e ${GLAND_BAY_COST.glands} glândulas, os de menor qualidade primeiro?`)) return;
-    const result = buildGlandBay(vault);
+    const selection = { cylinderUids: [...bayBuildSelection.cylinders],
+      glandUids: [...bayBuildSelection.glands] };
+    const check = canBuildGlandBay(vault, selection);
+    if (!check.ok) { renderBiolab(); return; }
+    if (!confirm(`Construir a baia consumindo os escolhidos?\n`
+      + check.cylinders.map(c => `🧪 Cilindro até ${CRYSTAL_QUALITY_LABEL[c.quality]}`).join("\n") + "\n"
+      + check.glands.map(g => `🧬 ${glandLabel(g)}`).join("\n")
+      + `\nBaia qualidade ${check.cylinderQuality}`
+      + `${check.speedBonus ? ` (${Math.round(check.speedBonus * 100)}% mais rápida)` : ""}.`)) return;
+    const result = buildGlandBay(vault, selection);
     if (!result.ok) { renderBiolab(); return; }
+    bayBuildSelection.cylinders.clear(); bayBuildSelection.glands.clear();
     saveVault(); renderBiolab(); refreshLobbyMechs();
     showToast(`🛠️ Baia de laboratório construída! (${glandBaysOf(vault).length}/${GLAND_BAY_MAX})`);
   };

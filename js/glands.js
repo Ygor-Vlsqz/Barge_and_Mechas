@@ -439,11 +439,14 @@ export function glandTopFromFocuses(focuses) {
 // tipos de modificação nas glândulas (mutação, evolução, graduação).
 // Até 10 baias ao mesmo tempo; cada baia processa a própria fila, um
 // trabalho por vez, na ordem. Construir cada baia consome 2 cilindros
-// de fusão + 3 glândulas do cofre. Qualidade consumida ele ainda não
-// fechou — suposição: sai o de menor qualidade primeiro (cilindro
-// áspero antes de perfeito/rutilado, glândula apática antes das
-// outras), e só cilindro pronto e livre (fabricando ou combinando
-// não entra).
+// de fusão + 3 glândulas ESCOLHIDOS pelo jogador (Ygor 2026-12-28):
+// nada sai automático. As 3 glândulas têm que ser da mesma qualidade
+// do cilindro usado — qualidade 1 = apática, 2 = mutagênica,
+// 3 = evoluída. Cilindro melhor = baia mais rápida: qualidade 2
+// trabalha 10% mais rápido, qualidade 3, 30% mais rápido; cilindros
+// diferentes valem pelo PIOR dos dois (e é essa qualidade que as
+// glândulas têm que acompanhar). Só cilindro pronto e livre entra
+// (fabricando ou combinando, não).
 export const GLAND_BAY_COST = { cylinders: 2, glands: 3 };
 export const GLAND_BAY_MAX = 10;
 // Tempo de modificação na baia: ele não ditou ainda — proposta diz
@@ -451,6 +454,18 @@ export const GLAND_BAY_MAX = 10;
 // então 3h por trabalho, constante única pra ele ajustar.
 export const GLAND_MODIFICATION_MS = 3 * 60 * 60 * 1000;
 const CYLINDER_QUALITY_RANK = { aspero: 1, perfeito: 2, rutilado: 3 };
+export const GLAND_BAY_SPEED_BONUS = { 1: 0, 2: 0.10, 3: 0.30 };
+export const cylinderQualityRank = quality =>
+  CYLINDER_QUALITY_RANK[quality] || 1;
+// Qualidade de glândula que acompanha cada qualidade de cilindro.
+export const GLAND_BAY_GLAND_QUALITY = { 1: "apatica", 2: "mutagenica", 3: "evoluida" };
+export const glandBayQualityOf = bay =>
+  Math.min(3, Math.max(1, Math.floor(Number(bay?.cylinderQuality) || 1)));
+export const glandBaySpeedBonus = bay =>
+  GLAND_BAY_SPEED_BONUS[glandBayQualityOf(bay)] || 0;
+// "10% mais rápido" = tempo dividido por 1,10 (30% -> /1,30).
+export const glandBayDurationMs = bay =>
+  Math.round(GLAND_MODIFICATION_MS / (1 + glandBaySpeedBonus(bay)));
 
 export function normalizeGlandBays(vault) {
   // Save com a baia única antiga (objeto) vira a primeira da lista.
@@ -469,6 +484,11 @@ export function normalizeGlandBays(vault) {
       seen.add(uid);
       bay.uid = uid;
       bay.builtAt = Number(bay.builtAt) || 0;
+      // Baia antiga (antes da escolha): qualidade base, sem bônus.
+      bay.cylinderQuality = glandBayQualityOf(bay);
+      bay.cylinderQualities = (Array.isArray(bay.cylinderQualities)
+        ? bay.cylinderQualities : [bay.cylinderQuality])
+        .map(q => Math.min(3, Math.max(1, Math.floor(Number(q) || 1))));
       bay.queue = (Array.isArray(bay.queue) ? bay.queue : [])
         .filter(job => job && typeof job === "object"
           && ["mutacao", "evolucao", "hologenica"].includes(job.kind)
@@ -488,30 +508,67 @@ export const glandBaysOf = vault => {
 };
 export const hasGlandBay = vault => glandBaysOf(vault).length > 0;
 
-export function canBuildGlandBay(vault) {
-  const bays = glandBaysOf(vault);
-  if (bays.length >= GLAND_BAY_MAX)
-    return { ok: false, reason: "limite-baias", missing: [] };
+export function glandBayIngredients(vault) {
   const cylinders = (vault.fusionCylinders || [])
     .filter(c => c && c.ready === true && !c.job && !c.waiting)
-    .sort((a, b) => (CYLINDER_QUALITY_RANK[a.quality] || 9)
-      - (CYLINDER_QUALITY_RANK[b.quality] || 9));
+    .sort((a, b) => cylinderQualityRank(a.quality)
+      - cylinderQualityRank(b.quality));
   const glands = [...(vault.glandItems || [])]
     .sort((a, b) => (GLAND_LEVEL[a.quality] || 9) - (GLAND_LEVEL[b.quality] || 9));
-  const missing = [];
-  if (cylinders.length < GLAND_BAY_COST.cylinders)
-    missing.push({ what: "cilindro", need: GLAND_BAY_COST.cylinders, have: cylinders.length });
-  if (glands.length < GLAND_BAY_COST.glands)
-    missing.push({ what: "glandula", need: GLAND_BAY_COST.glands, have: glands.length });
-  return missing.length
-    ? { ok: false, reason: "falta-ingrediente", missing }
-    : { ok: true, missing: [],
-        cylinders: cylinders.slice(0, GLAND_BAY_COST.cylinders),
-        glands: glands.slice(0, GLAND_BAY_COST.glands) };
+  return { cylinders, glands };
 }
 
-export function buildGlandBay(vault, now = Date.now()) {
-  const check = canBuildGlandBay(vault);
+// selection = { cylinderUids: [2], glandUids: [3] } escolhidos pelo
+// jogador. Sem seleção, só diz o que falta e o que dá pra escolher.
+export function canBuildGlandBay(vault, selection = null) {
+  const bays = glandBaysOf(vault);
+  const { cylinders: availableCylinders, glands: availableGlands } =
+    glandBayIngredients(vault);
+  if (bays.length >= GLAND_BAY_MAX)
+    return { ok: false, reason: "limite-baias", missing: [],
+      availableCylinders, availableGlands };
+  const missing = [];
+  if (availableCylinders.length < GLAND_BAY_COST.cylinders)
+    missing.push({ what: "cilindro", need: GLAND_BAY_COST.cylinders,
+      have: availableCylinders.length });
+  if (availableGlands.length < GLAND_BAY_COST.glands)
+    missing.push({ what: "glandula", need: GLAND_BAY_COST.glands,
+      have: availableGlands.length });
+  if (missing.length)
+    return { ok: false, reason: "falta-ingrediente", missing,
+      availableCylinders, availableGlands };
+  if (!selection)
+    return { ok: false, reason: "escolher-ingredientes", missing: [],
+      availableCylinders, availableGlands };
+  const pick = (uids, pool, need) => {
+    if (!Array.isArray(uids) || uids.length !== need
+      || new Set(uids).size !== need) return null;
+    const found = uids.map(uid => pool.find(item => item.uid === uid));
+    return found.every(Boolean) ? found : null;
+  };
+  const cylinders = pick(selection.cylinderUids, availableCylinders,
+    GLAND_BAY_COST.cylinders);
+  const glands = pick(selection.glandUids, availableGlands,
+    GLAND_BAY_COST.glands);
+  if (!cylinders || !glands)
+    return { ok: false, reason: "escolha-invalida", missing: [],
+      availableCylinders, availableGlands };
+  const cylinderQualities = cylinders.map(c => cylinderQualityRank(c.quality));
+  // Diferentes: vale o pior cilindro — velocidade e qualidade das
+  // glândulas acompanham ele.
+  const cylinderQuality = Math.min(...cylinderQualities);
+  const glandQuality = GLAND_BAY_GLAND_QUALITY[cylinderQuality];
+  if (glands.some(g => g.quality !== glandQuality))
+    return { ok: false, reason: "glandula-qualidade-diferente", missing: [],
+      availableCylinders, availableGlands, cylinders, glands,
+      cylinderQualities, cylinderQuality, glandQuality };
+  return { ok: true, missing: [], availableCylinders, availableGlands,
+    cylinders, glands, cylinderQualities, cylinderQuality, glandQuality,
+    speedBonus: GLAND_BAY_SPEED_BONUS[cylinderQuality] || 0 };
+}
+
+export function buildGlandBay(vault, selection = null, now = Date.now()) {
+  const check = canBuildGlandBay(vault, selection);
   if (!check.ok) return check;
   const cylinderUids = new Set(check.cylinders.map(c => c.uid));
   const glandUids = new Set(check.glands.map(g => g.uid));
@@ -519,11 +576,13 @@ export function buildGlandBay(vault, now = Date.now()) {
     .filter(c => !cylinderUids.has(c.uid));
   vault.glandItems = (vault.glandItems || [])
     .filter(g => !glandUids.has(g.uid));
-  const bay = { uid: nextGlandBayUid(vault), builtAt: now, queue: [] };
+  const bay = { uid: nextGlandBayUid(vault), builtAt: now, queue: [],
+    cylinderQuality: check.cylinderQuality,
+    cylinderQualities: check.cylinderQualities };
   vault.glandBays.push(bay);
   syncGlandCounts(vault);
   return { ok: true, bay, consumedCylinders: check.cylinders,
-    consumedGlands: check.glands };
+    consumedGlands: check.glands, speedBonus: check.speedBonus };
 }
 
 // Quando a baia fica livre: fim do último trabalho da fila dela.
@@ -576,8 +635,11 @@ export function enqueueGlandModification(vault, uid, { focus = null, now = Date.
       blocked: queue.pilots <= 1
         ? `Fila das baias cheia: ${queue.bays} baia(s) fazendo e nada esperando com 1 piloto. Desbloqueie outro piloto na campanha pra enfileirar.`
         : `Fila das baias cheia: ${queue.bays} fazendo (1 por baia) + ${queue.waitingCapacity} esperando (${queue.pilots} pilotos). Espera uma terminar.` };
+  // Vai pra baia que TERMINA primeiro: fila dela + velocidade dos
+  // cilindros dela (baia rápida pode passar na frente da livre lenta).
   const bay = [...bays].sort((a, b) =>
-    glandBayFreeAt(a, now) - glandBayFreeAt(b, now))[0];
+    (glandBayFreeAt(a, now) + glandBayDurationMs(a))
+    - (glandBayFreeAt(b, now) + glandBayDurationMs(b)))[0];
   const ingredientUids = new Set(plan.ingredientUids);
   const ingredients = (vault.glandItems || [])
     .filter(g => ingredientUids.has(g.uid));
@@ -597,7 +659,8 @@ export function enqueueGlandModification(vault, uid, { focus = null, now = Date.
     uid: `modificacao#${(vault.glandJobSeq = (Number(vault.glandJobSeq) || 0) + 1)}`,
     kind: plan.action, focus: plan.needsFocus ? focus : null,
     ingredients, enqueuedAt: now, startsAt,
-    readyAt: startsAt + GLAND_MODIFICATION_MS,
+    durationMs: glandBayDurationMs(bay), speedBonus: glandBaySpeedBonus(bay),
+    readyAt: startsAt + glandBayDurationMs(bay),
   };
   bay.queue.push(job);
   syncGlandCounts(vault);
