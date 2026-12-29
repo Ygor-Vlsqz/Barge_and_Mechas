@@ -63,8 +63,8 @@ button {
   width: 720px;
 }
 /* Fabricação aproveita o monitor: ~3/4 da largura (Ygor 2026-12-28). */
-#craft .box.wide { width: min(1500px, 94vw); }
-@media (min-width: 900px) { #craft .box.wide { width: 75vw; }
+#craft .box.wide, #vault .box.wide, #biolab .box.wide, #agroarea .box.wide { width: min(1500px, 94vw); }
+@media (min-width: 900px) { #craft .box.wide, #vault .box.wide, #biolab .box.wide, #agroarea .box.wide { width: 75vw; }
   #craft .grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); } }
 
 .row {
@@ -723,7 +723,7 @@ button.crystal-row { cursor: pointer; }
   color: #e2e8f0; font-size: 12px; font-weight: 800; cursor: pointer; padding: 10px 4px; }
 #hangar-rail button:active, #hangar-rail button:focus-visible { border-color: #fbbf24; box-shadow: 0 0 16px #fbbf2455; color: #fde68a; }
 #hangar-rail .rail-ico { display: block; font-size: 26px; margin-bottom: 4px; }
-#hangar-panel, #pilot-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
+#hangar-panel, #pilot-panel, #hangar-looks { position: fixed; top: 0; right: 0; bottom: 0; width: min(92vw, 400px); z-index: 30;
   background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
   padding: 0 16px 24px; overflow-y: auto; box-shadow: -30px 0 60px #000a; }
 /* Voltar grande e fixo no topo (Ygor 2026-12-27: o ✕ pequeno rolava pra
@@ -733,7 +733,7 @@ button.crystal-row { cursor: pointer; }
 #hangar-panel-close { min-height: 52px; padding: 0 22px; border-radius: 14px;
   border: 1px solid #fbbf24; background: #1e293b; color: #fde68a; font-size: 17px; font-weight: 800; cursor: pointer; }
 #hangar-panel-close:active { background: #334155; }
-#hangar-panel h2, #pilot-panel h2 { margin: 0 0 4px; font-size: 22px; }
+#hangar-panel h2, #pilot-panel h2, #hangar-looks h2 { margin: 0 0 4px; font-size: 22px; }
 .hangar-panel-sub { color: #93c5fd; margin: 0 0 14px; font-size: 14px; }
 .hangar-config { margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
 .hangar-config.sel { border: 1px solid #fbbf24; box-shadow: 0 0 18px #fbbf2444; }
@@ -765,17 +765,9 @@ button.crystal-row { cursor: pointer; }
 .hangar-tray-item .copy-sub { display: block; color: #93c5fd; font-size: 12px; }
 .hangar-big { width: 100%; padding: 14px; border: none; border-radius: 14px; font-size: 16px; font-weight: 800;
   background: linear-gradient(180deg, #fbbf24, #d97706); color: #1c1005; cursor: pointer; }
-/* Aparência (Ygor 2026-12-28): painel deslizando da direita igual ao
-   da Montagem, mecha menor no palco à esquerda e piloto junto dele.
-   Largura limitada pra prévia continuar visível ao vivo, também no
-   celular (nada sobrepondo o mecha/piloto). */
-#hangar-looks { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 64vw); z-index: 31;
-  background: linear-gradient(200deg, #16213df5, #0a0f1ef8); border-left: 1px solid #334155;
-  padding: 0 16px 24px; overflow-y: auto; overflow-x: hidden; box-shadow: -30px 0 60px #000a;
-  box-sizing: border-box; animation: looksSlideIn .22s ease-out; }
-@keyframes looksSlideIn { from { transform: translateX(48px); opacity: .4; } to { transform: none; opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { #hangar-looks { animation: none; } }
-#hangar-looks h2 { margin: 0 0 4px; font-size: 22px; }
+/* Aparência (Ygor 2026-12-28): mesmo painel da Montagem/Piloto —
+   mesma largura, mesma abertura pela direita, sem encolher o lobby. */
+#hangar-looks { overflow-x: hidden; box-sizing: border-box; }
 #looks-panel-close { min-height: 52px; padding: 0 22px; border-radius: 14px;
   border: 1px solid #fbbf24; background: #1e293b; color: #fde68a; font-size: 17px; font-weight: 800; cursor: pointer; }
 #looks-panel-close:active { background: #334155; }
@@ -784,32 +776,13 @@ button.crystal-row { cursor: pointer; }
 #hangar-looks .row { flex-wrap: wrap; }
 #pilot-color-packs button { flex: 1 1 100%; min-height: 44px; min-width: 0; white-space: normal; }
 #mech-paint-controls .row button, #mech-paint .row button { flex: 1 1 100%; min-width: 0; white-space: normal; }
-/* Palco com a Aparência aberta: caixa encosta na esquerda, some a
-   coluna de áreas e os botões de jogar, mecha menor, piloto embaixo. */
-#lobby.looks-open { justify-content: flex-start; }
-#lobby.looks-open > .box.hangar-box:has(#mech-paint-layout) { width: min(980px, calc(100vw - min(400px, 64vw) - 24px));
-  min-width: 0; margin-left: 12px; }
-#lobby.looks-open #hangar-rail, #lobby.looks-open #hangar-play,
-#lobby.looks-open #hangar-join, #lobby.looks-open #hangar-settings,
-#lobby.looks-open #game-version { display: none; }
-#lobby.looks-open #hangar-main { grid-template-columns: minmax(0, 1fr); }
-#lobby.looks-open #hangar-stage #mech-paint-preview canvas { max-width: min(320px, 34vw); }
+/* Aparência abre igual à Montagem/Piloto (Ygor 2026-12-28): painel
+   pela direita por cima, sem encolher o lobby. */
 #hangar-pilot-preview { margin: 2px auto 0; text-align: center; }
 #hangar-pilot-preview canvas { width: 84px; height: auto; display: block; margin: 0 auto; }
 #hangar-pilot-preview figcaption { color: #93c5fd; font-weight: 700; font-size: 13px; }
 @media (max-width: 640px) {
-  #hangar-looks { width: 62vw; padding: 0 10px 20px; }
-  #hangar-looks .hangar-panel-head { margin: 0 -10px 10px; padding-left: 10px; padding-right: 10px; }
-  #lobby.looks-open > .box.hangar-box:has(#mech-paint-layout) { width: calc(38vw - 8px); margin-left: 4px; padding: 8px; }
-  #lobby.looks-open #hangar-top h1 { font-size: 15px; }
-  #lobby.looks-open #hangar-res, #lobby.looks-open #in-name,
-  #lobby.looks-open #hangar-hint { display: none; }
-  #lobby.looks-open #hangar-stage { padding: 6px 4px 8px; }
-  #lobby.looks-open .hangar-arrow { width: 30px; height: 30px; font-size: 18px; top: 30%; }
-  #lobby.looks-open #hangar-stage #mech-paint-preview canvas { max-width: 30vw; }
   #hangar-pilot-preview canvas { width: 56px; }
-  #lobby.looks-open #mech-info { font-size: 12px; overflow-wrap: anywhere; }
-  #lobby.looks-open #hangar-stage #sel-mech { width: 100%; font-size: 13px; }
 }
 #hangar-play { display: flex; gap: 12px; }
 #hangar-play #b-solo { flex: 1.6; padding: 18px; border: none; border-radius: 20px; font-size: 22px; font-weight: 900;
@@ -987,7 +960,6 @@ button.crystal-row { cursor: pointer; }
 #b-about { align-self: center; background: none; border: none; color: #cbd5e1;
   font-size: 13px; opacity: .8; cursor: pointer; padding: 8px 14px; min-height: 40px; }
 #b-about:hover, #b-about:focus-visible { opacity: 1; color: #fde68a; }
-#lobby.looks-open .hangar-rail { display: none; }
 @media (max-width: 760px) {
   #game-title { font-size: clamp(24px, 7vw, 40px); top: 8px; left: 10px; }
   #lobby { padding-top: 56px; }
