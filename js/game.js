@@ -1,4 +1,5 @@
 import { Net } from "./net.js";
+import { createSnapshotBuffer } from "./interpolation.js";
 import { loadBase, generateMap, BIOMES, caveLayerAlpha, discoverTiles } from "./mapgen.js";
 import * as Fish from "./enemies.js";
 import * as Wep from "./weapons.js";
@@ -147,6 +148,7 @@ const ctx = cv.getContext("2d");
 const $ = id => document.getElementById(id);
 
 let BASE = null, MAP = null, G = null, VIEW = null, ended = false;
+const snapshotBuffer = createSnapshotBuffer(); // cliente: sem pulo entre snapshots
 let matchPaint = new Map();
 const PAINT_CACHE = new Map();
 const PAINT_MISSING_WARNED = new Set();
@@ -6275,6 +6277,7 @@ function showEnd(title, description, group = null, { otherWorld = false } = {}) 
   // receber gente e iniciar outra sem reload (conexão fica de pé).
   G = null;
   VIEW = null;
+  snapshotBuffer.clear();
   MAP = null;
 }
 
@@ -6334,6 +6337,7 @@ function returnToLobby() {
   S.paused = false;
   G = null;
   VIEW = null;
+  snapshotBuffer.clear();
   MAP = null;
   for (const id of ["end", "hud", "vote", "travel-vote", "travel-boarding", "term", "pause", "world-select", "mode-select"])
     $(id)?.classList.add("hide");
@@ -6536,7 +6540,8 @@ Net.onInput = (id, data) => {
   player.input.reloadWeapon = data.reloadWeapon ?? old.reloadWeapon ?? null;
 };
 Net.onState = data => {
-  VIEW = data;
+  snapshotBuffer.push(data);
+  VIEW = snapshotBuffer.sample() || data;
   // Árvore/pedra quebrada no host quebra aqui também (mesma seed/id);
   // HP que caiu treme na tela do cliente.
   if (MAP?.decor && data.decorHp) {
@@ -9619,10 +9624,15 @@ function frame(now) {
         broadcastT = 0;
         Net.broadcast(VIEW);
       }
-    } else if (!S.isHost && (sendT += dt) > 0.033) {
-      sendT = 0;
-      Net.sendInput(input);
-      clearEdges();
+    } else if (!S.isHost) {
+      // Desenha interpolado entre snapshots (movimento liso).
+      const sampled = snapshotBuffer.sample(now);
+      if (sampled) VIEW = sampled;
+      if ((sendT += dt) > 0.033) {
+        sendT = 0;
+        Net.sendInput(input);
+        clearEdges();
+      }
     }
   }
   updateZoom(dt);
