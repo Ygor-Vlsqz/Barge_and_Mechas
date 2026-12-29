@@ -840,7 +840,7 @@ function bindPaintLobby() {
   function refresh(message = "A pintura usa os materiais do seu Cofre.") {
     const paint = readVaultPaint();
     preview.setColors(paint.colors);
-    $("v-mat").textContent = vault.mat;
+    const _vm = $("v-mat"); if (_vm) _vm.textContent = vault.mat;
 
     for (const region of PAINT_KEYS) {
       const pick = panel.querySelector(`[data-paint-pick="${region}"]`);
@@ -2846,6 +2846,8 @@ function refreshLobbyMechs() {
   if (vcrystals) vcrystals.textContent = crystalCount(vault);
   const vglands = $("v-glands");
   if (vglands) vglands.textContent = ingredientCount(vault.glands, GLAND_Q);
+  const vfruits = $("v-fruits");
+  if (vfruits) vfruits.textContent = Object.values(vault.fruits || {}).reduce((a, b) => a + (Number(b) || 0), 0);
   const dots = $("hangar-dots");
   if (dots) dots.innerHTML = Object.keys(MECHS).map(id =>
     `<span class="hangar-dot${id === sel.value ? " on" : ""}${vault.ownedMechs.includes(id) ? "" : " locked"}"></span>`).join("");
@@ -5353,13 +5355,20 @@ function buildUI() {
   }
 
   document.body.insertAdjacentHTML("beforeend", `
-<div id="lobby" class="ov"><div class="box hangar-box">
+<div id="lobby" class="ov">
+  <h1 id="game-title">MECHA <b>BARGE</b></h1>
+  <div class="box hangar-box">
   <div id="hangar-top">
-    <h1>MECHA <b>BARGE</b></h1>
     <input id="in-name" placeholder="Seu nome" maxlength="12">
-    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Material">📦 <b id="v-mat"></b> Mat</span> <span class="res-chip" title="Diagramas">📐 <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">💎 <b id="v-crystals"></b></span> <span class="res-chip" title="Glândulas">🧬 <b id="v-glands"></b></span></div>
+    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Diagramas">📐 <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">💎 <b id="v-crystals"></b></span> <span class="res-chip" title="Frutos">🍎 <b id="v-fruits"></b></span> <span class="res-chip" title="Glândulas">🧬 <b id="v-glands"></b></span></div>
   </div>
   <div id="hangar-main">
+    <nav id="hangar-rail" class="hangar-rail" aria-label="Áreas do hangar">
+      <button type="button" id="b-hangar-configs"><span class="rail-ico">🛠️</span>Montagem</button>
+      <button type="button" id="b-vault"><span class="rail-ico">🧰</span>Cofre</button>
+      <button type="button" id="b-craft"><span class="rail-ico">🏭</span>Fabricação</button>
+      <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
+    </nav>
     <section id="hangar-stage" aria-label="Hangar do mecha">
       <div id="hangar-hint">Toque no mecha pra ver as configurações</div>
       <button type="button" class="hangar-arrow" id="hangar-prev" aria-label="Mecha anterior">‹</button>
@@ -5383,16 +5392,11 @@ function buildUI() {
       </select>
       <div id="hangar-dots"></div>
     </section>
-    <nav id="hangar-rail" aria-label="Áreas do hangar">
-      <button type="button" id="b-hangar-configs"><span class="rail-ico">🛠️</span>Montagem</button>
-      <button type="button" id="b-vault"><span class="rail-ico">🧰</span>Cofre</button>
-      <button type="button" id="b-pilot"><span class="rail-ico">🔫</span>Piloto</button>
-      <button type="button" id="b-craft"><span class="rail-ico">🛠️</span>Fabricação</button>
-      <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
+    <nav id="hangar-rail-right" class="hangar-rail" aria-label="Áreas do hangar">
       <button type="button" id="b-biolab"><span class="rail-ico">🧬</span>Biolaboratório</button>
       <button type="button" id="b-agroarea"><span class="rail-ico">🌱</span>Agroárea</button>
       <button type="button" id="b-hangar-looks"><span class="rail-ico">🎨</span>Aparência</button>
-      <button type="button" id="b-about"><span class="rail-ico">ℹ️</span>Sobre</button>
+      <button type="button" id="b-pilot"><span class="rail-ico">🔫</span>Piloto</button>
     </nav>
   </div>
   <aside id="hangar-panel" class="hide" aria-label="Montagem do mecha">
@@ -5443,7 +5447,7 @@ function buildUI() {
     </select>
     <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
   </details>
-  <div id="game-version" style="margin-top:10px;text-align:center;font-size:12px;opacity:.65">Mecha Barge v${GAME_VERSION}</div>
+  <button type="button" id="b-about" title="Sobre o jogo">Mecha Barge v${GAME_VERSION} ℹ️</button>
 </div></div>
 <div id="mode-select" class="ov hide"><div class="box">
   <h2>🎮 Escolher modo</h2>
@@ -5623,7 +5627,7 @@ function buildUI() {
 </div></div>
 <div id="devp" class="hide"></div>`);
 
-  $("v-mat").textContent = vault.mat;
+  const _vm = $("v-mat"); if (_vm) _vm.textContent = vault.mat;
   $("v-diag").textContent = vault.diag;
   $("in-name").value = localStorage.getItem(NAME_KEY) || "";
   $("sel-mech").value = S.selectedMech;
@@ -5675,7 +5679,7 @@ function buildUI() {
       .filter(([packId, pack]) => pack.cost > 0 && !owned.has(packId))
       .map(([packId, pack]) =>
         `<button data-pilot-pack-buy="${packId}" ${vault.mat < pack.cost ? "disabled" : ""}>🎨 Piloto ${pack.name} — ${pack.cost} Mat${packColorStrip(pack.colors)}</button>`).join("");
-    $("v-mat").textContent = vault.mat;
+    const _vm = $("v-mat"); if (_vm) _vm.textContent = vault.mat;
   }
   const openPilotColorPicker = () => {
     const owned = new Set(["normais", ...(vault.pilotColorPacks || [])]);
@@ -6108,7 +6112,7 @@ function buildUI() {
   };
   const closeVault = () => {
     $("vault").classList.add("hide"); unmountWeapon3D();
-    $("v-mat").textContent = vault.mat;
+    const _vm = $("v-mat"); if (_vm) _vm.textContent = vault.mat;
     if (S.online && !S.isHost) sendMechChoice();
   };
   $("b-vault-close").onclick = closeVault;

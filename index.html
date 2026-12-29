@@ -946,6 +946,48 @@ button.crystal-row { cursor: pointer; }
   #hangar-play #b-solo { font-size: 19px; padding: 16px 8px; }
   #hangar-play #b-host { font-size: 15px; padding: 16px 8px; }
 }
+
+/* Lobby redesenhado (Ygor 2026-12-28, print com riscos): título
+   grande no topo esquerdo sobre o fundo, menus 4+4 em semicírculos
+   de hexágonos dos lados do mecha, ícones centrados. */
+#game-title { position: fixed; top: 18px; left: 22px; z-index: 1; margin: 0;
+  font-size: clamp(34px, 6vw, 72px); font-weight: 900; letter-spacing: .03em;
+  color: #fff; text-shadow: 0 4px 24px #000c, 0 0 42px #38bdf866; pointer-events: none; }
+#game-title b { color: #fbbf24; }
+#hangar-main { grid-template-columns: 118px minmax(0, 1fr) 118px; }
+.hangar-rail { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+.hangar-rail button { flex: 0 0 auto; width: 112px; height: 104px; padding: 10px 14px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  text-align: center; font-size: 12px; font-weight: 800; color: #e2e8f0; cursor: pointer;
+  border: none; border-radius: 0;
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+  background: linear-gradient(160deg, #1e3a5f, #0f172a); }
+.hangar-rail button:active, .hangar-rail button:focus-visible {
+  background: linear-gradient(160deg, #7c5a10, #1e293b); color: #fde68a; }
+.hangar-rail .rail-ico { display: flex; align-items: center; justify-content: center;
+  font-size: 28px; line-height: 1; margin: 0; }
+/* Arco do semicírculo: pontas recuam, meio avança pro mecha. */
+#hangar-rail button:nth-child(1), #hangar-rail button:nth-child(4) { transform: translateX(-14px); }
+#hangar-rail button:nth-child(2), #hangar-rail button:nth-child(3) { transform: translateX(8px); }
+#hangar-rail-right button:nth-child(1), #hangar-rail-right button:nth-child(4) { transform: translateX(14px); }
+#hangar-rail-right button:nth-child(2), #hangar-rail-right button:nth-child(3) { transform: translateX(-8px); }
+.hangar-arrow { display: flex; align-items: center; justify-content: center;
+  padding: 0; line-height: 1; }
+#b-about { align-self: center; background: none; border: none; color: #cbd5e1;
+  font-size: 13px; opacity: .8; cursor: pointer; padding: 8px 14px; min-height: 40px; }
+#b-about:hover, #b-about:focus-visible { opacity: 1; color: #fde68a; }
+#lobby.looks-open .hangar-rail { display: none; }
+@media (max-width: 760px) {
+  #game-title { font-size: clamp(24px, 7vw, 40px); top: 8px; left: 10px; }
+  #hangar-main { grid-template-columns: 72px minmax(0, 1fr) 72px; gap: 4px; }
+  .hangar-rail { gap: 8px; }
+  .hangar-rail button { width: 70px; height: 72px; font-size: 9px; padding: 6px 10px; }
+  .hangar-rail .rail-ico { font-size: 20px; }
+  #hangar-rail button:nth-child(1), #hangar-rail button:nth-child(4) { transform: translateX(-6px); }
+  #hangar-rail button:nth-child(2), #hangar-rail button:nth-child(3) { transform: translateX(4px); }
+  #hangar-rail-right button:nth-child(1), #hangar-rail-right button:nth-child(4) { transform: translateX(6px); }
+  #hangar-rail-right button:nth-child(2), #hangar-rail-right button:nth-child(3) { transform: translateX(-4px); }
+}
 </style>
 </head>
 <body>
