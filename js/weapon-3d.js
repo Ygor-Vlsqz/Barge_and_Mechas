@@ -139,20 +139,19 @@ export const glandFormForItems = items => glandBestForItems(items).form;
 // (segunda batida maior que a primeira), diminui e descansa no
 // tamanho mínimo até o ciclo repetir. Envelope por trechos com
 // suavização nas pontas, pra batida não ter quina.
-const ALFA_BATIDAS = [[0, 0], [0.16, 0.55], [0.28, 0.28],
-  [0.48, 1], [0.68, 0], [1, 0]]; // [fração do ciclo, altura 0..1]
+// Igual ao script aprovado (glandula-alfa.py): ciclo de 72 frames
+// a 24fps = 3s, duas batidas gaussianas — centros em 0,18 (força
+// 0,55) e 0,42 (força 1), largura 0,09 — e descanso no mínimo.
+export const ALFA_PERIODO_S = 3;
 export function glandAlphaPulseFactor(t = 0) {
-  const periodo = GLAND_SHAPE.periodoMs / 1000;
-  const u = ((t % periodo) + periodo) % periodo / periodo;
-  for (let i = 1; i < ALFA_BATIDAS.length; i++) {
-    const [u1, h1] = ALFA_BATIDAS[i];
-    if (u > u1) continue;
-    const [u0, h0] = ALFA_BATIDAS[i - 1];
-    const s = (u - u0) / (u1 - u0);
-    const suave = s * s * (3 - 2 * s);
-    return 1 + GLAND_SHAPE.pulso * (h0 + (h1 - h0) * suave);
+  const u = ((t % ALFA_PERIODO_S) + ALFA_PERIODO_S) % ALFA_PERIODO_S
+    / ALFA_PERIODO_S;
+  let batida = 0;
+  for (const [centro, forca] of [[0.18, 0.55], [0.42, 1.0]]) {
+    const d = Math.min(Math.abs(u - centro), 1 - Math.abs(u - centro));
+    batida = Math.max(batida, forca * Math.exp(-((d / 0.09) ** 2)));
   }
-  return 1;
+  return 1 + GLAND_SHAPE.pulso * batida;
 }
 // Fator de pulso de cada parte no instante t (segundos), na ordem
 // dos centros. É a mesma conta das bolinhas e do uPulse do shader,
@@ -293,7 +292,7 @@ export function glandBalls(form, t = 0) {
         const cubo = [];
         for (const sx of [-1, 1]) for (const sy of [-1, 1])
           for (const sz of [-1, 1]) cubo.push(norm([sx, sy, sz]));
-        parteThree(centro, cubo, fatores[i], 1.4);
+        parteThree(centro, cubo, fatores[i], 1.4, 1.1); // script: distancia 1,1x, nao 1,4x
       } else if (form === "evoluida-alpha") {
         // Menores bem menores que a dominante (Ygor, 2026-12-28):
         // base 0.65x (raio 0.78). Das três pontinhas, a do meio
@@ -305,8 +304,11 @@ export function glandBalls(form, t = 0) {
         // afastado entre si (deslocamento lateral 0.95), pra não
         // formar duas patinhas pro lado.
         const sinal = Math.sign(centro[0]);
-        const cristaFora = [0.3, 0.75, 0.3].map((altura, k) =>
-          norm([sinal * 0.85, altura, (k - 1) * 0.95]));
+        // Script aprovado: direcao = para_fora*altura + lado*desloc
+        // (Blender y=desloc -> Three z=-desloc), SEM componente pra
+        // cima: crista deitada apontando pra fora, nao levantada.
+        const cristaFora = [[-0.95, 0.92], [0, 1], [0.95, 0.92]]
+          .map(([desloc, altura]) => norm([sinal * altura, 0, -desloc]));
         parteThree(centro, cristaFora, fatores[i], 0.65, 0.65,
           [0.55, 0.75, 0.55]);
       } else if (isBetaGlandForm(form)) {
@@ -360,7 +362,10 @@ export function glandBalls(form, t = 0) {
     for (const [ia, ib] of pares) {
       const a = centros[ia], b = centros[ib];
       balls.push({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2,
-        z: (a[2] + b[2]) / 2, radius: raioPequena * 1.15, kind: "ponte" });
+        z: (a[2] + b[2]) / 2,
+        // Ponte da Alfa no script: raioPequena*1,4 (outras: 1,15).
+        radius: raioPequena * (form === "evoluida-alpha" ? 1.4 : 1.15),
+        kind: "ponte" });
     }
     return balls;
   }
@@ -470,11 +475,11 @@ export const gland3DMounted = () => current?.kind === "gland";
 
 // mode: "blueprint" (de lado, linhas brancas, parado) ou
 //       "spin" (colorida girando). onFail: fallback pro sprite.
-export async function mountWeapon3D(container, def, mode, onFail, blueprintColor = null) {
+export async function mountWeapon3D(container, def, mode, onFail, blueprintColor = null, opts = {}) {
   if (!hasWeapon3D(def) || !container) { onFail?.(); return; }
   const token = {};
   unmountWeapon3D();
-  current = { container, model: null, mode, kind: "weapon", raf: 0, token, blueprintColor };
+  current = { container, model: null, mode, kind: "weapon", raf: 0, token, blueprintColor, snapshot: !!opts.snapshot };
   try {
     await ensureThree();
     const model = await loadModel(weapon3DModelId(def));
@@ -879,12 +884,21 @@ function weaponSnapshotImage(def, mode, color) {
     holder.style.cssText = "position:fixed;left:-9999px;top:0;width:600px;height:340px";
     document.body.appendChild(holder);
     try {
-      await mountWeapon3D(holder, def, mode, () => {}, color);
+      // Foto de bastidor nao rouba o renderer de quem esta na tela
+      // (cristal da lapidacao, glandula, arma girando): espera liberar.
+      while (current && !current.snapshot && current.container?.isConnected
+        && (current.kind === "crystal" || current.kind === "gland"))
+        await new Promise(r => setTimeout(r, 400));
+      const token = await mountWeapon3D(holder, def, mode, () => {}, color,
+        { snapshot: true });
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const canvas = holder.querySelector("canvas");
       return canvas ? canvas.toDataURL("image/png") : null;
     } catch { return null; }
-    finally { unmountWeapon3D(); holder.remove(); }
+    finally {
+      if (current?.snapshot) unmountWeapon3D();
+      holder.remove();
+    }
   });
   blueprintCache.set(cacheKey, job);
   blueprintQueue = job.then(() => {}, () => {});
@@ -1001,7 +1015,7 @@ export async function mountCrystal3D(container, crystal, color, onFail) {
     const material = new THREE.MeshStandardMaterial({
       color: color.hex, transparent: true, opacity: spec.alpha,
       roughness: spec.roughness, metalness: 0.05,
-      emissive: color.hex, emissiveIntensity: 0.18,
+      emissive: color.hex, emissiveIntensity: 0.38,
       flatShading: !spec.polished, depthWrite: false, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, material);
@@ -1009,7 +1023,7 @@ export async function mountCrystal3D(container, crystal, color, onFail) {
     group.add(mesh);
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geo, 18),
-      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28 }));
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 }));
     edges.renderOrder = 3;
     group.add(edges);
     let threadGeo = null, threadMat = null;

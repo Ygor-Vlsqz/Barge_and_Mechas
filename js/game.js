@@ -4691,7 +4691,7 @@ function renderLapidation() {
       .find(c => c.uid === crystalStage.dataset.crystal3d);
     const holder = crystalStage.querySelector(".lap-crystal-3d");
     if (shown && holder) queueMicrotask(() => {
-      if (!holder.isConnected || $("lapidation").classList.contains("hide")) return;
+      if (!holder.isConnected) return; // fechar desmonta; hide nao bloqueia
       mountCrystal3D(holder, { ...shown, polished: !!(shown.polished || shown.polido || shown.mods?.polished || shown.mods?.polimento) }, CRYSTAL_COLORS[shown.color], () => {});
     });
   }
@@ -6110,9 +6110,11 @@ function buildUI() {
   };
   $("b-lapidation").onclick = () => {
     readLobbySelection();
+    // Tirar o hide ANTES de desenhar: o cristal 3D monta no render
+    // e desistia por achar a janela ainda escondida (Ygor nao via).
+    $("lapidation").classList.remove("hide");
     try { renderLapidation(); }
     catch (error) { console.warn("Falha ao desenhar a Lapidação.", error); }
-    $("lapidation").classList.remove("hide");
     // Visto gravado já na abertura (por uid): sair por qualquer
     // caminho — Fechar, fora, voltar do Android, fechar o app,
     // outra área — não deixa o cristal novo de novo.
