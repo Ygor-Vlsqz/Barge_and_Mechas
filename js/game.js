@@ -5474,9 +5474,9 @@ function buildUI() {
   <div id="hangar-main">
     <nav id="hangar-rail" class="hangar-rail" aria-label="Áreas do hangar">
       <button type="button" id="b-hangar-configs"><span class="rail-ico">${catIcon("montagem","28px")}</span>Montagem</button>
+      <button type="button" id="b-hangar-looks"><span class="rail-ico">${catIcon("aparencia","28px")}</span>Aparência</button>
+      <button type="button" id="b-pilot"><span class="rail-ico">${catIcon("piloto","28px")}</span>Piloto</button>
       <button type="button" id="b-vault"><span class="rail-ico">${catIcon("cofre","28px")}</span>Cofre</button>
-      <button type="button" id="b-craft"><span class="rail-ico">${catIcon("fabricacao","28px")}</span>Fabricação</button>
-      <button type="button" id="b-lapidation"><span class="rail-ico">${catIcon("lapidacao","28px")}</span>Lapidação</button>
     </nav>
     <section id="hangar-stage" aria-label="Hangar do mecha">
       <div id="hangar-hint">Toque no mecha pra ver as configurações</div>
@@ -5502,10 +5502,10 @@ function buildUI() {
       <div id="hangar-dots"></div>
     </section>
     <nav id="hangar-rail-right" class="hangar-rail" aria-label="Áreas do hangar">
+      <button type="button" id="b-craft"><span class="rail-ico">${catIcon("fabricacao","28px")}</span>Fabricação</button>
+      <button type="button" id="b-lapidation"><span class="rail-ico">${catIcon("lapidacao","28px")}</span>Lapidação</button>
       <button type="button" id="b-biolab"><span class="rail-ico">${catIcon("biolab","28px")}</span>Biolaboratório</button>
       <button type="button" id="b-agroarea"><span class="rail-ico">${catIcon("agroarea","28px")}</span>Agroárea</button>
-      <button type="button" id="b-hangar-looks"><span class="rail-ico">${catIcon("aparencia","28px")}</span>Aparência</button>
-      <button type="button" id="b-pilot"><span class="rail-ico">${catIcon("piloto","28px")}</span>Piloto</button>
     </nav>
   </div>
   <aside id="hangar-panel" class="hide" aria-label="Montagem do mecha">
