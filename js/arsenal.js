@@ -2,6 +2,7 @@
 // dano flutuante crítico. Sem DOM aqui: dá pra testar headless e o
 // game.js só desenha o resultado.
 
+import { catIcon } from "./category-icons.js";
 import { normalizeCrystal, returnCrystals, nextCrystalUid,
   syncCrystalCounts, CRYSTAL_QUALITY_RULE, POTENCY_LETTERS,
   rollPotencyPct } from "./crystals.js";
@@ -402,11 +403,12 @@ export function improvementText(bonusFraction) {
   return pct > 0 ? `+${pct}%` : "";
 }
 
-// Ícone próprio por recurso. Não há sprite de recurso no projeto
-// (sprites/hud só tem botões), então emoji consistente em todo lugar.
+// Ícone próprio por recurso: SVG de categoria escolhido pelo Ygor
+// (game-icons.net); part/relic/planetary ainda sem ícone próprio.
 export const RESOURCE_ICONS = {
-  mat: "📦", crystal: "💎", gland: "🧬", fragment: "📐",
-  part: "🧩", fruit: "🍎", relic: "🏺", planetary: "🪨"
+  mat: catIcon("material"), crystal: catIcon("cristal"), gland: catIcon("glandula"),
+  fragment: catIcon("diagrama"), part: "🧩", fruit: catIcon("fruta"),
+  relic: "🏺", planetary: "🪨"
 };
 
 // A arma cabe na config escolhida? Vale tamanho + tipo de alguma

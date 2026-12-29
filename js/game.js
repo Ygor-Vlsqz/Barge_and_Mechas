@@ -21,6 +21,7 @@ import { checkerTile, FOLIAGE_SHEET } from "./checkerboard.js";
 import { spawnLeaves, updateLeaves, leafAlpha } from "./falling-leaves.js";
 import { lobbyPreloadPaths, phasePreloadPaths, createPreloadQueue } from "./preload.js";
 import { SKILL_ICONS } from "./skill-icons.js";
+import { catIcon } from "./category-icons.js";
 import { spriteUrl } from "./svg-sprites.js";
 import { hasWeapon3D, mountWeapon3D, unmountWeapon3D, mountGland3D, unmountGland3D, mountCrystal3D, unmountCrystal3D, glandBestForItems, weaponBlueprintImage, weaponColorImage } from "./weapon-3d.js";
 import { createTestActions, buildTestPanel } from "./test-mode.js";
@@ -1034,7 +1035,7 @@ function weaponIcon(def) {
   }
   const span = document.createElement("span");
   span.className = "weapon-icon weapon-icon-fallback";
-  span.textContent = def?.kind === "melee" ? "⚔️" : "🔫";
+  span.innerHTML = catIcon(def?.kind === "melee" ? "melee" : "tiro", "22px");
   return span;
 }
 
@@ -1383,7 +1384,7 @@ function crystalBonusLines(crystal) {
   const lines = [];
   try {
     for (const eff of effectivePotencies(c)) {
-      const fx = [["mech", "🤖"], ["ranged", "🔫"], ["melee", "⚔️"]]
+      const fx = [["mech", catIcon("mecha")], ["ranged", catIcon("tiro")], ["melee", catIcon("melee")]]
         .map(([context, ico]) => `${ico} ${potencyText(eff.color, eff.letter, context, eff.quality, eff.pct)}`)
         .filter(line => line.trim().length > 2);
       if (fx.length) lines.push(`${potencyGlyph(eff.letter)} ${fx.join(" · ")}`);
@@ -1488,8 +1489,8 @@ function createCrystalBrowser({ capacity = 0, bonusText = null, onChange = null 
       .filter(Boolean).map(crystalBonusHtml).join("");
     detail.hidden = !detail.innerHTML;
     head.textContent = capacity > 0
-      ? `💎 Cristais disponíveis${filterNote}: ${items.length} — escolha até ${capacity} (${selected.size} escolhido${selected.size === 1 ? "" : "s"})`
-      : `💎 Cristais disponíveis${filterNote}: ${items.length}`;
+      ? `${catIcon("cristal")} Cristais disponíveis${filterNote}: ${items.length} — escolha até ${capacity} (${selected.size} escolhido${selected.size === 1 ? "" : "s"})`
+      : `${catIcon("cristal")} Cristais disponíveis${filterNote}: ${items.length}`;
     list.replaceChildren();
     if (!items.length) {
       const empty = document.createElement("div");
@@ -1586,7 +1587,7 @@ function crystalsSummaryHtml() {
       + `<b>${group.count}×</b> ${CRYSTAL_COLORS[group.color].label} `
       + `${CRYSTAL_QUALITY_LABEL[group.quality]}</span>`;
   }).join("") : `<div class="part-chip">nenhum cristal</div>`;
-  return `<div class="parts-title">💎 Cristais disponíveis</div>`
+  return `<div class="parts-title">${catIcon("cristal")} Cristais disponíveis</div>`
     + `<div class="parts-grid">${chips}</div>`;
 }
 
@@ -1604,8 +1605,8 @@ function planetaryText() {
       + `</div>`;
   };
   return crystalsSummaryHtml()
-    + group("🧬", "Glândulas", vault.glands)
-    + group("🍎", "Frutos", vault.fruits);
+    + group(catIcon("glandula"), "Glândulas", vault.glands)
+    + group(catIcon("fruta"), "Frutos", vault.fruits);
 }
 
 
@@ -1621,7 +1622,7 @@ const fmtCountdown = ms => {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
 const fruitStockChips = () => FRUIT_QUALITIES.map(quality =>
-  `<span class="part-chip">🍎 <b>${vault.fruits[quality] || 0}×</b> ${quality} `
+  `<span class="part-chip">${catIcon("fruta")} <b>${vault.fruits[quality] || 0}×</b> ${quality} `
   + `(Nv.${FRUIT_LEVEL[quality]})</span>`).join("");
 
 let biolabSelectedGlandUid = null;
@@ -1657,7 +1658,7 @@ function renderBiolab() {
     "evoluida-omega": "evoluída Ômega", mutagenica: "mutagênica",
   }[glandForm] || "apática";
   const glandCounts = GLAND_QUALITIES.map(quality =>
-    `<span class="part-chip">🧬 <b>${vault.glands[quality] || 0}×</b> ${GLAND_QUALITY_PLURAL[quality]}</span>`).join("");
+    `<span class="part-chip">${catIcon("glandula")} <b>${vault.glands[quality] || 0}×</b> ${GLAND_QUALITY_PLURAL[quality]}</span>`).join("");
   const byType = glandCountsByType(vault);
   const typeCounts = GLAND_TYPES.map(type =>
     `<span class="part-chip"><b>${byType[type]}×</b> ${GLAND_TYPE_LABEL[type]}</span>`).join("");
@@ -1696,7 +1697,7 @@ function renderBiolab() {
       + `${job.focus ? ` • foco ${escapeHtml(GLAND_FOCUS_LABEL[job.focus] || job.focus)}` : ""}`
       + ` — pronto em <b>${fmtRemaining(job.readyAt - Date.now())}</b></div>`).join("");
     const pct = Math.round(glandBaySpeedBonus(bay) * 100);
-    return `<div class="agro-card"><div class="agro-card-title">🛠️ Baia ${index + 1} `
+    return `<div class="agro-card"><div class="agro-card-title">${catIcon("baia")} Baia ${index + 1} `
       + `• cilindro qualidade ${glandBayQualityOf(bay)}${pct ? ` • ${pct}% mais rápida` : ""}</div>`
       + (jobs || `<div>Baia livre — nenhuma modificação rodando.</div>`) + `</div>`;
   }).join("");
@@ -1718,7 +1719,7 @@ function renderBiolab() {
       + `<span class="gland-grid-name">${escapeHtml(glandLabel(g))}</span>`
       + `<span class="gland-grid-level">Nv.${GLAND_LEVEL[g.quality]}${bayGlandQuality && !fits ? " • qualidade diferente" : ""}</span></button>`;
   }).join("") + `</div>` : `<p class="agro-hint">Nenhuma glândula no cofre.</p>`;
-  const bayHtml = `<div class="parts-title">🛠️ Baias de laboratório (${bays.length}/${GLAND_BAY_MAX})</div>`
+  const bayHtml = `<div class="parts-title">${catIcon("baia")} Baias de laboratório (${bays.length}/${GLAND_BAY_MAX})</div>`
     + `<p class="agro-hint">É na baia que dá pra fazer todos os tipos de modificação nas glândulas. `
     + `Cada baia faz uma coisa por vez; a fila de espera é pilotos − 1 `
     + `(${queueState.pilots} piloto(s): ${queueState.bays} fazendo + ${queueState.waitingCapacity} esperando). `
@@ -1731,9 +1732,9 @@ function renderBiolab() {
     + `<b>${GLAND_BAY_COST.glands} glândulas da mesma qualidade do cilindro</b> `
     + `(qualidade 1 = apáticas, 2 = mutagênicas, 3 = evoluídas). `
     + `Cilindros diferentes valem pelo pior. Pode ter até ${GLAND_BAY_MAX} baias.</div>`
-    + `<div class="parts-title">🧪 Cilindros (${bayBuildSelection.cylinders.size}/${GLAND_BAY_COST.cylinders})</div>`
+    + `<div class="parts-title">${catIcon("cilindro")} Cilindros (${bayBuildSelection.cylinders.size}/${GLAND_BAY_COST.cylinders})</div>`
     + cylPicker
-    + `<div class="parts-title">🧬 Glândulas (${bayBuildSelection.glands.size}/${GLAND_BAY_COST.glands})`
+    + `<div class="parts-title">${catIcon("glandula")} Glândulas (${bayBuildSelection.glands.size}/${GLAND_BAY_COST.glands})`
     + `${bayGlandQuality ? ` — ${GLAND_QUALITY_PLURAL[bayGlandQuality]}` : " — escolha os cilindros primeiro"}</div>`
     + glandPicker
     + (bayQuality ? `<div class="agro-hint">Baia resultante: qualidade ${bayQuality}`
@@ -1745,7 +1746,7 @@ function renderBiolab() {
       : bayCheck.reason === "glandula-qualidade-diferente"
         ? `<div class="agro-hint">⚠️ As glândulas têm que ser ${GLAND_QUALITY_PLURAL[bayGlandQuality]} (mesma qualidade do pior cilindro).</div>` : "")
     + `<button type="button" class="agro-btn" data-biolab-build-bay ${bayCheck.ok ? "" : "disabled"}>`
-    + `🛠️ Construir baia com os escolhidos</button></div>`;
+    + `${catIcon("baia")} Construir baia com os escolhidos</button></div>`;
   // Lista das peças do cofre, selecionável: tocar escolhe e a forma
   // 3D + as ações seguem a escolhida.
   const visibleItems = items.filter(gland =>
@@ -1759,7 +1760,7 @@ function renderBiolab() {
     `<button type="button" class="gland-grid-cell${gland.uid === biolabSelectedGlandUid ? " gland-grid-selected" : ""}" `
     + `data-biolab-gland="${escapeHtml(gland.uid)}" aria-pressed="${gland.uid === biolabSelectedGlandUid}" `
     + `aria-label="${escapeHtml(glandLabel(gland))}">`
-    + `<span class="gland-grid-icon">🧬</span>`
+    + `<span class="gland-grid-icon">${catIcon("glandula","20px")}</span>`
     + `<span class="gland-grid-name">${escapeHtml(glandLabel(gland))}</span>`
     + `<span class="gland-grid-level">Nv.${GLAND_LEVEL[gland.quality]}`
     + `${gland.focus ? ` • ${escapeHtml(GLAND_FOCUS_LABEL[gland.focus] || gland.focus)}` : ""}`
@@ -1774,10 +1775,10 @@ function renderBiolab() {
       "mesmo-tipo": `${mechType} já tem 2 glândulas ${GLAND_TYPE_LABEL[selected.type]}s (máximo do mesmo tipo).`,
     }[applyCheck.reason] || "";
     const upgrade = glandUpgradeState(vault, selected.uid);
-    actionsHtml = `<div class="parts-title">🧬 ${escapeHtml(glandLabel(selected))}</div>`
+    actionsHtml = `<div class="parts-title">${catIcon("glandula")} ${escapeHtml(glandLabel(selected))}</div>`
       + `<div class="agro-card"><div class="agro-card-title">Ações nesta glândula</div>`
       + `<button type="button" class="agro-btn" data-biolab-apply ${applyCheck.ok ? "" : "disabled"}>`
-      + `🤖 Aplicar no ${escapeHtml(mechType)}<span>${escapeHtml(applyReason
+      + `${catIcon("mecha")} Aplicar no ${escapeHtml(mechType)}<span>${escapeHtml(applyReason
         || `Entra no mecha escolhido e soma o bônus dela. ${mechType}: ${mechGlandsOf(vault, mechType).length}/${glandCapacityForMech(mech)} glândulas.`)}</span></button>`
       + (upgrade ? (upgrade.blocked
         ? `<button type="button" class="agro-btn" disabled>${escapeHtml(upgrade.label)}`
@@ -1799,10 +1800,10 @@ function renderBiolab() {
     .filter(job => job.kind === "gland-removal" && job.targetId === mechType)
     .map(job => job.glandUid));
   const appliedHtml = applied.length
-    ? `<div class="parts-title">🤖 No ${escapeHtml(mechType)} (${applied.length}/${glandCapacityForMech(mech)})</div>`
+    ? `<div class="parts-title">${catIcon("mecha")} No ${escapeHtml(mechType)} (${applied.length}/${glandCapacityForMech(mech)})</div>`
       + applied.map(gland => {
           const death = Math.round((GLAND_REMOVAL_DEATH_CHANCE[gland.quality] || 0) * 100);
-          return `<div class="agro-card"><div class="agro-card-title">🧬 ${escapeHtml(glandLabel(gland))}</div>`
+          return `<div class="agro-card"><div class="agro-card-title">${catIcon("glandula")} ${escapeHtml(glandLabel(gland))}</div>`
             + (removing.has(gland.uid)
               ? `<div>⏳ Tirando… volta pra cá quando a hora passar.</div>`
               : `<button type="button" class="agro-btn" data-biolab-remove="${escapeHtml(gland.uid)}">`
@@ -1814,10 +1815,10 @@ function renderBiolab() {
     `<div class="biolab-layout">`
     + `<div class="gland-3d-stage" id="biolab-gland-stage" role="img" `
     + `aria-label="Glândula ${glandFormLabel} girando e pulsando">`
-    + `<span class="gland-3d-fallback">🧬</span></div>`
+    + `<span class="gland-3d-fallback">${catIcon("glandula","64px")}</span></div>`
     + `<div class="biolab-content">`
     + bayHtml
-    + `<div class="parts-title">🧬 Suas glândulas (${visibleItems.length} de ${items.length}) — toque pra ver em 3D</div>`
+    + `<div class="parts-title">${catIcon("glandula")} Suas glândulas (${visibleItems.length} de ${items.length}) — toque pra ver em 3D</div>`
     + `<div class="filter-bar">
         <input type="search" id="biolab-filter-query" placeholder="🔎 Buscar glândula…" value="${escapeHtml(biolabFilter.query)}" aria-label="Buscar glândula">
         <select id="biolab-filter-type" aria-label="Filtrar por tipo"><option value="">🧬 Todos os tipos</option>${GLAND_TYPES.map(t => `<option value="${t}"${biolabFilter.type === t ? " selected" : ""}>${GLAND_TYPE_LABEL[t]}</option>`).join("")}</select>
@@ -1827,9 +1828,9 @@ function renderBiolab() {
       </div>`
     + `<div class="gland-grid">${pieceList}</div>`
     + actionsHtml + appliedHtml
-    + `<div class="parts-title">🧬 Por qualidade</div>`
+    + `<div class="parts-title">${catIcon("glandula")} Por qualidade</div>`
     + `<div class="parts-grid">${glandCounts}</div>`
-    + `<div class="parts-title">🧬 Por tipo</div>`
+    + `<div class="parts-title">${catIcon("glandula")} Por tipo</div>`
     + `<div class="parts-grid">${typeCounts}</div>`
     + `</div></div>`;
   for (const [id, key] of [["biolab-filter-type", "type"],
@@ -1928,7 +1929,7 @@ function renderBiolab() {
   if (stage) queueMicrotask(() => {
     if ($("biolab").classList.contains("hide") || !stage.isConnected) return;
     mountGland3D(stage, glandForm,
-      () => { stage.innerHTML = `<span class="gland-3d-fallback">🧬</span>`; },
+      () => { stage.innerHTML = `<span class="gland-3d-fallback">${catIcon("glandula","64px")}</span>`; },
       glandBest.type);
   });
 }
@@ -1965,7 +1966,7 @@ function renderAgroarea() {
               agroUpgradeChance(area, quality, now).chance * 100);
             return `<button type="button" class="agro-btn" data-agro-plant="${area.uid}" `
               + `data-agro-quality="${quality}" ${(vault.fruits[quality] || 0) > 0 ? "" : "disabled"}>`
-              + `🍎 Plantar ${quality} Nv.${FRUIT_LEVEL[quality]} (tem ${vault.fruits[quality] || 0})`
+              + `${catIcon("fruta")} Plantar ${quality} Nv.${FRUIT_LEVEL[quality]} (tem ${vault.fruits[quality] || 0})`
               + `${preferred ? " ⭐ bioma certo: colhe o dobro" : ""} • ${chance}% de subir de nível</button>`;
           }).join("")
         + `<div class="agro-hint">⭐ Cada fruto prefere um bioma: `
@@ -1976,23 +1977,23 @@ function renderAgroarea() {
       const { chance, preferred, fertilized } = agroUpgradeChance(area, quality, now);
       const grown = Math.min(1, Math.max(0,
         (now - area.crop.plantedAt) / Math.max(1, area.crop.readyAt - area.crop.plantedAt)));
-      body = `<div>🍎 Fruto ${quality} Nv.${FRUIT_LEVEL[quality]}`
+      body = `<div>${catIcon("fruta")} Fruto ${quality} Nv.${FRUIT_LEVEL[quality]}`
         + `${preferred ? " ⭐ no bioma certo (colhe o dobro)" : ""}</div>`
         + (state === "pronta"
-          ? `<div class="agro-ready">🌾 Pronto pra colher! ${Math.round(chance * 100)}% de cada fruto subir de nível${fertilized ? " (fertilizante ativo)" : ""}</div>`
-            + `<button type="button" class="agro-btn agro-harvest" data-agro-harvest="${area.uid}">🌾 Colher</button>`
+          ? `<div class="agro-ready">${catIcon("cultivo")} Pronto pra colher! ${Math.round(chance * 100)}% de cada fruto subir de nível${fertilized ? " (fertilizante ativo)" : ""}</div>`
+            + `<button type="button" class="agro-btn agro-harvest" data-agro-harvest="${area.uid}">${catIcon("cultivo")} Colher</button>`
           : `<div>🌱 Crescendo… pronto em <b data-agro-countdown="${area.crop.readyAt}">${fmtCountdown(msLeft)}</b></div>`
             + `<div class="agro-progress"><span style="width:${Math.round(grown * 100)}%"></span></div>`)
         + (fertilizerActive(area, now)
           ? `<button type="button" class="agro-btn" disabled data-agro-countdown="${area.fertilizerUntil}" data-agro-countdown-prefix="🧪 Fertilizante ativo: +${Math.round((area.fertilizerBonus || 0.05) * 100)}% por mais ">🧪 Fertilizante ativo: +${Math.round((area.fertilizerBonus || 0.05) * 100)}% por mais ${fmtCountdown(area.fertilizerUntil - now)}</button>`
           : `<button type="button" class="agro-btn" data-agro-fertilize="${area.uid}" `
             + `${(vault.fertilizers || 0) > 0 ? "" : "disabled"}>`
-            + `🧪 Usar fertilizante (+5% por 5min) • tem ${vault.fertilizers || 0}</button>`
+            + `${catIcon("fertilizante")} Usar fertilizante (+5% por 5min) • tem ${vault.fertilizers || 0}</button>`
             + `<button type="button" class="agro-btn" data-agro-fertilize-plus="${area.uid}" `
             + `${(vault.fertilizersPlus || 0) > 0 ? "" : "disabled"}>`
-            + `✨ Usar fertilizante potencializado (+10% por 5min) • tem ${vault.fertilizersPlus || 0}</button>`);
+            + `${catIcon("fertilizante")} Usar fertilizante potencializado (+10% por 5min) • tem ${vault.fertilizersPlus || 0}</button>`);
     }
-    return `<div class="agro-card"><div class="agro-card-title">🌱 ${escapeHtml(areaTitle(area, index))}</div>${body}</div>`;
+    return `<div class="agro-card"><div class="agro-card-title">${catIcon("cultivo")} ${escapeHtml(areaTitle(area, index))}</div>${body}</div>`;
   }).join("");
   const full = areas.length >= AGRO_MAX_AREAS;
   const createButtons = Object.keys(BIOMES).map(biome => {
@@ -2008,7 +2009,7 @@ function renderAgroarea() {
     if (biomeMat < AGRO_AREA_COST.biomeMat)
       falta.push(`${AGRO_AREA_COST.biomeMat - biomeMat} de material de ${biomeName(biome)}`);
     return `<button type="button" class="agro-btn agro-create" data-agro-create="${biome}" `
-      + `${check.ok ? "" : "disabled"}>🌱 Criar área de ${escapeHtml(biomeName(biome))}`
+      + `${check.ok ? "" : "disabled"}>${catIcon("cultivo")} Criar área de ${escapeHtml(biomeName(biome))}`
       + `<span>🪨 material de ${escapeHtml(biomeName(biome))}: você tem ${biomeMat} de ${AGRO_AREA_COST.biomeMat}</span>`
       + (check.ok ? `<span>✅ Dá pra criar agora</span>`
         : falta.length ? `<span>❌ Falta: ${escapeHtml(falta.join(" + "))}</span>` : "")
@@ -2041,10 +2042,10 @@ function renderAgroarea() {
     + `<p class="agro-hint">Extrato usa fruto, então a bancada fica aqui na Agroárea. `
     + `Receita: ${EXTRACT_COST_MAT} Mat + 1 fruto — perfeito faz o base, raro faz o puro.</p>`
     + `<div class="agro-grid">${extractCards}</div>`
-    + `<div class="parts-title">🍎 Frutos e fertilizantes</div>`
+    + `<div class="parts-title">${catIcon("fruta")} Frutos e fertilizantes</div>`
     + `<div class="parts-grid">${fruitStockChips()}`
-    + `<span class="part-chip">🧪 <b>${vault.fertilizers || 0}×</b> fertilizantes</span>`
-    + `<span class="part-chip">✨ <b>${vault.fertilizersPlus || 0}×</b> fertilizantes potencializados</span></div>`
+    + `<span class="part-chip">${catIcon("fertilizante")} <b>${vault.fertilizers || 0}×</b> fertilizantes</span>`
+    + `<span class="part-chip">${catIcon("fertilizante")} <b>${vault.fertilizersPlus || 0}×</b> fertilizantes potencializados</span></div>`
     + `<button type="button" class="agro-btn" data-agro-destroy-perfect `
     + `${(vault.fruits.perfeito || 0) > 0 ? "" : "disabled"}>`
     + `♻️ Destruir 1 fruto perfeito → ${FERTILIZER_PER_PERFECT_FRUIT} fertilizantes</button>`
@@ -2052,7 +2053,7 @@ function renderAgroarea() {
     + `${(vault.fruits.raro || 0) > 0 ? "" : "disabled"}>`
     + `♻️ Destruir 1 fruto raro → ${FERTILIZER_PLUS_PER_RARE_FRUIT} fertilizantes potencializados</button>`
     + `<p class="agro-hint">Fertilizante soma +5% na chance por 5 minutos; o potencializado (de fruto raro) soma +10% — mais frutos ou frutos melhores, conforme o plantado.</p>`
-    + `<div class="parts-title">🌱 Suas áreas (${visibleAreas.length} de ${areas.length}/${AGRO_MAX_AREAS})</div>`
+    + `<div class="parts-title">${catIcon("cultivo")} Suas áreas (${visibleAreas.length} de ${areas.length}/${AGRO_MAX_AREAS})</div>`
     + `<div class="filter-bar">
         <input type="search" id="agro-filter-query" placeholder="🔎 Buscar área/bioma…" value="${escapeHtml(agroFilter.query)}" aria-label="Buscar área">
         <select id="agro-filter-biome" aria-label="Filtrar por bioma"><option value="">🌍 Todos os biomas</option>${Object.keys(BIOMES).map(b => `<option value="${b}"${agroFilter.biome === b ? " selected" : ""}>${escapeHtml(biomeName(b))}</option>`).join("")}</select>
@@ -2062,7 +2063,7 @@ function renderAgroarea() {
     + (areas.length ? (visibleAreas.length ? `<div class="agro-grid">${areaCards}</div>`
         : `<p>Nenhuma área com esses filtros.</p>`)
       : `<p>Nenhuma área ainda. Crie a primeira aqui embaixo.</p>`)
-    + `<div class="parts-title">➕ Criar área de cultivo</div>`
+    + `<div class="parts-title">${catIcon("cultivo")} Criar área de cultivo</div>`
     + `<p>Cada área custa <b>${AGRO_AREA_COST.rottenFruits} frutos podres</b> (você tem ${vault.fruits.podre || 0}) `
     + `+ <b>${AGRO_AREA_COST.genericMat} Mat</b> (você tem ${vault.mat}) `
     + `+ <b>${AGRO_AREA_COST.biomeMat} de material do bioma</b> da área. `
@@ -2634,7 +2635,7 @@ function crystalPickerDetails(capacity, bonusText, onChange = null) {
   const details = document.createElement("details");
   details.className = "crystal-picks";
   const summary = document.createElement("summary");
-  summary.textContent = `💎 Escolher cristais (até ${capacity})`;
+  summary.innerHTML = `${catIcon("cristal")} Escolher cristais (até ${capacity})`;
   const picker = createCrystalBrowser({ capacity, bonusText, onChange });
   details.append(summary, picker.el);
   return { details, picker };
@@ -2650,7 +2651,7 @@ function renderCraft() {
     + resChip(RESOURCE_ICONS.gland, "glândulas", ingredientCount(vault.glands, GLAND_Q))
     + resChip(RESOURCE_ICONS.fragment, "fragmentos", fragmentsText(vault.diagFragments, vault.wildDiag))
     + resChip("⏩", "acelerar", "1000 Mat = -1h")
-    + resChip("💎", "áspero sem modificação", "-30min numa fila")
+    + resChip(catIcon("cristal"), "áspero sem modificação", "-30min numa fila")
     + `</span>`;
   queue.replaceChildren();
   if (!vault.craftQueue.length) queue.textContent = "Nenhuma fabricação em andamento.";
@@ -3418,7 +3419,7 @@ function renderHangarPanel() {
   const loadouts = mechLoadouts(mechType);
   body.replaceChildren();
   const title = document.createElement("h2");
-  title.textContent = `🛠️ Montagem — ${mech.name}`;
+  title.innerHTML = `${catIcon("montagem","22px")} Montagem — ${escapeHtml(mech.name)}`;
   const sub = document.createElement("p");
   sub.className = "hangar-panel-sub";
   sub.textContent = `Nível ${prog.level}/10 • toque numa arma pra ver os cristais dela`;
@@ -3540,7 +3541,7 @@ function renderHangarPanel() {
   });
   const openVault = document.createElement("button");
   openVault.type = "button"; openVault.className = "hangar-big";
-  openVault.textContent = "🧰 Abrir o Cofre";
+  openVault.innerHTML = `${catIcon("cofre","20px")} Abrir o Cofre`;
   openVault.onclick = () => $("b-vault")?.click();
   body.append(openVault);
 }
@@ -3581,7 +3582,7 @@ function renderPilotPanel() {
   normalizeLapidationVault(vault);
   body.replaceChildren();
   const title = document.createElement("h2");
-  title.textContent = "🔫 Piloto";
+  title.innerHTML = `${catIcon("piloto","22px")} Piloto`;
   const sub = document.createElement("p");
   sub.className = "hangar-panel-sub";
   sub.textContent = "A pistola que você usa a pé, fora do mecha.";
@@ -3951,9 +3952,9 @@ function renderLapidation() {
   const equippedCrystals = [];
   for (const [mechType, list] of Object.entries(vault.mechCrystals || {}))
     for (const raw of list || [])
-      equippedCrystals.push({ ...normalizeCrystal(raw, vault), hostIcon: "🤖",
+      equippedCrystals.push({ ...normalizeCrystal(raw, vault), hostIcon: catIcon("mecha","16px"),
         hostContext: "mech",
-        hostLabel: `🤖 no ${MECHS[mechType]?.name || mechType}` });
+        hostLabel: `no ${MECHS[mechType]?.name || mechType}` });
   for (const [weaponId, copies] of Object.entries(vault.weaponCopies || {}))
     for (const copy of copies || [])
       for (const raw of copy.crystals || []) {
@@ -3963,10 +3964,10 @@ function renderLapidation() {
           ? "melee" : "ranged";
         equippedCrystals.push({ ...normalizeCrystal(raw, vault),
           hostContext,
-          hostIcon: noPiloto ? "🧑" : hostContext === "melee" ? "⚔️" : "🔫",
+          hostIcon: noPiloto ? catIcon("piloto","16px") : hostContext === "melee" ? catIcon("melee","16px") : catIcon("tiro","16px"),
           hostLabel: noPiloto
-            ? `🧑 na pistola do piloto (${Wep.WEAPONS[weaponId]?.name || weaponId})`
-            : `${hostContext === "melee" ? "⚔️" : "🔫"} na ${Wep.WEAPONS[weaponId]?.name || weaponId}` });
+            ? `na pistola do piloto (${Wep.WEAPONS[weaponId]?.name || weaponId})`
+            : `na ${Wep.WEAPONS[weaponId]?.name || weaponId}` });
       }
   const equippedUids = new Set(equippedCrystals.map(c => c.uid));
   const lapFilter = c =>
@@ -4145,8 +4146,8 @@ function renderLapidation() {
     });
     const contextButtons = crystal.hostContext ? "" : `
       <div class="lap-contexts" role="group" aria-label="Ver efeito onde">
-        ${[["mech", "🤖", "Mecha"], ["ranged", "🔫", "Tiro"],
-           ["melee", "⚔️", "Branca"]].map(([context, ico, label]) =>
+        ${[["mech", catIcon("mecha","20px"), "Mecha"], ["ranged", catIcon("tiro","20px"), "Tiro"],
+           ["melee", catIcon("melee","20px"), "Branca"]].map(([context, ico, label]) =>
           `<button type="button" class="lap-context${detailContext === context ? " sel" : ""}" `
           + `data-lap-detail-context="${context}" aria-pressed="${detailContext === context}" `
           + `title="Ver no ${label.toLocaleLowerCase("pt-BR")}">${ico}<span>${label}</span></button>`).join("")}
@@ -5468,14 +5469,14 @@ function buildUI() {
   <div class="box hangar-box">
   <div id="hangar-top">
     <input id="in-name" placeholder="Seu nome" maxlength="12">
-    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Diagramas">📐 <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">💎 <b id="v-crystals"></b></span> <span class="res-chip" title="Frutos">🍎 <b id="v-fruits"></b></span> <span class="res-chip" title="Glândulas">🧬 <b id="v-glands"></b></span></div>
+    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Diagramas">${catIcon("diagrama")} <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">${catIcon("cristal")} <b id="v-crystals"></b> cristais</span> <span class="res-chip" title="Frutos">${catIcon("fruta")} <b id="v-fruits"></b> frutos</span> <span class="res-chip" title="Glândulas">${catIcon("glandula")} <b id="v-glands"></b> glândulas</span></div>
   </div>
   <div id="hangar-main">
     <nav id="hangar-rail" class="hangar-rail" aria-label="Áreas do hangar">
-      <button type="button" id="b-hangar-configs"><span class="rail-ico">🛠️</span>Montagem</button>
-      <button type="button" id="b-vault"><span class="rail-ico">🧰</span>Cofre</button>
-      <button type="button" id="b-craft"><span class="rail-ico">🏭</span>Fabricação</button>
-      <button type="button" id="b-lapidation"><span class="rail-ico">💎</span>Lapidação</button>
+      <button type="button" id="b-hangar-configs"><span class="rail-ico">${catIcon("montagem","28px")}</span>Montagem</button>
+      <button type="button" id="b-vault"><span class="rail-ico">${catIcon("cofre","28px")}</span>Cofre</button>
+      <button type="button" id="b-craft"><span class="rail-ico">${catIcon("fabricacao","28px")}</span>Fabricação</button>
+      <button type="button" id="b-lapidation"><span class="rail-ico">${catIcon("lapidacao","28px")}</span>Lapidação</button>
     </nav>
     <section id="hangar-stage" aria-label="Hangar do mecha">
       <div id="hangar-hint">Toque no mecha pra ver as configurações</div>
@@ -5501,10 +5502,10 @@ function buildUI() {
       <div id="hangar-dots"></div>
     </section>
     <nav id="hangar-rail-right" class="hangar-rail" aria-label="Áreas do hangar">
-      <button type="button" id="b-biolab"><span class="rail-ico">🧬</span>Biolaboratório</button>
-      <button type="button" id="b-agroarea"><span class="rail-ico">🌱</span>Agroárea</button>
-      <button type="button" id="b-hangar-looks"><span class="rail-ico">🎨</span>Aparência</button>
-      <button type="button" id="b-pilot"><span class="rail-ico">🔫</span>Piloto</button>
+      <button type="button" id="b-biolab"><span class="rail-ico">${catIcon("biolab","28px")}</span>Biolaboratório</button>
+      <button type="button" id="b-agroarea"><span class="rail-ico">${catIcon("agroarea","28px")}</span>Agroárea</button>
+      <button type="button" id="b-hangar-looks"><span class="rail-ico">${catIcon("aparencia","28px")}</span>Aparência</button>
+      <button type="button" id="b-pilot"><span class="rail-ico">${catIcon("piloto","28px")}</span>Piloto</button>
     </nav>
   </div>
   <aside id="hangar-panel" class="hide" aria-label="Montagem do mecha">
@@ -5519,7 +5520,7 @@ function buildUI() {
   </aside>
   <aside id="hangar-looks" class="hide" aria-label="Aparência">
     <div class="hangar-panel-head"><button type="button" id="looks-panel-close" aria-label="Voltar">← Voltar</button></div>
-    <h2>🎨 Aparência</h2>
+    <h2>${catIcon("aparencia","24px")} Aparência</h2>
     <p class="hangar-panel-sub" id="looks-mech-name"></p>
     ${$("tpl-mech-paint")?.innerHTML ?? ""}
     <fieldset id="pilot-looks">
@@ -5555,7 +5556,7 @@ function buildUI() {
     </select>
     <label><input type="checkbox" id="chk-dev"> Mostrar opções Dev/Debug</label>
   </details>
-  <button type="button" id="b-about" title="Sobre o jogo">Mecha Barge v${GAME_VERSION} ℹ️</button>
+  <button type="button" id="b-about" title="Sobre o jogo">Mecha Barge v${GAME_VERSION}</button>
 </div></div>
 <div id="mode-select" class="ov hide"><div class="box">
   <h2>🎮 Escolher modo</h2>
@@ -5614,7 +5615,7 @@ function buildUI() {
   <h3 style="margin:6px 0 0">Créditos</h3>
   <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px">
     <li>Gráficos: <a href="https://kenney.nl" target="_blank" rel="noopener" style="color:#7dd3fc">Kenney</a> (kenney.nl)</li>
-    <li>Ícones das habilidades: <a href="https://game-icons.net" target="_blank" rel="noopener" style="color:#7dd3fc">game-icons.net</a> — Lorc, Delapouite e Skoll (CC BY 3.0)</li>
+    <li>Ícones das habilidades e categorias: <a href="https://game-icons.net" target="_blank" rel="noopener" style="color:#7dd3fc">game-icons.net</a> — Lorc, Delapouite, Skoll e Caro Asercion (CC BY 3.0)</li>
     <li>Efeitos sonoros: arquivos de som do projeto e sons gerados no próprio jogo</li>
   </ul>
   <div class="menu-foot"><button id="b-about-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="sobre" aria-label="Ajuda: Sobre">?</button></div>
@@ -5636,7 +5637,7 @@ function buildUI() {
   </div>
 </div></div>
 <div id="vault" class="ov hide"><div class="box wide">
-  <h2>🧰 Cofre</h2>
+  <h2>${catIcon("cofre","24px")} Cofre</h2>
   <p id="vault-info"></p>
   <div class="row">
     <select id="vault-filter-size">
@@ -5659,7 +5660,7 @@ function buildUI() {
   <div class="menu-foot"><button id="b-vault-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="arsenal" aria-label="Ajuda: Inventário / Arsenal">?</button></div>
 </div></div>
 <div id="craft" class="ov hide"><div class="box wide">
-  <h2>🛠️ Área de Fabricação</h2>
+  <h2>${catIcon("fabricacao","24px")} Área de Fabricação</h2>
   <p id="craft-info"></p>
   <h3>Em andamento</h3>
   <div id="craft-queue"></div>
@@ -5683,17 +5684,17 @@ function buildUI() {
   <div class="menu-foot"><button id="b-craft-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="fabricacao" aria-label="Ajuda: Fabricação">?</button></div>
 </div></div>
 <div id="lapidation" class="ov hide"><div class="box wide">
-  <h2>💎 Lapidação</h2>
+  <h2>${catIcon("lapidacao","24px")} Lapidação</h2>
   <div id="lap-body"></div>
   <div class="menu-foot"><button id="b-lapidation-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="lapidacao" aria-label="Ajuda: Lapidação">?</button></div>
 </div></div>
 <div id="biolab" class="ov hide"><div class="box wide">
-  <h2>🧬 Biolaboratório</h2>
+  <h2>${catIcon("biolab","24px")} Biolaboratório</h2>
   <div id="biolab-body"></div>
   <div class="menu-foot"><button id="b-biolab-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="biolaboratorio" aria-label="Ajuda: Biolaboratório">?</button></div>
 </div></div>
 <div id="agroarea" class="ov hide"><div class="box wide">
-  <h2>🌱 Agroárea</h2>
+  <h2>${catIcon("agroarea","24px")} Agroárea</h2>
   <div id="agroarea-body"></div>
   <div class="menu-foot"><button id="b-agroarea-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="agroarea" aria-label="Ajuda: Agroárea">?</button></div>
 </div></div>
