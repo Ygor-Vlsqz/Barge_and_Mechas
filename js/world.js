@@ -4853,15 +4853,25 @@ export function pack(ctx) {
       weapons: activeWeapons(player).map(w => {
         const def = ctx.Wep?.WEAPONS[w.id];
         const reloadTotal = w.reloadTotal || def?.reloadTime || 0;
+        // Fração da máscara radial do HUD durante a recarga: parte das
+        // balas que já estavam no pente e enche até o cheio — não zera
+        // ao clicar (parecia que a arma tinha descarregado, Ygor
+        // 2026-12-28). Bullet/belt repõem bala a bala: a fração é o
+        // pente enchendo, não o ciclo de cada bala girando.
+        const mag = Math.max(1, w.maxAmmo || def?.magSize || 1);
+        const ammoFrac = Math.max(0, Math.min(1, (w.ammo || 0) / mag));
+        const step = reloadTotal > 0
+          ? Math.max(0, Math.min(1, (w.reloadProgress || 0) / reloadTotal))
+          : 0;
+        const reloadFrac = def?.reloadType === "magazine"
+          ? ammoFrac + (1 - ammoFrac) * step
+          : Math.min(1, ammoFrac + step / mag);
         return {
           id: w.id,
           ammo: w.ammo,
           maxAmmo: w.maxAmmo,
           reloading: w.reloading,
-          // 0..1 do progresso da recarga, pra máscara radial do HUD encher.
-          reloadFrac: reloadTotal > 0
-            ? Math.max(0, Math.min(1, (w.reloadProgress || 0) / reloadTotal))
-            : 0
+          reloadFrac
         };
       }),
       loadouts: (player.loadouts || []).map(loadout => loadout.map((w, at) => ({ id: w.id, slot: Number.isInteger(w.slotIndex) ? w.slotIndex : at }))),
