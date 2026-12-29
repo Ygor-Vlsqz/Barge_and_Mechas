@@ -32,7 +32,7 @@ const CFG = {
     fire:     { shape: "button_circle",                                                      icon: "icon_crosshair",      key: "LMB",    codes: [],                   hold: true,  group: "combat" },
     // Ataque pesado melee: botão direito do mouse ou segurar F no
     // modo corpo a corpo (mais lento, +dano). Clicar aqui também vale.
-    heavy:    { shape: "button_circle",                                                      label: "🔨",                key: "RMB/F",  codes: [],                   hold: true,  group: "combat" },
+    heavy:    { shape: "button_circle",                                                      label: "🔨",                key: "RMB",  codes: [],                   hold: true,  group: "combat" },
     special1: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_burst",          key: "1",      codes: ["Digit1"],           hold: true,  group: "combat" },
     special2: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_fire",           key: "2",      codes: ["Digit2"],           hold: true,  group: "combat" },
     special3: { shape: "button_bean",         highlight: "button_bean_highlight",            icon: "icon_star",           key: "3",      codes: ["Digit3"],           hold: true,  group: "combat" },
@@ -68,7 +68,7 @@ const CSS = `
   display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:transform 0.08s ease,filter 0.12s ease}
 #phud .ph:hover{filter:brightness(1.1)}
 #phud .ph .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;
-  transform:translate(-50%,-50%) var(--icon-extra,none) scale(var(--icon-scale,1));pointer-events:none;
+  transform:translate(-50%,-50%) var(--icon-extra,translate(0,0)) scale(var(--icon-scale,1));pointer-events:none;
   background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
 #phud .ph .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top,rgba(20,20,30,0.84),rgba(20,20,30,0.55))}
@@ -280,7 +280,7 @@ function build() {
       els.melee.title = "Modo corpo a corpo (V). No melee: LMB ataque normal, RMB ou F ataque pesado (+dano, mais lento)";
     }
     if (name === "heavy" && els.heavy)
-      els.heavy.title = "Ataque pesado do corpo a corpo: botão direito do mouse ou segurar F (mais lento, +dano)";
+      els.heavy.title = "Ataque pesado, só no modo corpo a corpo (V): botão direito do mouse, ou segurar F já no melee (fora dele F entra/sai do mecha). Mais lento, +dano.";
     lastGroup = cfg.group;
   }
 

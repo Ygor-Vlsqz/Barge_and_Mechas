@@ -286,7 +286,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
       energy: baseStats.energy || 150, maxEnergy: baseStats.energy || 150,
       skillRepeat: { last: 0, count: 0 }, prevSkill: {}, skillSeq: 0, lastSkill: 0,
       pendingDiagrams: [], craftQueue: [],
-      tow: [], towMechId: null,
+      tow: [], towMechId: null, autoPickup: true,
       captured: null,
       dash: 0,
       input: {},
@@ -572,8 +572,13 @@ function spawnBloodSplats(ctx, enemy, count) {
 
     G.splats.push({
       id: G.nid++,
-      x: enemy.x + Math.cos(offsetA) * offsetR,
-      y: enemy.y + Math.sin(offsetA) * offsetR,
+      // Sangue no tile embaixo do inimigo (Ygor 2026-12-28): o
+      // deslocamento não cruza pro tile da frente, senão a profundidade
+      // passa a do inimigo e o splat desenha POR CIMA dele.
+      x: Math.min(Math.floor(enemy.x) + 0.88,
+        Math.max(Math.floor(enemy.x) + 0.12, enemy.x + Math.cos(offsetA) * offsetR)),
+      y: Math.min(Math.floor(enemy.y) + 0.88,
+        Math.max(Math.floor(enemy.y) + 0.12, enemy.y + Math.sin(offsetA) * offsetR)),
       z: groundZ,
       sprite: `sprites/effects/Splats/splat ${seriesName} (${frame}).png`,
       color: enemy.bleedColor || "#cc0000",
@@ -1206,13 +1211,20 @@ function updatePlayer(ctx, player, dt) {
     }
   }
 
-  // Coletar carcaça: toque pega uma; SEGURAR o botão/tecla (pickupHeld)
-  // mantém a coleta ativa e pega as disponíveis no alcance em sequência,
-  // uma por vez a cada PICKUP_HOLD_INTERVAL, até soltar ou acabar as do
-  // alcance (Ygor 2026-12-25). Mesmo alcance/limite/troca do toque.
-  if (inMecha && (input.pickup || input.pickupHeld)) {
+  // Coleta automática de carcaças (Ygor 2026-12-28): passar por cima
+  // pega, uma por vez a cada PICKUP_HOLD_INTERVAL; Q (pickup) liga e
+  // desliga. Segurar o botão (pickupHeld) continua coletando no alcance
+  // maior mesmo com a automática desligada. E (drop) solta, como antes.
+  if (inMecha && input.pickup) {
+    player.autoPickup = player.autoPickup === false;
+    fx(player.x, player.y,
+      player.autoPickup ? "🧲 Coleta automática ligada" : "🧲 Coleta automática desligada",
+      player.autoPickup ? "#6ee7b7" : "#fbbf24");
+  }
+  const autoPickup = inMecha && player.autoPickup !== false;
+  if (inMecha && (autoPickup || input.pickupHeld)) {
     player.pickupHoldT = (player.pickupHoldT || 0) - dt;
-    if (input.pickup || player.pickupHoldT <= 0) {
+    if (player.pickupHoldT <= 0) {
       player.pickupHoldT = PICKUP_HOLD_INTERVAL;
       // Teto de coleta = dobro da capacidade (sobrecarga, Ygor
       // 2026-12-28); a troca automática só entra lotado no dobro.
@@ -1222,9 +1234,13 @@ function updatePlayer(ctx, player, dt) {
       // Coleta prioriza a carcaça de maior valor ao alcance (empate: a mais
       // perto). Lotado, troca automática: se a nova valer mais que a carregada
       // de menor valor, a menor sai (fica onde está) e a nova entra.
+      // Automática só ao passar por cima (pegada do mecha + folga);
+      // segurar alcança 2,5, como antes.
+      const pickupRadius = input.pickupHeld
+        ? 2.5 : mechTilesOf(ctx, player) / 2 + 0.6;
       const candidate = G.carcasses
         .filter(item => !item.by
-          && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < 2.5)
+          && Math.hypot(item.x - activeActor.x, item.y - activeActor.y) < pickupRadius)
         .sort((a, b) => carcassValue(b) - carcassValue(a)
           || Math.hypot(a.x - activeActor.x, a.y - activeActor.y)
             - Math.hypot(b.x - activeActor.x, b.y - activeActor.y))[0];
@@ -1289,7 +1305,7 @@ function updatePlayer(ctx, player, dt) {
   // na barcaça do dono, volta a funcionar com HP cheio e o dono entra
   // de novo. Soltar (drop) desengata. Posição/wreck já vão no pack,
   // então o cliente vê o reboque sem formato novo.
-  if (inMecha && !player.towMechId && (input.pickup || input.pickupHeld)) {
+  if (inMecha && !player.towMechId && (autoPickup || input.pickupHeld)) {
     const fallen = G.players.find(other => other.id !== player.id
       && other.wreck > 0 && other.mode === "pilot"
       && !G.players.some(p => p.towMechId === other.id)
@@ -4830,7 +4846,7 @@ export function pack(ctx) {
         onBarge: !!player.pilot.onBarge, hp: Math.round(player.pilot.hp),
         weapon: pilotWeaponOf(ctx, player).id,
         ang: r2(player.pilot.ang || 0), moving: !!player.pilot.moving },
-      tow: towIds(player),
+      tow: towIds(player), autoPickup: player.autoPickup !== false,
       carcassCapacity: carcassCapacity(player.mechType),
       overloaded: carcassOverloaded(towIds(player).length, player.mechType),
       canRun: canMechRun(towIds(player).length, player.mechType),

@@ -9462,7 +9462,9 @@ function updateHUD(dt) {
     } else if (towCount && me.mode === "mecha") {
       promptText = `${K().drop} Soltar carcaça(s)`;
     } else if (me.mode === "mecha" && view.carcasses.some(item => Math.hypot(item.x - active.x, item.y - active.y) < 2)) {
-      promptText = `${K().pickup} Rebocar carcaça (segurar: pegar todas)`;
+      promptText = me.autoPickup === false
+        ? `${K().pickup} Ligar coleta automática de carcaças`
+        : `🧲 Coleta automática ligada — ${K().pickup} desliga`;
     } else if (view.fertile?.state === "dome" && me.mode === "pilot"
       && Math.hypot(view.fertile.x - active.x, view.fertile.y - active.y) < 3) {
       promptText = `${K().interact} Arar a área fértil`;

@@ -20,7 +20,7 @@ export const MENU_HELP = {
       { t: "O que é o jogo", b: "Você pilota um mecha que defende a barcaça: ela pousa num mundo, os bichos vêm em ondas e você segura o lugar." },
       { t: "Antes de sair", b: "Na Montagem você escolhe as armas do mecha. No começo você tem o Watcher e a Blaster Alpha — já dá pra jogar." },
       { t: "Apertar JOGAR", b: "Aperte JOGAR pra descer no mundo. Defenda a barcaça das ondas: se ela cair, a expedição acaba." },
-      { t: "Coletar e voltar", b: "Colete carcaças e entregue na barcaça pra virar material. Até o dobro da capacidade dá, mas sobrecarregado fica lento e não corre. Entre ondas, vote pra extrair." },
+      { t: "Coletar e voltar", b: "Passar por cima de carcaça coleta sozinho (Q liga/desliga; E solta). Entregue na barcaça pra virar material. Até o dobro da capacidade dá, mas sobrecarregado fica lento e não corre. Entre ondas, vote pra extrair." },
     ],
   },
   montagem: {

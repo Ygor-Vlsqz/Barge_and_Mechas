@@ -78,7 +78,7 @@ const CSS = `
 #mhud .mh{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;
   transform:translate(-50%,-50%) scale(var(--mhud-scale)) rotate(var(--r,0deg));background-repeat:no-repeat;
   display:flex;align-items:center;justify-content:center}
-#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;z-index:2;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) var(--icon-extra,none) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
+#mhud .mh .icon{position:absolute;left:50%;top:50%;width:96px;height:96px;z-index:2;transform:translate(-50%,-50%) rotate(calc(var(--r,0deg) * -1)) var(--icon-extra,translate(0,0)) scale(var(--icon-scale, 1));pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;transition:transform 0.15s ease,filter 0.15s ease}
 #mhud .mh .cd-mask{position:absolute;left:0;right:0;bottom:0;height:0%;z-index:1;pointer-events:none;border-radius:inherit;
   background:linear-gradient(to top, rgba(20,20,30,0.82), rgba(20,20,30,0.55));
   /* se tiver imagem de máscara própria, troque a linha acima por:

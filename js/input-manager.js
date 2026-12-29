@@ -53,7 +53,7 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
 
   pcHud.setKeyLabels({
     fire: "LMB",
-    heavy: "RMB/F",
+    heavy: "RMB",
     special1: "1",
     special2: "2",
     special3: "3",
@@ -260,9 +260,10 @@ export function createInputManager({ state, getView, myP, actorV, onTerminal, on
       mx: movement.x, my: movement.y, ax, ay, targetX, targetY,
       fire: !!((mouse.down && state.device === "pc") || (state.device === "mobile" && mobFire) || gamepad?.fire),
       toggle: !!edges.toggle, pickup: !!edges.pickup, drop: !!edges.drop, slow: !!keys.control,
-      // Segurar coletar (Q/botão/gamepad): o mundo pega carcaças em
-      // sequência enquanto estiver segurado (Ygor 2026-12-25).
-      pickupHeld: !!(keys.q || hud.pickupHeld
+      // Q virou liga/desliga da coleta automática (Ygor 2026-12-28):
+      // o toque vai em pickup; segurar botão/gamepad ainda coleta no
+      // alcance maior com a automática desligada.
+      pickupHeld: !!(hud.pickupHeld
         || (gamepad?.pickupHold && getView?.().phase !== "vote")),
       jump: !!edges.jump,
       special1: !!(edges.special1 || mobSpecial1 || keys["1"] || gamepad?.special),
