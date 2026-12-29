@@ -5469,7 +5469,7 @@ function buildUI() {
   <div class="box hangar-box">
   <div id="hangar-top">
     <input id="in-name" placeholder="Seu nome" maxlength="12">
-    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Diagramas">${catIcon("diagrama")} <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">${catIcon("cristal")} <b id="v-crystals"></b> cristais</span> <span class="res-chip" title="Frutos">${catIcon("fruta")} <b id="v-fruits"></b> frutos</span> <span class="res-chip" title="Glândulas">${catIcon("glandula")} <b id="v-glands"></b> glândulas</span></div>
+    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Materiais">${catIcon("material")} <b id="v-mat"></b> Mat</span> <span class="res-chip" title="Diagramas">${catIcon("diagrama")} <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">${catIcon("cristal")} <b id="v-crystals"></b> cristais</span> <span class="res-chip" title="Glândulas">${catIcon("glandula")} <b id="v-glands"></b> glândulas</span> <span class="res-chip" title="Frutos">${catIcon("fruta")} <b id="v-fruits"></b> frutos</span></div>
   </div>
   <div id="hangar-main">
     <nav id="hangar-rail" class="hangar-rail" aria-label="Áreas do hangar">
