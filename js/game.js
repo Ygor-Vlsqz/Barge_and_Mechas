@@ -103,9 +103,9 @@ import {
 import { openMenuHelp, ensureMenuSeen, menuNovelties, markMenuSeen, ensureWelcomeSeen, markWelcomeSeen } from "./menu-help.js";
 import {
   AGRO_MAX_AREAS, AGRO_AREA_COST, AGRO_GROW_MS, FRUIT_QUALITIES, FRUIT_LEVEL,
-  FERTILIZER_PER_PERFECT_FRUIT, normalizeAgroVault, canCreateAgroArea,
+  FERTILIZER_PER_PERFECT_FRUIT, FERTILIZER_PLUS_PER_RARE_FRUIT, normalizeAgroVault, canCreateAgroArea,
   createAgroArea, plantFruit, agroCropState, agroUpgradeChance,
-  harvestAgroArea, destroyPerfectFruit, useFertilizer, fertilizerActive,
+  harvestAgroArea, destroyPerfectFruit, destroyRareFruit, useFertilizer, fertilizerActive,
   isPreferredBiome, fruitPreferredBiomeName,
   EXTRACTS, EXTRACT_KINDS, EXTRACT_COST_MAT, normalizeExtracts,
   canPrepareExtract, prepareExtract, activateExtract, extractMultFor
@@ -1905,10 +1905,13 @@ function renderAgroarea() {
           : `<div>🌱 Crescendo… pronto em <b data-agro-countdown="${area.crop.readyAt}">${fmtCountdown(msLeft)}</b></div>`
             + `<div class="agro-progress"><span style="width:${Math.round(grown * 100)}%"></span></div>`)
         + (fertilizerActive(area, now)
-          ? `<button type="button" class="agro-btn" disabled data-agro-countdown="${area.fertilizerUntil}" data-agro-countdown-prefix="🧪 Fertilizante ativo: +5% por mais ">🧪 Fertilizante ativo: +5% por mais ${fmtCountdown(area.fertilizerUntil - now)}</button>`
+          ? `<button type="button" class="agro-btn" disabled data-agro-countdown="${area.fertilizerUntil}" data-agro-countdown-prefix="🧪 Fertilizante ativo: +${Math.round((area.fertilizerBonus || 0.05) * 100)}% por mais ">🧪 Fertilizante ativo: +${Math.round((area.fertilizerBonus || 0.05) * 100)}% por mais ${fmtCountdown(area.fertilizerUntil - now)}</button>`
           : `<button type="button" class="agro-btn" data-agro-fertilize="${area.uid}" `
             + `${(vault.fertilizers || 0) > 0 ? "" : "disabled"}>`
-            + `🧪 Usar fertilizante (+5% por 5min) • tem ${vault.fertilizers || 0}</button>`);
+            + `🧪 Usar fertilizante (+5% por 5min) • tem ${vault.fertilizers || 0}</button>`
+            + `<button type="button" class="agro-btn" data-agro-fertilize-plus="${area.uid}" `
+            + `${(vault.fertilizersPlus || 0) > 0 ? "" : "disabled"}>`
+            + `✨ Usar fertilizante potencializado (+10% por 5min) • tem ${vault.fertilizersPlus || 0}</button>`);
     }
     return `<div class="agro-card"><div class="agro-card-title">🌱 ${escapeHtml(areaTitle(area, index))}</div>${body}</div>`;
   }).join("");
@@ -1961,11 +1964,15 @@ function renderAgroarea() {
     + `<div class="agro-grid">${extractCards}</div>`
     + `<div class="parts-title">🍎 Frutos e fertilizantes</div>`
     + `<div class="parts-grid">${fruitStockChips()}`
-    + `<span class="part-chip">🧪 <b>${vault.fertilizers || 0}×</b> fertilizantes</span></div>`
+    + `<span class="part-chip">🧪 <b>${vault.fertilizers || 0}×</b> fertilizantes</span>`
+    + `<span class="part-chip">✨ <b>${vault.fertilizersPlus || 0}×</b> fertilizantes potencializados</span></div>`
     + `<button type="button" class="agro-btn" data-agro-destroy-perfect `
     + `${(vault.fruits.perfeito || 0) > 0 ? "" : "disabled"}>`
     + `♻️ Destruir 1 fruto perfeito → ${FERTILIZER_PER_PERFECT_FRUIT} fertilizantes</button>`
-    + `<p class="agro-hint">Fertilizante usado numa área soma +5% na chance de subir de nível por 5 minutos; acabou, pode usar de novo.</p>`
+    + `<button type="button" class="agro-btn" data-agro-destroy-rare `
+    + `${(vault.fruits.raro || 0) > 0 ? "" : "disabled"}>`
+    + `♻️ Destruir 1 fruto raro → ${FERTILIZER_PLUS_PER_RARE_FRUIT} fertilizantes potencializados</button>`
+    + `<p class="agro-hint">Fertilizante soma +5% na chance por 5 minutos; o potencializado (de fruto raro) soma +10% — mais frutos ou frutos melhores, conforme o plantado.</p>`
     + `<div class="parts-title">🌱 Suas áreas (${visibleAreas.length} de ${areas.length}/${AGRO_MAX_AREAS})</div>`
     + `<div class="filter-bar">
         <input type="search" id="agro-filter-query" placeholder="🔎 Buscar área/bioma…" value="${escapeHtml(agroFilter.query)}" aria-label="Buscar área">
@@ -2035,6 +2042,13 @@ function renderAgroarea() {
       after("🧪 Fertilizante ativo: +5% na chance por 5 minutos.");
     };
   });
+  document.querySelectorAll("[data-agro-fertilize-plus]").forEach(button => {
+    button.onclick = () => {
+      const result = useFertilizer(vault, button.dataset.agroFertilizePlus, Date.now(), true);
+      if (!result.ok) return;
+      after("✨ Fertilizante potencializado ativo: +10% na chance por 5 minutos.");
+    };
+  });
   document.querySelectorAll("[data-agro-extract-prepare]").forEach(button => {
     button.onclick = () => {
       const result = prepareExtract(vault, button.dataset.agroExtractPrepare);
@@ -2072,6 +2086,14 @@ function renderAgroarea() {
     const result = destroyPerfectFruit(vault);
     if (!result.ok) return;
     after(`♻️ Fruto perfeito destruído: +${result.gained} fertilizantes (tem ${result.fertilizers}).`);
+  };
+  const destroyRareBtn = document.querySelector("[data-agro-destroy-rare]");
+  if (destroyRareBtn) destroyRareBtn.onclick = () => {
+    if (!confirm(`Destruir 1 fruto raro e ganhar ${FERTILIZER_PLUS_PER_RARE_FRUIT} fertilizantes potencializados?`))
+      return;
+    const result = destroyRareFruit(vault);
+    if (!result.ok) return;
+    after(`♻️ Fruto raro destruído: +${result.gained} fertilizantes potencializados (tem ${result.fertilizersPlus}).`);
   };
 }
 

@@ -25,6 +25,11 @@ export const AGRO_UPGRADE_CHANCE_PREFERRED = 0.5; // bioma certo: 25→50
 // que acabar (não empilha enquanto está ativo).
 export const FERTILIZER_PER_PERFECT_FRUIT = 3;
 export const FERTILIZER_CHANCE_BONUS = 0.05;
+// Fruto RARO destruído vira fertilizante POTENCIALIZADO (Ygor
+// 2026-12-28): +10% em vez de +5% — mais frutos/frutos melhores
+// conforme o plantado (raro plantado: sucesso vira fruto extra).
+export const FERTILIZER_PLUS_PER_RARE_FRUIT = 3;
+export const FERTILIZER_PLUS_CHANCE_BONUS = 0.10;
 export const FERTILIZER_DURATION_MS = 5 * 60 * 1000;
 
 export const FRUIT_QUALITIES = ["podre", "perfeito", "raro"];
@@ -55,6 +60,7 @@ export function normalizeAgroVault(vault) {
   for (const quality of FRUIT_QUALITIES)
     vault.fruits[quality] = intAtLeast0(vault.fruits[quality]);
   vault.fertilizers = intAtLeast0(vault.fertilizers);
+  vault.fertilizersPlus = intAtLeast0(vault.fertilizersPlus);
   const seen = new Set();
   vault.agroAreas = (Array.isArray(vault.agroAreas) ? vault.agroAreas : [])
     .filter(area => area && typeof area === "object" && BIOMES[area.biome])
@@ -75,6 +81,7 @@ export function normalizeAgroVault(vault) {
       area.createdAt = Number(area.createdAt) || 0;
       area.crop = crop;
       area.fertilizerUntil = Number(area.fertilizerUntil) || 0;
+      area.fertilizerBonus = [FERTILIZER_CHANCE_BONUS, FERTILIZER_PLUS_CHANCE_BONUS].includes(Number(area.fertilizerBonus)) ? Number(area.fertilizerBonus) : FERTILIZER_CHANCE_BONUS;
       return area;
     })
     .slice(0, AGRO_MAX_AREAS);
@@ -147,9 +154,11 @@ export const fertilizerActive = (area, now = Date.now()) =>
 export function agroUpgradeChance(area, quality, now = Date.now()) {
   const preferred = isPreferredBiome(quality, area?.biome);
   const fertilized = fertilizerActive(area, now);
+  const fertilizerBonus = fertilized
+    ? (Number(area.fertilizerBonus) || FERTILIZER_CHANCE_BONUS) : 0;
   const chance = (preferred ? AGRO_UPGRADE_CHANCE_PREFERRED : AGRO_UPGRADE_CHANCE)
-    + (fertilized ? FERTILIZER_CHANCE_BONUS : 0);
-  return { chance: Math.min(1, chance), preferred, fertilized };
+    + fertilizerBonus;
+  return { chance: Math.min(1, chance), preferred, fertilized, fertilizerBonus };
 }
 
 // Colhe a área pronta: 3–7 frutos (o dobro no bioma certo), cada um
@@ -199,18 +208,28 @@ export function destroyPerfectFruit(vault) {
   return { ok: true, gained: FERTILIZER_PER_PERFECT_FRUIT, fertilizers: vault.fertilizers };
 }
 
-// Usa 1 fertilizante numa área com cultivo: +5% na chance por 5min.
-// Ativo não empilha nem consome outro; acabou, pode usar de novo.
-export function useFertilizer(vault, areaUid, now = Date.now()) {
+export function destroyRareFruit(vault) {
+  normalizeAgroVault(vault);
+  if ((vault.fruits.raro || 0) < 1) return { ok: false, reason: "sem-raro" };
+  vault.fruits.raro--;
+  vault.fertilizersPlus += FERTILIZER_PLUS_PER_RARE_FRUIT;
+  return { ok: true, gained: FERTILIZER_PLUS_PER_RARE_FRUIT, fertilizersPlus: vault.fertilizersPlus };
+}
+
+// Usa 1 fertilizante numa área com cultivo: comum +5%, potencializado
+// +10%, por 5min. Ativo não empilha nem consome outro.
+export function useFertilizer(vault, areaUid, now = Date.now(), plus = false) {
   normalizeAgroVault(vault);
   const area = findAgroArea(vault, areaUid);
   if (!area) return { ok: false, reason: "sem-area" };
   if (!area.crop) return { ok: false, reason: "sem-cultivo" };
   if (fertilizerActive(area, now)) return { ok: false, reason: "ja-ativo" };
-  if ((vault.fertilizers || 0) < 1) return { ok: false, reason: "sem-fertilizante" };
-  vault.fertilizers--;
+  const stock = plus ? "fertilizersPlus" : "fertilizers";
+  if ((vault[stock] || 0) < 1) return { ok: false, reason: "sem-fertilizante" };
+  vault[stock]--;
   area.fertilizerUntil = now + FERTILIZER_DURATION_MS;
-  return { ok: true, area, fertilizerUntil: area.fertilizerUntil };
+  area.fertilizerBonus = plus ? FERTILIZER_PLUS_CHANCE_BONUS : FERTILIZER_CHANCE_BONUS;
+  return { ok: true, area, fertilizerUntil: area.fertilizerUntil, bonus: area.fertilizerBonus };
 }
 
 // ===== Extratos (Ygor 2026-12-28): usa planta/fruto, então a bancada
