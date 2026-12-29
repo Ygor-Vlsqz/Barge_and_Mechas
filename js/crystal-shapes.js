@@ -240,8 +240,9 @@ export function socketedItemSvg(item, { size = 72 } = {}) {
 // chama passa floating:false (ou selected/applied) nesses casos, e um
 // selectedSlot >= 0 já conta como selecionado.
 export function crystalSvg(rawCrystal,
-  { width = 150, selectedSlot = -1, floating = true, selected = false, applied = false } = {}) {
-  const floats = floating && !selected && !applied && selectedSlot < 0;
+  { width = 150, selectedSlot = -1, selectedSlots = null, floating = true, selected = false, applied = false } = {}) {
+  const selectedSet = new Set(selectedSlots || (selectedSlot >= 0 ? [selectedSlot] : []));
+  const floats = floating && !selected && !applied && !selectedSet.size;
   const c = normalizeCrystal(rawCrystal);
   const color = CRYSTAL_COLORS[c.color];
   const n = c.slots.length;
@@ -284,12 +285,10 @@ export function crystalSvg(rawCrystal,
         + `height="${compH}" fill="url(#${uid}d${i})" opacity=".88"/>`;
     // Selecionado (Ygor 2026-12-27): sem quadrinho ao redor — só a
     // própria forma/peça brilhando no formato dela, em dourado.
-    if (i === selectedSlot) {
+    const isSelected = selectedSet.has(i);
+    if (isSelected && !slot.letter) {
       const glowStyle = `style="filter:drop-shadow(0 0 5px #fbbf24) drop-shadow(0 0 11px rgba(251,191,36,.85))"`;
-      if (slot.letter)
-        inner += `<g data-selected-glow="shape" ${glowStyle}>`
-          + potencyShapeSvg(slot.letter, 50, cy, 17.5, "#fbbf24") + `</g>`;
-      else if (slot.socketed)
+      if (slot.socketed)
         inner += `<g data-selected-glow="shape" ${glowStyle}>`
           + (slot.socketed.kind === "perola"
             ? `<circle cx="50" cy="${cy}" r="18.5" fill="none" stroke="#fbbf24" stroke-width="3"/>`
@@ -307,7 +306,28 @@ export function crystalSvg(rawCrystal,
       ? `<g class="crystal-potency-float" style="animation-duration:${(3.1 + (i % 4) * 0.45).toFixed(2)}s;animation-delay:${(-i * 0.7).toFixed(2)}s">${svg}</g>`
       : svg;
     if (slot.letter) {
-      inner += wrapFloat(potencyShapeSvg(slot.letter, 50, cy, 15, "rgba(255,255,255,.92)"));
+      // Um desenho só (Ygor 2026-12-28): dourado se selecionada,
+      // branco se não — nada de branco + dourado por cima. Nas
+      // pontas da selecionada, brilhozinho girando de leve.
+      const fill = isSelected ? "#fbbf24" : "rgba(255,255,255,.92)";
+      let desenho = potencyShapeSvg(slot.letter, 50, cy, 15, fill);
+      if (isSelected) {
+        const rot = { a: -Math.PI / 2, b: 0, c: Math.PI / 2,
+          d: -Math.PI / 2, e: Math.PI }[slot.letter] ?? -Math.PI / 2;
+        const tips = slot.letter === "d" ? 4 : 3;
+        desenho = `<g data-selected-potency="gold" style="filter:drop-shadow(0 0 5px rgba(251,191,36,.8))">`
+          + desenho + polyPts(50, cy, 15 * 1.08, tips, rot).map(([x, y], k) =>
+            `<g data-tip-sparkle="${k}"><path d="M${x.toFixed(1)},${(y - 5).toFixed(1)} `
+            + `Q${x.toFixed(1)},${y.toFixed(1)} ${(x + 5).toFixed(1)},${y.toFixed(1)} `
+            + `Q${x.toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + 5).toFixed(1)} `
+            + `Q${x.toFixed(1)},${y.toFixed(1)} ${(x - 5).toFixed(1)},${y.toFixed(1)} `
+            + `Q${x.toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y - 5).toFixed(1)} Z" `
+            + `fill="#fde68a"><animateTransform attributeName="transform" type="rotate" `
+            + `from="0 ${x.toFixed(1)} ${y.toFixed(1)}" to="360 ${x.toFixed(1)} ${y.toFixed(1)}" `
+            + `dur="${(3.2 + k * 0.7).toFixed(1)}s" repeatCount="indefinite"/></path></g>`).join("")
+          + `</g>`;
+      }
+      inner += wrapFloat(desenho);
     } else if (slot.socketed) {
       inner += wrapFloat(socketedItemGroup(slot.socketed, 50, cy, 17));
     } else if (slot.hole === "o") {

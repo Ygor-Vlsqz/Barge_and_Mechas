@@ -4017,16 +4017,36 @@ function renderLapidation() {
     const can = lapCanModify(crystal);
     const polished = !!(crystal.polished || crystal.polido
       || crystal.mods?.polished || crystal.mods?.polimento);
+    // Potências iguais agrupadas: clicar na linha seleciona TODAS
+    // as iguais no cristal, não só a primeira (Ygor 2026-12-28).
+    const slotGroupKey = entry => {
+      const sock = lapSlotSocketed(entry);
+      if (entry.letter) return `natural|${slotDivergentColor(entry) || crystal.color}|${entry.letter}`;
+      if (sock) return `socket|${sock.kind}|${sock.color}|${pearlLetter(sock)}`;
+      return `hole|${entry.hole}`;
+    };
+    const selectedGroupIndices = slots
+      .map((entry, index) => slotGroupKey(entry) === slotGroupKey(slots[lapState.slot] || {}) ? index : -1)
+      .filter(index => index >= 0);
     // Espaços clicáveis sobre os compartimentos do hexágono comprido.
     const slotButtons = slots.map((entry, index) => {
       const sock = lapSlotSocketed(entry);
       const face = entry.letter ? potencyGlyph(entry.letter)
         : sock ? potencyGlyph(pearlLetter(sock)) : entry.hole === "o" ? "○" : "—";
       const top = (30 + index * 44 + 22) / (60 + slots.length * 44) * 100;
-      return `<button type="button" class="lap-slot${index === lapState.slot ? " sel" : ""}`
+      const isSel = selectedGroupIndices.includes(index);
+      // Sobre o cristal 3D (que substitui o desenho), a potência
+      // aparece aqui: um desenho só, dourado selecionada/branco
+      // não, com brilhozinho girando nas pontas da selecionada.
+      const faceHtml = entry.letter
+        ? `<span class="lap-slot-face">${potencyIconSvg(entry.letter, isSel ? "#fbbf24" : "rgba(255,255,255,.92)", 36)}`
+          + (isSel ? `<i class="lap-tip-sparkle s1">✦</i><i class="lap-tip-sparkle s2">✦</i>` : "")
+          + `</span>`
+        : `<b>${face}</b>`;
+      return `<button type="button" class="lap-slot${isSel ? " sel" : ""}`
         + `${entry.hole && !sock ? " hole" : ""}${sock ? " socketed" : ""}" `
         + `data-lap-slot="${index}" aria-label="Espaço ${index + 1}: ${face}" `
-        + `style="top:${top}%"><b>${face}</b></button>`;
+        + `style="top:${top}%">${faceHtml}</button>`;
     }).join("");
     let detailHtml = "";
     if (slot.letter && lapState.tab !== "ver") {
@@ -4165,7 +4185,7 @@ function renderLapidation() {
         ${renameHtml}
         <div class="lap-ring" aria-hidden="true"></div>
         <div class="lap-stage" data-crystal-3d="${escapeHtml(crystal.uid)}">
-          <div class="lap-crystal-3d">${crystalSvg(crystal, { width: 190, selectedSlot: lapState.slot })}</div>
+          <div class="lap-crystal-3d">${crystalSvg(crystal, { width: 190, selectedSlots: selectedGroupIndices })}</div>
           ${slotButtons}
         </div>
         <div class="lap-shadow" aria-hidden="true"></div>
@@ -5163,6 +5183,17 @@ const LAPIDATION_CSS = `
 .lap-crystal-3d { width:100%; aspect-ratio:190/240; }
 .lap-crystal-3d canvas { width:100%; height:100%; display:block; }
 .lap-stage .lap-slot { z-index:2; }
+.lap-slot-face { opacity:0; position:relative; display:grid; place-items:center;
+  pointer-events:none; }
+.lap-crystal-3d:has(canvas) ~ .lap-slot .lap-slot-face { opacity:1; }
+.lap-slot.sel .lap-slot-face svg { filter:drop-shadow(0 0 5px rgba(251,191,36,.8)); }
+.lap-tip-sparkle { position:absolute; font-style:normal; color:#fde68a;
+  font-size:13px; line-height:1; animation:lap-sparkle-spin 3.4s linear infinite; }
+.lap-tip-sparkle.s1 { top:-4px; left:50%; margin-left:-6px; }
+.lap-tip-sparkle.s2 { bottom:-4px; left:50%; margin-left:-6px; animation-duration:4.1s; }
+@keyframes lap-sparkle-spin { from { transform:rotate(0deg) scale(1); }
+  50% { transform:rotate(180deg) scale(1.35); }
+  to { transform:rotate(360deg) scale(1); } }
 .lap-contexts { display:flex; gap:8px; margin-bottom:10px; }
 .lap-context { flex:1; min-height:52px; border-radius:16px; cursor:pointer;
   display:flex; align-items:center; justify-content:center; gap:7px;
