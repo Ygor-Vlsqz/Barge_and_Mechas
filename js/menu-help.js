@@ -30,6 +30,10 @@ export const MENU_HELP = {
       { t: "Equipar e tirar", b: "Toque no + pra equipar uma arma que caiba naquela montagem. Pra tirar, toque em Remover embaixo da arma." },
       { t: "Várias montagens", b: "Cada mecha tem montagens A, B, Y e X, que liberam conforme o mecha sobe de nível. A selecionada é a que vale." },
       { t: "Posições fixas", b: "Cada arma tem a posição dela: tirou a da posição 1, ela fica vaga e a da 2 continua na 2. Toque no + da vaga pra equipar nela." },
+      { t: "Círculos", b: "Botão Círculos do mecha: elos do básico (6 slots), habilidades e armas (4), passiva e invocação (2). Mix divide metade/metade; focado em cristal ou glândula tem maioria do foco e minoria do outro. Losango é slot de cristal, círculo é slot de glândula. O cristal é só a cor — a função vem do slot: ativa funciona agora, latente espera o nível 5, inerte não faz nada naquele elo." },
+      { t: "Escadinha e sinergia", b: "Mesma cor no mesmo elo sobe em escadinha: ×1, ×2,5, ×4,5. Três cristais do mesmo grupo (primários, secundários ou variantes), ou 3 cores com pelo menos 2 combinando entre si (primárias, secundárias, quentes, frias), abrem um slot extra. No extra funciona cristal do mesmo grupo ou combinação dos presentes (vermelho+azul libera roxo); sinergia de secundárias só libera secundário e a de variantes só libera variante — os outros grupos ali ficam inertes. Se o cristal do extra é um que dá pra fazer com os cristais do elo, ele conta como 2 na escadinha e libera um slot de cristal no círculo básico; cada cristal que conta como 2 libera um slot." },
+      { t: "Matriz de glândulas", b: "Cada glândula é uma função do corpo: toxófora fígado, quimiofágica digestão, sarcógena tecido/regeneração, esporífera reprodução, semioquímica hormônio/feromônio, sinaptomimética nervo, ferróstea osso/medula, mioelástica músculo/coração. A matriz é um ciclo de ajuda: toxófora precisa de quimiofágica pra sarcógena funcionar melhor; quimiofágica precisa de sarcógena pra esporífera; sarcógena precisa de esporífera pra semioquímica; esporífera precisa de semioquímica pra sinaptomimética; semioquímica precisa de sinaptomimética pra ferróstea; sinaptomimética precisa de ferróstea pra mioelástica; ferróstea precisa de mioelástica pra toxófora; mioelástica precisa de toxófora pra quimiofágica. Qualquer 3 glândulas num elo abrem o slot extra de glândula (um pouco maior). Formou um trio da matriz, a glândula colocada nele vale 2 e libera um slot de glândula no círculo básico. 3 glândulas iguais também liberam esse slot, e outra igual colocada nele vale por 2. Já 3 diferentes sem conexão liberam o slot com a glândula nele contando 1 só, mas aí liberam 2 slots de glândula no círculo básico — dentro dos círculos isso passa por cima do limite antigo de 2 do mesmo tipo (3 no elo + a do extra)." },
+      { t: "Sinergia mix e links", b: "2 cristais + 2 glândulas no mesmo elo abrem o slot extra mix, que aceita cristal ou glândula. Links se fabricam na Fabricação e ligam círculos adjacentes: alternador passa 1 slot (empilha) — no destino dá pra interagir com o slot movido, mas ele não conta pra sinergia de lá; mover o próprio slot de sinergia tudo bem, ele continua valendo onde pousar; ativador faz os slots dos dois valerem pros dois por 1 minuto ao entregar 7 carcaças ao mesmo tempo; espelho copia 25% dos efeitos do vizinho pela tabela do elo espelho (ex.: amarelo perfeito na habilidade 1 da Opressor, +15% buff mais forte, com espelho na passiva rende também +12,5% de primeiro tiro multiplicado); conversor troca o tipo de um slot de cada lado; parasita apaga um elo (pequenininho e branco) e dobra o outro, só entre círculos funcionais; eco faz disparar uma habilidade ativar a outra grátis; ponte liga não-adjacentes e fica latente: ponha 2 links iguais nos 2 slots dela pra ela ganhar a função deles (a ponte conta 1 no teto de links)." },
     ],
   },
   piloto: {
@@ -43,9 +47,9 @@ export const MENU_HELP = {
     title: "🎒 Inventário / Arsenal",
     cards: [
       { t: "O que é", b: "Tudo que você guardou: suas armas, materiais, cristais e glândulas, e os dados do mecha escolhido." },
-      { t: "Cada arma é única", b: "Cada cópia tem os próprios cristais. Toque numa cópia pra ver os detalhes dela e equipar na montagem selecionada." },
+      { t: "Cada arma é única", b: "Toque numa cópia pra ver os detalhes dela e equipar na montagem selecionada. Cristal não vai mais na arma: vai nos círculos do mecha." },
       { t: "Achar a arma", b: "Use os filtros de tamanho e tipo, ou a busca pelo nome. Só aparecem armas que cabem na montagem selecionada." },
-      { t: "Melhorar o mecha", b: "No topo dá pra aplicar cristais e glândulas direto no mecha, e comer ou levar frutos de oferenda." },
+      { t: "Melhorar o mecha", b: "No topo, o botão dos círculos abre os elos do mecha pra equipar cristal e glândula. Também dá pra comer ou levar frutos de oferenda." },
     ],
   },
   fabricacao: {
@@ -53,7 +57,7 @@ export const MENU_HELP = {
     cards: [
       { t: "O que é", b: "Essa é a tela de fabricação: aqui você fabrica armas e mechas novos." },
       { t: "Diagramas", b: "Só dá pra fabricar arma cujo diagrama já liberou. Fragmentos de diagrama caem na expedição e revelam ao sair da missão." },
-      { t: "Cristais na receita", b: "Antes de fabricar, escolha os cristais que vão na arma: pequena leva 1, média 2, grande 3. A exaltada usa os cristais do mecha." },
+      { t: "Cristais", b: "Cristal não entra mais na receita nem na arma: ele equipa nos círculos do mecha, na Montagem." },
       { t: "Tempo e reforja", b: "Fabricar leva tempo: acelera com Mat ou gastando áspero sem modificação (-30min). Mecha seu pode ser reforjado: ingredientes viram bônus." },
     ],
   },
@@ -63,18 +67,18 @@ export const MENU_HELP = {
       // Cores primeiro (Ygor 2026-12-27): antes de fundir/juntar/
       // ascender, o jogador vê quais cristais existem — as 10 cores,
       // cada uma tocável, abrindo as potências daquela cor.
-      { t: "As cores que existem", colors: true, b: "Aqui você trabalha os seus cristais: cada um guarda potências que melhoram armas e mechas. São 10 cores — toque numa pra ver as potências dela." },
+      { t: "As cores que existem", colors: true, b: "Aqui você lapida e melhora os seus cristais. O efeito de equipar vem dos círculos do mecha: o cristal é só a cor, a função é do slot. São 10 cores." },
       { t: "Combinação", b: "Guia Combinar cristais, no cilindro de fusão: 2 misturam como tinta; 3 cores viram variante; 3 iguais sobem de qualidade. 5% divergente. Combinar 3 leva o dobro. Cada cilindro faz a sua em paralelo." },
       { t: "Mexer num cristal", b: "Faixa 5,0–15,0 / 15,0–25,0 / 25,0–35,0%. Purificar: some, outras +5 a +10. Áspero sem modificação adianta fila em 30min." },
-      { t: "Partes removidas", b: "Parte perfurada fica guardada e pode virar pérola ou gema. Engaste é definitivo: pra liberar o furo, só quebrando a peça e perdendo a potência." },
+      { t: "Partes removidas", b: "Parte perfurada fica guardada e só vira pérola (não se cria gema nova; gema antiga continua valendo). Remover potência não abre slot novo: o cristal fica sem aquele espaço." },
     ],
   },
   biolaboratorio: {
     title: "🧬 Biolaboratório",
     cards: [
       { t: "O que é", b: "Aqui você mexe nas suas glândulas: escolhe a peça, aplica no mecha e tira depois. Extrato é na Agroárea, porque usa fruto." },
-      { t: "Glândulas", b: "Apática +3% de velocidade, mutagênica +5% de dano, evoluída +5% de vida e +3% de velocidade no mecha. A contagem por tipo fica no Biolaboratório." },
-      { t: "Usar", b: "Toque numa glândula do grid pra ver ela em 3D e aplicar no mecha: pequeno 3, médio 5, grande 7, máx. 2 do mesmo tipo. Tirar leva 1h e ela pode morrer." },
+      { t: "Glândulas", b: "Glândula equipa no slot redondo dos círculos do mecha; a função vem do tipo dela e a qualidade escala a força. A contagem por tipo fica no Biolaboratório." },
+      { t: "Usar", b: "Toque numa glândula do grid pra ver ela em 3D. Pra equipar, abra os círculos do mecha: capacidade pequeno 3, médio 5, grande 7, máx. 2 do mesmo tipo." },
       { t: "Baia de laboratório", b: "2 apáticas viram mutagênica, 3 mutagênicas evoluída, evoluída + 3 raros hologênica. Baia: 2 cilindros + 3 glândulas da mesma qualidade, você escolhe; q2 10% e q3 30% mais rápida." },
     ],
   },

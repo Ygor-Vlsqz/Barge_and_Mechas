@@ -985,6 +985,94 @@ button.crystal-row { cursor: pointer; }
   #hangar-rail-right button:nth-child(1), #hangar-rail-right button:nth-child(4) { transform: translateX(-6px); }
   #hangar-rail-right button:nth-child(2), #hangar-rail-right button:nth-child(3) { transform: translateX(4px); }
 }
+
+/* Círculos/elos (Ygor 2027-01-02): anéis etéreos, sem fita sólida */
+#circles-screen { z-index: 40; }
+.circles-box { width: min(1500px, 96vw); }
+@media (min-width: 900px) { .circles-box { width: 75vw; } }
+.circles-stage { position: relative; width: 100%; aspect-ratio: 16/10; max-height: 52vh;
+  margin: 0 auto; background: radial-gradient(circle at 50% 48%, #1e293b 0%, #020617 70%);
+  border-radius: 18px; overflow: hidden; }
+.circles-mech-name { position: absolute; left: 50%; top: 48%; transform: translate(-50%,-50%);
+  font-size: clamp(18px, 4vw, 34px); font-weight: 900; letter-spacing: .12em;
+  color: #e2e8f0; opacity: .28; pointer-events: none; text-transform: uppercase; }
+.circle-ring { position: absolute; aspect-ratio: 1; transform: translate(-50%,-50%);
+  background: none; border: none; cursor: pointer; padding: 0; border-radius: 50%; }
+.circle-ring-halo { position: absolute; inset: 0; border-radius: 50%;
+  background: radial-gradient(circle, transparent 52%, var(--ring) 68%, transparent 78%);
+  opacity: .55; filter: blur(6px); transition: opacity .2s; }
+.circle-ring-core { position: absolute; inset: 9%; border-radius: 50%;
+  border: 3px solid var(--ring); opacity: .8;
+  box-shadow: 0 0 18px var(--ring), inset 0 0 18px var(--ring);
+  background: radial-gradient(circle, transparent 62%, color-mix(in srgb, var(--ring) 22%, transparent) 100%);
+  transition: opacity .2s, transform .2s; }
+.circle-ring:hover .circle-ring-halo, .circle-ring.sel .circle-ring-halo { opacity: 1; }
+.circle-ring:hover .circle-ring-core, .circle-ring.sel .circle-ring-core { opacity: 1; transform: scale(1.04); }
+.circle-ring.locked .circle-ring-core { border-style: dashed; opacity: .45; box-shadow: none; }
+.circle-ring-count { position: absolute; right: 12%; top: 8%; min-width: 22px; height: 22px;
+  border-radius: 50%; background: #0f172a; border: 2px solid var(--ring); color: #fff;
+  font-weight: 900; display: grid; place-items: center; }
+.circle-ring-synergy { position: absolute; left: 10%; top: 4%; color: #fbbf24; font-size: 22px;
+  text-shadow: 0 0 10px #f59e0b; }
+.circle-label { position: absolute; transform: translateY(-50%); color: #e2e8f0;
+  font-size: clamp(11px, 1.6vw, 15px); font-weight: 700; white-space: nowrap;
+  pointer-events: none; display: flex; align-items: center; gap: 6px; }
+.circle-label.left { flex-direction: row-reverse; transform: translate(-100%,-50%); padding-right: 34px; }
+.circle-label.right { padding-left: 34px; }
+.circle-label-line { display: inline-block; width: 28px; border-top: 1px solid #94a3b8; opacity: .8; }
+.circles-selected { display: flex; flex-direction: column; gap: 8px; }
+.circle-synergy-chip { color: #fbbf24; font-weight: 800; }
+.circle-synergy-hint { color: #94a3b8; font-size: 13px; }
+.circle-slots { display: flex; flex-wrap: wrap; gap: 10px; }
+.circle-slot { flex: 1 1 150px; min-height: 92px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px; border-radius: 14px;
+  background: #1e293b; border: 1px solid #334155; color: #e2e8f0; cursor: pointer; padding: 10px; }
+.circle-slot:hover { border-color: #38bdf8; }
+.circle-slot-shape { width: 34px; height: 34px; background: var(--slot);
+  border: 3px dashed #cbd5e1; box-shadow: 0 0 12px var(--slot); }
+.circle-slot.crystal .circle-slot-shape { transform: rotate(45deg); border-radius: 6px; }
+.circle-slot.gland .circle-slot-shape { border-radius: 50%; }
+.circle-slot.empty .circle-slot-shape { background: transparent; box-shadow: none; }
+.circle-slot.latent { opacity: .75; }
+.circle-slot.inert { filter: grayscale(.7); }
+.circle-slot.blocked { opacity: .5; }
+.circle-slot.extra { border-color: #f59e0b; box-shadow: 0 0 14px #f59e0b55; }
+/* Slot de sinergia um pouco maior: visível que vale mais (Ygor). */
+.circle-slot.synergy-slot { flex: 1 1 190px; min-height: 118px; border-width: 2px; }
+.circle-slot.synergy-slot .circle-slot-shape { width: 46px; height: 46px; }
+.circle-preview { border: 1px solid #334155; border-radius: 12px; padding: 10px;
+  display: flex; flex-direction: column; gap: 4px; background: #16213a; }
+.circle-slot-name { font-weight: 800; text-align: center; }
+.circle-slot-status { font-size: 12px; color: #93c5fd; text-align: center; }
+.circles-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 700px) { .circles-bottom { grid-template-columns: 1fr; }
+  .circles-stage { aspect-ratio: 4/3.4; } }
+.circles-build-row.latent { color: #fbbf24; }
+.circles-build-row.inert, .circles-build-row.blocked { color: #94a3b8; }
+.circle-picker-ov { z-index: 50; }
+.circle-picker-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.circle-picker-grid button { min-height: 44px; padding: 8px 14px; border-radius: 12px; }
+.copy-circle-link button { min-height: 36px; border-radius: 10px; }
+.circle-link-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.circle-link-line { stroke-width: .7; opacity: .85; }
+.circle-link-line.alternador { stroke: #38bdf8; stroke-dasharray: 2 1.4; }
+.circle-link-line.ativador { stroke: #fbbf24; filter: drop-shadow(0 0 3px #f59e0b); }
+.circle-link-line.espelho { stroke: #e2e8f0; stroke-dasharray: .6 1.1; }
+.circle-link-line.conversor { stroke: #a78bfa; stroke-dasharray: 3 1; }
+.circle-link-line.parasita { stroke: #f8fafc; stroke-width: 1.2; filter: drop-shadow(0 0 3px #f8fafc); }
+.circle-link-line.eco { stroke: #34d399; stroke-dasharray: 1 1; }
+.circle-link-line.ponte { stroke: #f472b6; stroke-dasharray: 4 1.6; }
+.circle-link-line.inert { opacity: .3; }
+.circle-ring.parasitized { transform: translate(-50%,-50%) scale(.42); filter: grayscale(1) brightness(1.6); }
+.circle-ring.doubled .circle-ring-halo { opacity: 1; }
+.circle-link-types { display: flex; flex-wrap: wrap; gap: 6px; }
+.circle-link-types button { min-height: 38px; border-radius: 999px; padding: 6px 12px; }
+.circle-link-types button.sel { border-color: #38bdf8; color: #7dd3fc; font-weight: 800; }
+.circle-slot.any .circle-slot-shape { border-radius: 40% 60% 40% 60%; }
+.circle-links { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #334155; padding-top: 10px; }
+.circle-link-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.circle-link-row button, .circle-link-actions button { min-height: 40px; border-radius: 10px; padding: 6px 12px; }
+.circle-link-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>
 </head>
 <body>

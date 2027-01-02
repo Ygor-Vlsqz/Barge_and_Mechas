@@ -113,6 +113,20 @@ import {
   canPrepareExtract, prepareExtract, activateExtract, extractMultFor
 } from "./agroarea.js";
 import {
+  mechCircles, circleById, circleState, slotStatus, synergyGroup, synergyInfo,
+  equipInCircle, unequipFromCircle, computeCircleEffects,
+  migrateLegacyToCircles, normalizeCircles, circleLocked,
+  acceptsCrystals, acceptsGlands, CIRCLE_COLOR_ORDER,
+  effectiveCircles, mixSynergy, adjacentCircleIds, circleLinksOf,
+  placeLink, removeLink, freeLinkCount, grantLink, LINK_LABEL,
+  LINK_CRAFT, startLinkCraft, completeLinkCrafts,
+  LINK_TYPES, LINK_ICON, bridgeState, placeLinkInBridge,
+  removeLinkFromBridge, ecoSkillPairs,
+  linksOnCircle, maxLinksForCircle, glandSynergy, glandSameTypeSynergy,
+  glandSynergyOpen, glandUnconnectedSynergy,
+  GLAND_MATRIX, GLAND_BODY_FUNCTION, glandMatrixRowText
+} from "./circles.js";
+import {
   GLAND_TYPES, GLAND_TYPE_LABEL, GLAND_QUALITIES, GLAND_QUALITY_LABEL,
   GLAND_QUALITY_PLURAL, GLAND_MECH_EFFECT, glandLabel, glandQualityOf,
   migrateLegacyGlands, grantGland, grantSpecificGland, GLAND_TOPS, GLAND_TOP_LABEL, takeGlands, takeGlandOfQuality,
@@ -249,6 +263,12 @@ for (const job of vault.craftQueue)
 // entre os 8. Persistido no saveVault() logo abaixo.
 migrateLegacyGlands(vault);
 normalizeMechGlands(vault); // peças aplicadas por mecha (save antigo: vazio)
+// Círculos substituem a mecânica antiga dos cristais (Ygor
+// 2027-01-02): equipado antigo volta ao estoque, glândula aplicada
+// entra nos slots dos elos. Uma vez só, sem perda silenciosa.
+normalizeCircles(vault);
+migrateLegacyToCircles(vault, MECHS, { returnCrystals,
+  glandCapacityForMech, glandMechEffect: GLAND_MECH_EFFECT });
 normalizeExtracts(vault); // extratos preparados/ativo (save antigo: zero)
 glandBaysOf(vault); // baias de laboratório (save antigo: nenhuma)
 vault.unlockedMechBlueprints = Array.isArray(vault.unlockedMechBlueprints) ? vault.unlockedMechBlueprints : [];
@@ -1793,9 +1813,8 @@ function renderBiolab() {
     const upgrade = glandUpgradeState(vault, selected.uid);
     actionsHtml = `<div class="parts-title">${catIcon("glandula")} ${escapeHtml(glandLabel(selected))}</div>`
       + `<div class="agro-card"><div class="agro-card-title">Ações nesta glândula</div>`
-      + `<button type="button" class="agro-btn" data-biolab-apply ${applyCheck.ok ? "" : "disabled"}>`
-      + `${catIcon("mecha")} Aplicar no ${escapeHtml(mechType)}<span>${escapeHtml(applyReason
-        || `Entra no mecha escolhido e soma o bônus dela. ${mechType}: ${mechGlandsOf(vault, mechType).length}/${glandCapacityForMech(mech)} glândulas.`)}</span></button>`
+      + `<button type="button" class="agro-btn" data-biolab-apply>`
+      + `${catIcon("mecha")} Equipar nos círculos do ${escapeHtml(mechType)}<span>Glândula agora vai no slot redondo de um elo (capacidade ${glandCapacityForMech(mech)} pelo tamanho).</span></button>`
       + (upgrade ? (upgrade.blocked
         ? `<button type="button" class="agro-btn" disabled>${escapeHtml(upgrade.label)}`
           + `<span>${escapeHtml(upgrade.detail)}</span>`
@@ -1924,12 +1943,7 @@ function renderBiolab() {
     };
   });
   const applyBtn = document.querySelector("[data-biolab-apply]");
-  if (applyBtn && selected) applyBtn.onclick = () => {
-    const result = applyGlandToMech(vault, selected.uid, mechType, mech);
-    if (!result.ok) { renderBiolab(); return; }
-    saveVault(); renderBiolab(); refreshLobbyMechs();
-    showToast(`🧬 ${glandLabel(result.gland)} aplicada no ${mechType}!`);
-  };
+  if (applyBtn && selected) applyBtn.onclick = () => openCirclesScreen(mechType);
   document.querySelectorAll("[data-biolab-remove]").forEach(button => {
     button.onclick = () => {
       const gland = mechGlandsOf(vault, mechType)
@@ -2181,15 +2195,11 @@ function renderAgroarea() {
   document.querySelectorAll("[data-agro-extract-activate]").forEach(button => {
     button.onclick = () => {
       const mechType = MECHS[S.selectedMech] ? S.selectedMech : "Watcher";
-      const buildUids = [
-        ...(vault.mechCrystals?.[mechType] || []),
-        ...mechLoadouts(mechType).flatMap(config => (config || [])
-          .flatMap(entry => {
-            const copy = (vault.weaponCopies?.[entry.id] || [])
-              .find(c => c.uid === entry.copy);
-            return copy?.crystals || [];
-          })),
-      ].map(c => c?.uid).filter(Boolean);
+      const buildUids = Object.values(vault.circles?.[mechType] || {})
+        .flatMap(state => [...Object.values(state?.slots || {}),
+          ...(state?.extra ? [state.extra] : [])])
+        .filter(entry => entry.kind === "crystal")
+        .map(entry => entry.uid).filter(Boolean);
       const result = activateExtract(vault, button.dataset.agroExtractActivate, buildUids);
       if (!result.ok) {
         showToast(result.reason === "sem-cristal"
@@ -2337,10 +2347,9 @@ const upgradesSnapshot = () => {
       weaponCopyBonus[copy.uid] = copyBonus(copy);
       // Efeito fino das potências da cópia (amarelo a/c, vermelho
       // a/c, azul a, roxo a/b), por contexto da arma.
-      weaponCopyFx[copy.uid] = {
-        ranged: semanticCrystalFx(extractScaledCrystals(copy.crystals), "ranged"),
-        melee: semanticCrystalFx(extractScaledCrystals(copy.crystals), "melee")
-      };
+      // Círculos (2027-01-02): cristal na cópia da arma não vale
+      // mais — o efeito vem do elo de armas do mecha.
+      weaponCopyFx[copy.uid] = { ranged: {}, melee: {} };
     }
   const snapshot = JSON.parse(JSON.stringify({
     weaponBonus: vault.weaponBonus, weaponCopyBonus, weaponCopyFx,
@@ -2354,27 +2363,39 @@ const upgradesSnapshot = () => {
   // armas e amarelo a no mecha é só skill. ranged/melee dos cristais
   // do mecha vão junto pra arma exaltada (X não tem cristal próprio,
   // usa os do mecha — design 2026-12-22).
-  const berloque = {
-    mech: berloqueFx("mech"), ranged: berloqueFx("ranged"),
-    melee: berloqueFx("melee")
-  };
+  // Círculos (2027-01-02): efeitos vêm dos elos de cada mecha.
+  // Berloque não aplica mais (pérolas voltaram ao estoque na
+  // migração); balde vazio mantém compatibilidade com cliente
+  // antigo que lê crystalFx.berloque.
+  const berloque = { mech: {}, ranged: {}, melee: {} };
   snapshot.crystalFx = { berloque, byMech: {} };
+  const fxShape = fx => ({
+    skillDmg: fx.mech.skillDmg || 0,
+    eliteDmg: fx.mech.eliteDmg || 0,
+    critChance: fx.mech.critChance || 0,
+    critDmg: fx.mech.critDmg || 0,
+    regen: fx.mech.regen || 0,
+    spd: fx.mech.spd || 0,
+    ranged: fx.ranged, melee: fx.melee,
+    skills: fx.skills, passive: fx.passive, summon: fx.summon
+  });
   for (const mechType of Object.keys(MECHS)) {
-    const crystals = extractScaledCrystals(vault.mechCrystals?.[mechType] || []);
-    const mechFx = addFx(semanticCrystalFx(crystals, "mech"), berloque.mech);
-    snapshot.crystalFx.byMech[mechType] = {
-      skillDmg: mechFx.skillDmg || 0,
-      eliteDmg: mechFx.eliteDmg || 0,
-      critChance: mechFx.critChance || 0,
-      critDmg: mechFx.critDmg || 0,
-      ranged: semanticCrystalFx(crystals, "ranged"),
-      melee: semanticCrystalFx(crystals, "melee")
-    };
-    if (mechFx.hp || mechFx.spd) {
+    const level = progressionOf(mechType).level;
+    const fx = computeCircleEffects(vault, MECHS[mechType], level);
+    snapshot.crystalFx.byMech[mechType] = fxShape(fx);
+    // Link ativador: snapshot com os slots valendo pros dois
+    // círculos; o world liga por 1 min ao entregar 7 carcaças
+    // ao mesmo tempo (exemplo do Ygor).
+    if (circleLinksOf(vault, mechType).some(link => link.type === "ativador"))
+      snapshot.crystalFx.byMech[mechType].activator = fxShape(
+        computeCircleEffects(vault, MECHS[mechType], level, { activatorActive: true }));
+    // Link eco: pares de habilidades pro world ativar a outra grátis.
+    const eco = ecoSkillPairs(vault, MECHS[mechType]);
+    if (eco.length) snapshot.crystalFx.byMech[mechType].eco = eco;
+    if (fx.mech.hp) {
       const bonus = snapshot.mechBonus[mechType]
         || (snapshot.mechBonus[mechType] = {});
-      bonus.hp = (bonus.hp || 0) + (mechFx.hp || 0);
-      bonus.spd = (bonus.spd || 0) + (mechFx.spd || 0);
+      bonus.hp = (bonus.hp || 0) + fx.mech.hp;
     }
   }
   return snapshot;
@@ -2420,76 +2441,20 @@ function renderVaultUpgrades() {
     button.onclick = () => { action(); saveVault(); renderVault(); };
     box.append(button);
   };
-  const appliedCrystals = vault.mechCrystals[mechType] || [];
-  const mechCap = mechCrystalCapacity(mech);
-  const mechJob = mechCrystalLockJob(vault, mechType);
-  if (mechJob) {
-    const lockLine = document.createElement("div");
-    lockLine.className = "lap-warn";
-    lockLine.textContent = hostLockText(mechJob, mech.name)
-      + " — não joga até terminar.";
-    box.append(lockLine);
-  }
+  // Círculos (2027-01-02): cristal e glândula equipam nos elos.
+  const circleFx = computeCircleEffects(vault, mech, progressionOf(mechType).level);
+  const activeCount = circleFx.summary.filter(item => item.status === "active").length;
   const line = document.createElement("div");
-  line.innerHTML = `💎 Cristais no mecha: ${appliedCrystals.length}/${mechCap}`
-    + (appliedCrystals.length
-      ? `<div class="crystal-list crystal-applied-list">`
-        + appliedCrystals.map(c => crystalCardHtml(c,
-            `${escapeHtml(crystalPotenciesText(c))} • ${escapeHtml(crystalModsText(c))}`)).join("")
-        + `</div>` : "");
+  line.innerHTML = `◯ Círculos do ${mech.name}: <b>${activeCount} efeito(s) ativo(s)</b>`
+    + (circleFx.summary.length
+      ? `<div class="crystal-list">` + circleFx.summary.map(item =>
+          `<div class="crystal-row"><span class="crystal-main"><b>${escapeHtml(item.circle)}</b> `
+          + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}`
+          + `</span></div>`).join("") + `</div>`
+      : " — nenhum slot preenchido ainda.");
   box.append(line);
-  // Tirar cristal do mecha demora 1h e trava o mecha (Ygor
-  // 2026-12-28); ao terminar o cristal volta ao cofre.
-  for (const crystal of appliedCrystals) {
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.disabled = !!mechJob;
-    removeBtn.textContent = `💎 Tirar ${crystalLabel(normalizeCrystal(crystal, vault))} do ${mech.name} (${fmtRemaining(CRYSTAL_REMOVE_MS)} — mecha travado)`;
-    removeBtn.onclick = () => {
-      if (!confirm(`Tirar esse cristal do ${mech.name}? Leva ${fmtRemaining(CRYSTAL_REMOVE_MS)} e o mecha fica travado, sem jogar, até terminar. Depois o cristal volta ao cofre.`)) return;
-      const result = enqueueCrystalRemoval(vault,
-        { type: "mech", mechType }, crystal.uid,
-        { jobUid: nextCraftJobUid() });
-      if (!result.ok) { showToast(result.message); return; }
-      saveVault(); renderVault(); refreshLobbyMechs();
-      showToast(result.waiting
-        ? `⏳ ${mech.name} travado esperando na fila pra tirar o cristal.`
-        : `🔒 Tirando o cristal do ${mech.name} — ${fmtRemaining(CRYSTAL_REMOVE_MS)}, mecha travado.`);
-    };
-    box.append(removeBtn);
-  }
-  if (!mechJob && appliedCrystals.length < mechCap && crystalCount(vault) > 0) {
-    const picker = createCrystalBrowser({
-      capacity: Math.min(mechCap - appliedCrystals.length, crystalCount(vault)),
-      bonusText: c => crystalPotenciesText(c)
-    });
-    box.append(picker.el);
-    addButton(`💎 Aplicar cristal(is) escolhido(s) no ${mechType}`, true, () => {
-      const chosen = picker.selectedUids();
-      if (!chosen.length
-        || (vault.mechCrystals[mechType] || []).length + chosen.length > mechCap) return;
-      const crystals = takeCrystalsByUid(vault, chosen, mechCap);
-      if (!crystals) return;
-      // Sem HP genérico: o cristal vale pelas potências dele
-      // (azul ▲ dá HP no valor dela, via snapshot da expedição).
-      for (const crystal of crystals)
-        (vault.mechCrystals[mechType] ||= []).push(crystal);
-    });
-  }
-  // Hologênica não entra aqui: efeito dela ainda não existe e
-  // consumir a peça por nada seria perder a glândula.
-  // Mesmo caminho do Biolaboratório: peça rastreada no mecha, com
-  // limite por tamanho e 2 do mesmo tipo (peça escolhida é a
-  // primeira da qualidade que couber).
-  for (const quality of Object.keys(GLAND_MECH_EFFECT)) {
-    const candidate = (vault.glandItems || []).find(gland =>
-      gland.quality === quality
-      && canApplyGland(vault, gland.uid, mechType, mech).ok);
-    addButton(`🧬 Glândula ${GLAND_QUALITY_LABEL[quality]} no ${mechType}`,
-      !!candidate, () => {
-        if (candidate) applyGlandToMech(vault, candidate.uid, mechType, mech);
-      });
-  }
+  addButton(`◯ Abrir os círculos do ${mech.name}`, true,
+    () => openCirclesScreen(mechType));
   for (const quality of ["podre", "perfeito", "raro"]) {
     addButton(`🍎 Comer fruto ${quality}`, vault.fruits[quality] > 0, () => {
       vault.fruits[quality]--;
@@ -2520,6 +2485,7 @@ function completeCraftQueue() {
   const now = Date.now();
   // Modificação de cristal vencida entra na arma e promove a fila.
   let changed = completeCrystalApplyJobs(vault, Wep.WEAPONS, now);
+  if (completeLinkCrafts(vault, now).length) changed = true;
   vault.craftQueue = vault.craftQueue.filter(job => {
     if (job.kind === "crystal-apply" || job.kind === "crystal-remove") return true; // tratado acima
     if (job.readyAt > now) return true;
@@ -2532,36 +2498,29 @@ function completeCraftQueue() {
       vault.arsenal[job.targetId] = (vault.arsenal[job.targetId] || 0) + 1;
       // Registro da cópia pro desmanche devolver o que estava nela.
       // Fila antiga com glândula continua valendo (só não entra mais).
-      const jobCrystals = (job.crystals || [])
-        .map(raw => normalizeCrystal(raw, vault));
-      const capacity = weaponCrystalCapacity(Wep.WEAPONS[job.targetId]);
-      // Fila antiga acima da capacidade: excedente volta pro estoque.
-      if (jobCrystals.length > capacity)
-        returnCrystals(vault, jobCrystals.slice(capacity));
+      // Círculos (2027-01-02): cristal/glândula da fila antiga
+      // voltam ao estoque; a cópia nasce sem peça equipada.
+      returnCrystals(vault, (job.crystals || [])
+        .map(raw => normalizeCrystal(raw, vault)));
+      for (const gland of job.glands || [])
+        if (gland?.uid && !(vault.glandItems || []).some(item => item.uid === gland.uid))
+          (vault.glandItems ||= []).push(gland);
       (vault.weaponCopies[job.targetId] ||= []).push({
         uid: nextCopyUid(vault, job.targetId),
-        crystals: jobCrystals.slice(0, capacity),
-        glands: [...(job.glands || [])],
+        crystals: [], glands: [],
         paid: job.paid || null
       });
       syncWeaponBonus(vault);
     } else if (job.kind === "mech") {
       if (!vault.ownedMechs.includes(job.targetId)) vault.ownedMechs.push(job.targetId);
       vault.mechBonus[job.targetId] = vault.mechBonus[job.targetId] || {};
-      const mechCap = mechCrystalCapacity(MECHS[job.targetId]);
-      for (const raw of job.crystals || []) {
-        const crystal = normalizeCrystal(raw, vault);
-        if ((vault.mechCrystals[job.targetId] || []).length >= mechCap) {
-          returnCrystals(vault, [crystal]); // acima da capacidade: volta
-          continue;
-        }
-        (vault.mechCrystals[job.targetId] ||= []).push(crystal);
-      }
-      for (const gland of job.glands || []) {
-        const eff = GLAND_MECH_EFFECT[glandQualityOf(gland)] || {};
-        for (const [k, v] of Object.entries(eff))
-          vault.mechBonus[job.targetId][k] = (vault.mechBonus[job.targetId][k] || 0) + v;
-      }
+      // Círculos (2027-01-02): ingredientes da fila antiga voltam
+      // ao estoque pra equipar nos elos, sem bônus genérico.
+      returnCrystals(vault, (job.crystals || [])
+        .map(raw => normalizeCrystal(raw, vault)));
+      for (const gland of job.glands || [])
+        if (gland?.uid && !(vault.glandItems || []).some(item => item.uid === gland.uid))
+          (vault.glandItems ||= []).push(gland);
     }
     return false;
   });
@@ -2685,13 +2644,13 @@ function crystalPickerDetails(capacity, bonusText, onChange = null) {
 function renderCraft() {
   completeCraftQueue();
   const info = $("craft-info"), queue = $("craft-queue"),
-    weapons = $("craft-weapons"), mechs = $("craft-mechs");
+    weapons = $("craft-weapons"), mechs = $("craft-mechs"), linksEl = $("craft-links");
   if (!info) return;
   $("craft-tabs").innerHTML = areaTabsHtml("craft",
     [["ver", "👀 Ver disponível"], ["armas", "🔫 Fabricar armas"],
-     ["mechas", "🤖 Fabricar mechas"]], craftTab);
+     ["mechas", "🤖 Fabricar mechas"], ["links", "🔗 Fabricar links"]], craftTab);
   wireAreaTabs(renderCraft);
-  for (const tab of ["ver", "armas", "mechas"])
+  for (const tab of ["ver", "armas", "mechas", "links"])
     $(`craft-tab-${tab}`)?.classList.toggle("hide", craftTab !== tab);
   info.innerHTML = `<span class="res-bar">`
     + resChip(RESOURCE_ICONS.mat, "Mat", vault.mat)
@@ -2707,7 +2666,8 @@ function renderCraft() {
   vault.craftQueue.forEach((job, index) => {
     const row = document.createElement("div");
     row.className = "card job-card";
-    const name = job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name
+    const name = job.kind === "link" ? `🔗 ${LINK_LABEL[job.targetId] || "Link"}`
+      : job.kind === "weapon" ? Wep.WEAPONS[job.targetId]?.name
       : job.kind === "gland-removal" ? `tirar glândula do ${job.targetId}`
       : job.kind === "crystal-apply"
         ? `${Wep.WEAPONS[job.targetId]?.name || job.targetId} em melhoramento (💎 ${(job.crystals || []).map(c => crystalLabel(normalizeCrystal(c, vault))).join(" + ")})`
@@ -2822,10 +2782,10 @@ function renderCraft() {
       const card = document.createElement("div"); card.className = "card arsenal-card";
       const title = document.createElement("b");
       title.textContent = `${def.name} (${SIZE_LABEL[def.size]}) — ${Wep.craftHours(def)}h`;
-      const capacity = weaponCrystalCapacity(def);
+      const capacity = 0; // círculos: cristal vai no elo, não na fabricação
       const line = document.createElement("div");
       line.textContent = `Receita: ${recipeText(def)} • Cópias: ${vault.arsenal[def.id] || 0}`
-        + ` • Cristais: até ${capacity}`;
+        + " • Cristal vai nos círculos do mecha";
       // Espaços de cristal do cartão acompanham a escolha no seletor.
       const blueprint = hasWeapon3D(def) ? blueprintEl(def) : null;
       const slots = blueprint ? blueprint.slots : crystalSlotsEl(def);
@@ -2876,17 +2836,15 @@ function renderCraft() {
     title.textContent = `${mech.name} — dificuldade ${mech.difficulty} • energia ${mech.energy}`
       + ` • nível ${prog.level} • ${owned ? "seu" : blueprint ? "diagrama liberado" : "🔒 sem diagrama X"}`;
     const line = document.createElement("div");
-    line.textContent = `Fabricação 5h • até 3 glândulas + cristais até a capacidade `
-      + `${mechCrystalCapacity(mech)} (tem ${(vault.mechCrystals[mech.id] || []).length})`
-      + (owned ? " (reforja: ingredientes viram bônus)" : "");
-    const mechRoom = Math.max(0, mechCrystalCapacity(mech)
-      - (vault.mechCrystals[mech.id] || []).length);
+    line.textContent = "Fabricação 5h • cristal e glândula equipam nos círculos do mecha"
+      + (owned ? " (reforja)" : "");
+    const mechRoom = 0; // círculos: sem cristal na fabricação
     const { details: cPicks, picker: cPicker } = mechRoom > 0
       ? crystalPickerDetails(Math.min(3, mechRoom),
           c => crystalPotenciesText(c))
       : { details: document.createElement("div"), picker: null };
     const gSel = document.createElement("select");
-    [0, 1, 2, 3].forEach(n => gSel.add(new Option(`🧬 ${n} glândula(s)`, n)));
+    [0].forEach(n => gSel.add(new Option("🧬 glândula equipa nos círculos", n)));
     const btn = document.createElement("button");
     btn.textContent = owned ? "Reforjar (5h)" : "Fabricar mecha (5h)";
     btn.disabled = !owned && !blueprint;
@@ -2910,6 +2868,41 @@ function renderCraft() {
     card.append(title, line, cPicks, gSel, btn);
     mechs.append(card);
   });
+  if (linksEl) {
+    linksEl.replaceChildren();
+    const placed = Object.values(vault.circleLinks || {}).flat();
+    const LINK_DESC = {
+      alternador: "Passa 1 slot de um círculo pra outro adjacente (empilha: 2 links = 2 slots).",
+      ativador: "Ao entregar 7 carcaças ao mesmo tempo, os slots dos dois círculos linkados valem pros dois por 1 minuto.",
+      espelho: "Um círculo copia 25% dos efeitos do vizinho, valendo pela tabela dele. Ex.: amarelo perfeito na habilidade 1 da Opressor (+15% buff mais forte) com espelho na passiva rende também +12,5% de primeiro tiro multiplicado.",
+      conversor: "Troca o tipo de um slot de cada lado: um losango vira círculo e um círculo vira losango (troca uma glândula com um cristal).",
+      parasita: "Um círculo apaga (fica pequenininho e branco, efeitos zerados) e o outro dobra. Só entre círculos funcionais.",
+      eco: "Disparar uma habilidade linkada ativa a outra sozinha, grátis.",
+      ponte: "Liga círculos que não são adjacentes e fica latente, sem fazer nada. Ela tem 2 slots: ponha 2 links iguais ali dentro e a ponte ganha a função deles entre os dois círculos."
+    };
+    for (const type of LINK_TYPES) {
+      const recipe = LINK_CRAFT[type];
+      const card = document.createElement("div"); card.className = "card";
+      const title = document.createElement("b");
+      title.textContent = `${LINK_ICON[type]} ${LINK_LABEL[type]} — ${fmtRemaining(recipe.ms)}`;
+      const line = document.createElement("div");
+      line.textContent = LINK_DESC[type]
+        + ` Receita: ${recipe.mat} Mat • No estoque: ${freeLinkCount(vault, type)}`
+        + ` • Colocados: ${placed.filter(l => l.type === type).length}`;
+      const btn = document.createElement("button");
+      btn.disabled = vault.mat < recipe.mat;
+      btn.textContent = btn.disabled
+        ? `Falta material (${recipe.mat} Mat)` : `Fabricar (${recipe.mat} Mat)`;
+      btn.onclick = () => {
+        const result = startLinkCraft(vault, type, { uid: nextCraftJobUid() });
+        if (!result.ok) { showToast(result.message); return; }
+        saveVault(); renderCraft();
+        showToast(`🛠️ Fabricando ${LINK_LABEL[type].toLowerCase()} — pronto em ${fmtRemaining(recipe.ms)}.`);
+      };
+      card.append(title, line, btn);
+      linksEl.append(card);
+    }
+  }
 }
 // Exclamação de novidade (Ygor 2026-12-27): "!" no botão do menu que
 // ganhou coisa nova; abrir o menu marca como visto e o "!" sai.
@@ -2997,13 +2990,17 @@ function copyBonusText(copy) {
 // Espacinhos clicáveis da cópia: vazio abre a janelinha de
 // escolher cristal; cheio abre o detalhe da arma.
 function copySlotsEl(mechType, def, copy) {
-  return crystalSlotsEl(def, copy?.crystals || [], copy?.glands || [], {
-    onCrystalSlot: crystal => {
-      if (crystal || !copy) openWeaponDetail(mechType, def, copy?.uid);
-      else openCrystalPickerWindow(mechType, def, copy.uid, null, { single: true });
-    },
-    onGlandSlot: () => openWeaponDetail(mechType, def, copy?.uid),
-  }).row;
+  // Círculos (2027-01-02): arma não tem mais espacinho de cristal;
+  // o efeito vem do elo de armas do mecha.
+  const row = document.createElement("div");
+  row.className = "copy-circle-link";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "◯ Círculos";
+  btn.title = "Abrir os círculos do mecha";
+  btn.onclick = () => openCirclesScreen(mechType);
+  row.append(btn);
+  return row;
 }
 // Onde a cópia está equipada (pode ser vários mechas/configs).
 function copyPlacesText(uid) {
@@ -3020,67 +3017,8 @@ function copyPlacesText(uid) {
 // filtros combináveis). Abre do detalhe da arma e direto do
 // espacinho vazio na Montagem (Ygor 2026-12-28).
 function openCrystalPickerWindow(mechType, def, uid, onDone = null, opts = {}) {
-  const copy = findCopy(vault, def.id, uid);
-  if (!copy) return false;
-  if (copyImprovingJob(vault, uid)) {
-    showToast("🛠️ Esta arma está em melhoramento — volta quando terminar.");
-    return false;
-  }
-  const room = Math.max(0, weaponCrystalCapacity(def) - (copy.crystals || []).length);
-  if (!room || !canApplyCrystalToCopy(def, copy)) {
-    openWeaponDetail(mechType, def, uid);
-    return false;
-  }
-  if (!crystalCount(vault)) {
-    showToast("💎 Sem cristal no cofre pra colocar aqui.");
-    return false;
-  }
-  const win = document.createElement("div");
-  win.className = "ov crystal-picker-window";
-  win.innerHTML = `<div class="box wide crystal-picker-box">
-    <h2>💎 Cristal pra ${escapeHtml(def.name)}${opts.single ? " — neste espacinho" : ""}</h2>
-    <div class="crystal-picker-scroll" data-picker-host></div>
-    <div class="crystal-picker-foot">
-      <div data-picker-actions hidden>
-        <button type="button" data-picker-apply>💎 Aplicar (1h — arma sai do mecha)</button>
-        <button type="button" data-picker-other>Selecionar outro</button>
-      </div>
-      <div class="menu-foot"><button type="button" data-picker-close class="menu-foot-close">Fechar</button></div>
-    </div>
-  </div>`;
-  const actions = win.querySelector("[data-picker-actions]");
-  const picker = createCrystalBrowser({
-    capacity: opts.single ? 1 : Math.min(room, crystalCount(vault)),
-    bonusText: c => crystalPotenciesText(c),
-    onChange: chosen => { actions.hidden = !chosen.length; }
-  });
-  win.querySelector("[data-picker-host]").append(picker.el);
-  win.querySelector("[data-picker-other]").onclick = () => picker.clearSelection();
-  win.querySelector("[data-picker-close]").onclick = () => win.remove();
-  win.querySelector("[data-picker-apply]").onclick = () => {
-    const chosen = picker.selectedUids();
-    if (!chosen.length || !canApplyCrystalToCopy(def, copy)) return;
-    const crystals = takeCrystalsByUid(vault, chosen, opts.single ? 1 : room);
-    if (!crystals) return;
-    const result = enqueueCrystalApply(vault, def, uid, crystals,
-      { jobUid: nextCraftJobUid() });
-    if (!result.ok) {
-      returnCrystals(vault, crystals);
-      showToast(result.message || "Não deu pra começar a modificação.");
-      return;
-    }
-    saveVault(); win.remove();
-    document.getElementById("weapon-detail")?.remove();
-    renderVault();
-    if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
-    refreshLobbyMechs();
-    showToast(result.waiting
-      ? `⏳ ${def.name} em melhoramento: esperando na fila, depois leva 1h. Ela saiu do mecha.`
-      : `🛠️ ${def.name} em melhoramento por 1h — saiu do mecha e volta pronta.`);
-    if (onDone) onDone();
-    else openWeaponDetail(mechType, def, uid);
-  };
-  document.body.appendChild(win);
+  // Círculos (2027-01-02): cristal não instala mais na arma.
+  openCirclesScreen(mechType);
   return true;
 }
 // Detalhe de UMA cópia: atributos, cristais dela e ações nela.
@@ -3117,7 +3055,7 @@ function openWeaponDetail(mechType, def, uid) {
     ${improvingJob && improvingJob.crystals?.length ? `<div>💎 ${improvingJob.crystals.map(c => escapeHtml(crystalLabel(normalizeCrystal(c, vault)))).join(" + ")}</div>` : ""}
     ${improvingJob && ["crystal-apply", "crystal-remove"].includes(improvingJob.kind) ? `<button type="button" data-detail-cancel-apply>✖ Cancelar (${improvingJob.kind === "crystal-remove" ? "cristal fica na arma" : "cristal volta ao cofre"})</button>` : ""}
     <div class="weapon-stats">${weaponStatsLines(def).map(line => `<div>${line}</div>`).join("")}</div>
-    <div><b>Melhoramentos desta cópia</b></div>
+    <div><b>Melhoramento vem dos círculos do mecha</b></div>
     ${crystalLines.length
       ? `<div class="crystal-list crystal-applied-list">${crystalLines.join("")}</div>`
       : ""}
@@ -3144,13 +3082,11 @@ function openWeaponDetail(mechType, def, uid) {
   // filtros combináveis dentro (Ygor 2026-12-28), não lista
   // um embaixo do outro na tela da arma.
   const pickerHost = ov.querySelector("[data-detail-crystal-picker]");
-  if (!improvingJob && detailRoom > 0 && crystalCount(vault) > 0) {
+  if (!improvingJob) {
     const openBtn = document.createElement("button");
     openBtn.type = "button";
-    openBtn.textContent = `💎 Escolher cristal pra instalar (até ${detailRoom})`;
-    openBtn.disabled = !canApplyCrystalToCopy(def, copy);
-    openBtn.title = canApplyCrystalToCopy(def, copy) ? ""
-      : `Esta arma já está no limite de ${weaponCrystalCapacity(def)} cristais`;
+    openBtn.textContent = "◯ Abrir os círculos do mecha";
+    openBtn.title = "Cristal agora vai nos elos do mecha, não na arma";
     openBtn.onclick = () => openCrystalPickerWindow(mechType, def, uid);
     pickerHost.append(openBtn);
   }
@@ -3476,7 +3412,7 @@ function renderHangarPanel() {
   title.innerHTML = `${catIcon("montagem","22px")} Montagem — ${escapeHtml(mech.name)}`;
   const sub = document.createElement("p");
   sub.className = "hangar-panel-sub";
-  sub.textContent = `Nível ${prog.level}/10 • toque numa arma pra ver os cristais dela`;
+  sub.textContent = `Nível ${prog.level}/10 • cristal e glândula equipam nos círculos`;
   body.append(title, sub);
   mech.configs.forEach((config, index) => {
     const locked = prog.level < configUnlockLevel(config.letter);
@@ -3624,6 +3560,11 @@ function renderHangarPanel() {
     card.append(select);
     body.append(card);
   });
+  const openCircles = document.createElement("button");
+  openCircles.type = "button"; openCircles.className = "hangar-big";
+  openCircles.textContent = "◯ Círculos do mecha (cristais e glândulas)";
+  openCircles.onclick = () => openCirclesScreen(mechType);
+  body.append(openCircles);
   const openVault = document.createElement("button");
   openVault.type = "button"; openVault.className = "hangar-big";
   openVault.innerHTML = `${catIcon("cofre","20px")} Abrir o Cofre`;
@@ -3655,6 +3596,527 @@ function closeHangarPanel(fromPopState = false) {
   refreshLobbyMechs();
   if (S.online && !S.isHost) sendMechChoice();
 }
+// ===== Tela dos círculos/elos (Ygor 2027-01-02) =====
+// Anéis etéreos nas posições de relógio dele, passiva toda dentro
+// do verde grande, nomes fora com tracinho, slot losango=cristal
+// e redondo=glândula, opções do slot na frente (cor → qualidade),
+// sons e brilhinhos, Build atual e legenda nos cards de ajuda.
+let circlesSelected = "basic";
+let circlesLinkType = "alternador";
+const CIRCLE_POS = {
+  basic: { x: 50, y: 48, d: 52 },
+  skill1: { x: 34, y: 16, d: 30 },
+  skill3: { x: 68, y: 20, d: 35 },
+  skill2: { x: 70, y: 64, d: 30 },
+  passive: { x: 41, y: 60, d: 22 },
+  weapons: { x: 27, y: 76, d: 29 }
+};
+function circlePos(circle) {
+  if (circle.nestedIn) {
+    const parent = CIRCLE_POS[circle.nestedIn] || CIRCLE_POS.basic;
+    return { x: parent.x + 7, y: parent.y + 8, d: 17 };
+  }
+  return CIRCLE_POS[circle.id] || CIRCLE_POS.basic;
+}
+function openCirclesScreen(mechType = S.selectedMech) {
+  document.getElementById("circles-screen")?.remove();
+  const mech = MECHS[mechType] || MECHS.Watcher;
+  const level = progressionOf(mech.id).level;
+  const circles = effectiveCircles(vault, mech);
+  if (!circles.some(circle => circle.id === circlesSelected))
+    circlesSelected = "basic";
+  const ov = document.createElement("div");
+  ov.id = "circles-screen";
+  ov.className = "ov";
+  const fx = computeCircleEffects(vault, mech, level);
+  const ringHtml = circles.map(circle => {
+    const pos = circlePos(circle);
+    const locked = circleLocked(mech, circle, level);
+    // Parasita: círculo apagado fica bem pequenininho e branco (Ygor).
+    const color = circle.parasitized ? "#f8fafc"
+      : locked ? "#64748b" : circle.color;
+    const state = circleState(vault, mech.id, circle.id);
+    const filled = Object.keys(state.slots).length + (state.extra ? 1 : 0) + (state.mixExtra ? 1 : 0) + (state.glandExtra ? 1 : 0);
+    const synergy = synergyInfo(vault, mech, circle).open
+      || mixSynergy(vault, mech, circle) || glandSynergyOpen(vault, mech, circle);
+    const labelSide = pos.x < 50 ? "left" : "right";
+    return `<button type="button" class="circle-ring${circle.id === circlesSelected ? " sel" : ""}${locked ? " locked" : ""}${circle.parasitized ? " parasitized" : ""}${circle.doubled ? " doubled" : ""}"
+      data-circle="${circle.id}" title="${escapeHtml(circle.label)}"
+      style="left:${pos.x}%;top:${pos.y}%;width:${pos.d}%;--ring:${color}">
+      <span class="circle-ring-halo"></span>
+      <span class="circle-ring-core"></span>
+      ${filled ? `<span class="circle-ring-count">${filled}</span>` : ""}
+      ${synergy ? `<span class="circle-ring-synergy" title="Sinergia aberta">✦</span>` : ""}
+    </button>
+    <span class="circle-label ${labelSide}" style="left:${pos.x}%;top:${pos.y}%">
+      <span class="circle-label-line"></span>${escapeHtml(circle.label)}${circle.parasitized
+        ? " 🦠 apagado" : circle.doubled ? " 🦠 dobrado" : locked
+        ? circle.kind === "weapons" ? " 🔒 sem exaltada" : ` 🔒 nv.${circle.unlockLevel}` : ""}
+    </span>`;
+  }).join("");
+  const selected = circles.find(circle => circle.id === circlesSelected) || circles[0];
+  const state = circleState(vault, mech.id, selected.id);
+  const synergy = synergyGroup(vault, mech, selected);
+  const combo = synergyInfo(vault, mech, selected);
+  const mix = mixSynergy(vault, mech, selected);
+  const trio = glandSynergy(vault, mech, selected);
+  const sameTrio = glandSameTypeSynergy(vault, mech, selected);
+  const glandOpen = glandSynergyOpen(vault, mech, selected);
+  const glandUnconnected = glandUnconnectedSynergy(vault, mech, selected);
+  const slotIds = [...selected.slots.map(slot => slot.id),
+    ...((combo.open || state.extra) && !selected.extraMovedAway ? ["extra"] : []),
+    ...((mix || state.mixExtra) && !selected.mixExtraMovedAway ? ["mixExtra"] : []),
+    ...((glandOpen || state.glandExtra) && !selected.glandExtraMovedAway ? ["glandExtra"] : [])];
+  const slotsHtml = slotIds.map(slotId => {
+    const slot = slotId === "extra" ? { id: "extra", type: "crystal" }
+      : slotId === "mixExtra" ? { id: "mixExtra", type: "any" }
+      : slotId === "glandExtra" ? { id: "glandExtra", type: "gland" }
+      : selected.slots.find(item => item.id === slotId);
+    const info = slotStatus(vault, mech, selected, slotId, level);
+    const item = info.crystal || info.gland;
+    const hex = info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.hex
+      : info.gland ? "#f472b6" : "transparent";
+    const name = info.crystal
+      ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
+      : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} ${GLAND_QUALITY_LABEL[info.gland.quality]}`
+      : slot.type === "crystal" ? "slot de cristal"
+      : slot.type === "any" ? "slot mix: cristal ou glândula" : "slot de glândula";
+    const synergySlot = ["extra", "mixExtra", "glandExtra"].includes(slotId)
+      || slot.synergySlot;
+    return `<button type="button" class="circle-slot ${slot.type} ${info.status}${synergySlot ? " extra synergy-slot" : ""}"
+      data-circle-slot="${slotId}" style="--slot:${hex}"
+      title="${escapeHtml(name)}">
+      <span class="circle-slot-shape"></span>
+      <span class="circle-slot-name">${slotId === "extra"
+        ? `✦ extra da sinergia${info.countsAs === 2 ? " • conta como 2" : ""}<br>`
+        : slotId === "glandExtra" ? `✦ sinergia de glândula${info.countsAs === 2 ? " • vale 2" : info.status !== "empty" ? " • conta 1" : glandUnconnected ? " • conta 1, libera 2 no básico (sem conexão)" : ""}<br>`
+        : slotId === "mixExtra" ? "✦ extra mix 2+2<br>"
+        : slot.synergySlot ? `✦ slot de sinergia movido${info.countsAs === 2 ? " • vale 2" : ""}<br>`
+        : slot.transferredFrom ? "⇄ slot movido por link (não conta pra sinergia daqui)<br>"
+        : slot.bonus ? "✦ slot liberado no básico<br>" : ""}${escapeHtml(name)}</span>
+      <span class="circle-slot-status">${info.status === "empty" ? "toque pra equipar"
+        : escapeHtml(info.effect?.label || info.reason || info.status)}</span>
+    </button>`;
+  }).join("");
+  // Clicar num círculo mostra o que está nele antes dos links (Ygor).
+  const previewRows = slotIds.map(slotId => {
+    const info = slotStatus(vault, mech, selected, slotId, level);
+    if (info.status === "empty") return "";
+    const name = info.crystal
+      ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
+      : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} (${GLAND_BODY_FUNCTION[info.gland.type]}) ${GLAND_QUALITY_LABEL[info.gland.quality]}` : "";
+    return `<div class="circles-build-row ${info.status}"><b>${escapeHtml(name)}</b> — ${escapeHtml(info.effect?.label || info.reason || info.status)}</div>`;
+  }).filter(Boolean).join("");
+  const previewHtml = `<div class="circle-preview"><b>O que está neste círculo</b>`
+    + (previewRows || `<div class="circle-synergy-hint">Nada equipado aqui ainda.</div>`)
+    + `</div>`;
+  const links = circleLinksOf(vault, mech.id);
+  const posOf = id => circlePos(circles.find(c => c.id === id) || { id });
+  const linkLines = links.map(link => {
+    const a = posOf(link.from), b = posOf(link.to);
+    const inert = link.type === "ponte" && !bridgeState(link).active;
+    return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
+      class="circle-link-line ${link.type}${inert ? " inert" : ""}"/>`;
+  }).join("");
+  const labelOf = id => circles.find(c => c.id === id)?.label || id;
+  const touching = links.filter(l => l.from === selected.id || l.to === selected.id);
+  const linkRow = link => {
+    const arrow = ["alternador", "espelho", "parasita"].includes(link.type) ? "→" : "↔";
+    if (link.viaBridge) return `<div class="circle-link-row">
+      <span>🌉 ${LINK_ICON[link.type]} ${escapeHtml(LINK_LABEL[link.type])} pela ponte:
+        ${escapeHtml(labelOf(link.from))} ${arrow} ${escapeHtml(labelOf(link.to))} (ativa)</span>
+    </div>`;
+    let ponte = "", bridgeSlots = "";
+    if (link.type === "ponte") {
+      const state = bridgeState(link);
+      ponte = state.active
+        ? ` (ativa: 2 ${LINK_LABEL[state.type].replace("Link ", "")} nos slots)`
+        : ` (latente ${state.filled}/2 — ponha 2 links iguais nos slots)`;
+      bridgeSlots = `<div class="circle-bridge-slots">${[0, 1].map(i => {
+        const slot = link.slots?.[i];
+        return slot
+          ? `<span>${LINK_ICON[slot.type]} ${escapeHtml(LINK_LABEL[slot.type])}
+              <button type="button" data-bridge-remove="${escapeHtml(link.uid)}:${i}">Tirar do slot</button></span>`
+          : `<span>slot vazio <button type="button" data-bridge-fill="${escapeHtml(link.uid)}"
+              ${circlesLinkType === "ponte" || !freeLinkCount(vault, circlesLinkType) ? "disabled" : ""}>
+              Pôr ${LINK_ICON[circlesLinkType]} ${escapeHtml(LINK_LABEL[circlesLinkType].replace("Link ", ""))} aqui</button></span>`;
+      }).join("")}</div>`;
+    }
+    return `<div class="circle-link-row">
+      <span>${LINK_ICON[link.type]} ${escapeHtml(LINK_LABEL[link.type])}:
+        ${escapeHtml(labelOf(link.from))} ${arrow} ${escapeHtml(labelOf(link.to))}${ponte}</span>
+      <button type="button" data-remove-link="${escapeHtml(link.uid)}">Remover link</button>
+      ${bridgeSlots}
+    </div>`;
+  };
+  // Ações do tipo escolhido no seletor, pros alvos válidos dele:
+  // adjacentes pros comuns, não-adjacentes pra ponte (que fica
+  // latente até ter 2 links iguais nos slots), só habilidades
+  // pro eco.
+  const adjacent = adjacentCircleIds(mech, selected.id);
+  const targets = circlesLinkType === "ponte"
+    ? circles.map(c => c.id).filter(id => id !== selected.id
+      && !adjacent.includes(id) && !c_nested(id))
+    : adjacent;
+  function c_nested(id) {
+    return !!circles.find(c => c.id === id)?.nestedIn || !!selected.nestedIn;
+  }
+  const stock = freeLinkCount(vault, circlesLinkType)
+    && linksOnCircle(vault, mech, selected.id) < maxLinksForCircle(selected.id);
+  const placeBtn = (from, to, label, slotId = "") =>
+    `<button type="button" data-place-link="${circlesLinkType}"
+      data-link-from="${from}" data-link-to="${to}" data-link-slot="${slotId}" ${stock ? "" : "disabled"}>${label}</button>`;
+  const actionsFor = otherId => {
+    const other = labelOf(otherId);
+    switch (circlesLinkType) {
+      case "alternador": {
+        let html = placeBtn(selected.id, otherId, `⇄ Doar 1 slot pra ${escapeHtml(other)}`)
+          + placeBtn(otherId, selected.id, `⇄ Receber 1 slot de ${escapeHtml(other)}`);
+        // Mover o slot de sinergia tudo bem: continua valendo lá.
+        if (combo.open && !selected.extraMovedAway)
+          html += placeBtn(selected.id, otherId, `⇄✦ Mover slot de sinergia de cristal pra ${escapeHtml(other)}`, "extra");
+        if (glandOpen && !selected.glandExtraMovedAway)
+          html += placeBtn(selected.id, otherId, `⇄✦ Mover slot de sinergia de glândula pra ${escapeHtml(other)}`, "glandExtra");
+        if (mix && !selected.mixExtraMovedAway)
+          html += placeBtn(selected.id, otherId, `⇄✦ Mover slot extra mix pra ${escapeHtml(other)}`, "mixExtra");
+        return html;
+      }
+      case "ativador": return placeBtn(selected.id, otherId, `⚡ Ativador com ${escapeHtml(other)}`);
+      case "espelho": return placeBtn(selected.id, otherId, `🪞 Este elo copia 25% de ${escapeHtml(other)}`)
+        + placeBtn(otherId, selected.id, `🪞 ${escapeHtml(other)} copia 25% deste elo`);
+      case "conversor": return placeBtn(selected.id, otherId, `🔀 Trocar tipo de slot com ${escapeHtml(other)}`)
+        + placeBtn(otherId, selected.id, `🔀 Trocar tipo de slot (inverso) com ${escapeHtml(other)}`);
+      case "parasita": return placeBtn(selected.id, otherId, `🦠 Apagar este elo pra dobrar ${escapeHtml(other)}`)
+        + placeBtn(otherId, selected.id, `🦠 Apagar ${escapeHtml(other)} pra dobrar este elo`);
+      case "eco": return circles.find(c => c.id === otherId)?.kind === "skill"
+        && selected.kind === "skill"
+        ? placeBtn(selected.id, otherId, `🔊 Eco com ${escapeHtml(other)}`) : "";
+      case "ponte": return placeBtn(selected.id, otherId,
+        `🌉 Ponte latente com ${escapeHtml(other)} (2 slots pra links iguais)`);
+      default: return "";
+    }
+  };
+  const actionsHtml = targets.map(actionsFor).join("");
+  const linksHtml = `<div class="circle-links">
+      <b>🔗 Links deste elo (${linksOnCircle(vault, mech, selected.id)}/${maxLinksForCircle(selected.id)})</b>
+      <span class="circle-synergy-hint">estoque: ${LINK_TYPES
+        .map(t => `${LINK_ICON[t]} ×${freeLinkCount(vault, t)}`).join(" • ")}
+        (fabrica na Fabricação)</span>
+      ${touching.length ? touching.map(linkRow).join("")
+        : "<div class=\"circle-synergy-hint\">Nenhum link aqui ainda.</div>"}
+      <div class="circle-link-types">${LINK_TYPES.map(t =>
+        `<button type="button" data-link-type="${t}"
+          class="${t === circlesLinkType ? "sel" : ""}">${LINK_ICON[t]} ${escapeHtml(LINK_LABEL[t].replace("Link ", ""))}</button>`).join("")}
+      </div>
+      <div class="circle-link-actions">${actionsHtml
+        || `<span class="circle-synergy-hint">${circlesLinkType === "eco"
+          ? "Eco só liga habilidade com habilidade: selecione uma habilidade."
+          : "Sem alvo válido pra esse link aqui."}</span>`}
+      </div>
+    </div>`;
+  ov.innerHTML = `<div class="box wide circles-box">
+    <h2>◯ Círculos — ${escapeHtml(mech.name)} <small>nível ${level}/10 • foco ${mech.accepts === "cristais" ? "cristais" : mech.accepts === "glandulas" ? "glândulas" : "mix (metade/metade)"}</small></h2>
+    <div class="circles-stage"><svg class="circle-link-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${linkLines}</svg>${ringHtml}
+      <div class="circles-mech-name">${escapeHtml(mech.name)}</div>
+    </div>
+    <div class="circles-selected">
+      <b>${escapeHtml(selected.label)}</b>
+      ${synergy ? `<span class="circle-synergy-chip">✦ sinergia ${escapeHtml(synergy)} — slot extra aberto</span>` : ""}
+      ${!synergy && combo.combination ? `<span class="circle-synergy-chip">✦ combinação — slot extra aberto; cristal que dá pra fazer com os presentes conta como 2 e libera slot no básico</span>` : ""}
+      ${mix ? `<span class="circle-synergy-chip">✦ sinergia mix 2+2 — slot extra cristal ou glândula</span>` : ""}
+      ${trio ? `<span class="circle-synergy-chip">✦ trio de glândulas — ${escapeHtml(glandMatrixRowText(trio))}; glândula do slot de sinergia vale 2</span>` : ""}
+      ${sameTrio ? `<span class="circle-synergy-chip">✦ 3 ${escapeHtml(GLAND_TYPE_LABEL[sameTrio])}s iguais — slot de sinergia aberto; outra igual nele vale por 2</span>` : ""}
+      ${glandUnconnected ? `<span class="circle-synergy-chip">✦ 3 glândulas sem conexão — a do extra conta 1 só, mas libera 2 slots de glândula no básico</span>` : ""}
+      ${!combo.open && !mix && !glandOpen ? `<span class="circle-synergy-hint">3 cristais do mesmo grupo, ou 3 cores com 2 combinando (primárias, secundárias, quentes, frias), abrem slot extra; 2 cristais + 2 glândulas abrem o extra mix; qualquer 3 glândulas abrem slot extra de glândula (trio da matriz ou 3 iguais valem 2; diferentes sem conexão contam 1 e liberam 2 slots no básico)</span>` : ""}
+      <div class="circle-slots">${slotsHtml}</div>
+      ${previewHtml}
+      ${linksHtml}
+    </div>
+    <div class="circles-bottom">
+      <section class="card circles-build">
+        <h3>Build atual</h3>
+        ${fx.summary.length ? fx.summary.map(item =>
+          `<div class="circles-build-row ${item.status}"><b>${escapeHtml(item.circle)}</b> `
+          + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}</div>`).join("")
+          : "<div>Nenhum slot preenchido ainda. Toque num elo, depois num slot.</div>"}
+      </section>
+      <section class="card circles-help">
+        <h3>Como ler os slots</h3>
+        <div>◆ losango = cristal &nbsp; ● círculo = glândula</div>
+        <div><b>Ativa</b> funciona agora • <b>latente</b> espera o nível 5 • <b>inerte</b> sem efeito neste elo</div>
+        <div>Mesma cor empilhada sobe em escadinha: ×1, ×2,5, ×4,5. Três do mesmo grupo, ou 3 cores com pelo menos 2 combinando entre si (primárias, secundárias, quentes, frias), abrem slot extra. Se o cristal do extra é um que dá pra fazer com os cristais do elo (vermelho+azul faz roxo; 3 quentes fazem Obsidiana), ele <b>conta como 2</b> na escadinha e libera um slot de cristal no círculo básico. 2 cristais + 2 glândulas abrem o extra mix, que aceita os dois.</div>
+        <div>🧬 <b>Matriz de glândulas</b> — cada tipo é uma função do corpo. Qualquer 3 glândulas abrem slot extra de glândula (maior): trio da matriz vale 2 e libera slot de glândula no básico; 3 iguais, outra igual vale por 2; 3 diferentes sem conexão, a do extra conta 1 só e libera 2 slots de glândula no básico:<br>${GLAND_MATRIX.map(row => escapeHtml(glandMatrixRowText(row))).join("<br>")}</div>
+        <div>🔗 <b>Alternador</b> passa 1 slot pro adjacente: no destino dá pra interagir com ele, mas ele não conta pra sinergia de lá. Mover o próprio slot de sinergia tudo bem — ele continua valendo onde pousar.</div>
+        <div>🔗 <b>Alternador</b> passa 1 slot pro adjacente. <b>Ativador</b>: entregar 7 carcaças ao mesmo tempo faz os slots dos dois valerem pros dois por 1 minuto. <b>Conversor</b> troca o tipo de um slot de cada lado. <b>Parasita</b> apaga um elo (pequenininho e branco) e dobra o outro. <b>Eco</b>: disparar uma habilidade ativa a outra grátis. <b>Ponte</b> liga não-adjacentes e fica latente: ponha 2 links iguais nos 2 slots dela pra ela ganhar a função deles.</div>
+        <div>🪞 <b>Espelho</b>: um elo copia 25% dos efeitos do vizinho, valendo pela tabela dele. Exemplo: amarelo perfeito na habilidade 1 da Opressor vale +15% de buff mais forte; com espelho na passiva, esse amarelo rende também pela tabela da passiva (+8% dano de habilidade) com 25% da força (Ygor) = <b>+4%</b> a mais.</div>
+      </section>
+    </div>
+    <div class="menu-foot"><button type="button" data-circles-close class="menu-foot-close">Fechar</button></div>
+  </div>`;
+  ov.addEventListener("click", event => {
+    if (event.target === ov || event.target.closest("[data-circles-close]")) {
+      ov.remove();
+      refreshLobbyMechs();
+      return;
+    }
+    const ring = event.target.closest("[data-circle]");
+    if (ring) {
+      circlesSelected = ring.dataset.circle;
+      playCrystalTap(null, circles.findIndex(c => c.id === circlesSelected));
+      openCirclesScreen(mech.id);
+      return;
+    }
+    const slotBtn = event.target.closest("[data-circle-slot]");
+    if (slotBtn) { openCircleSlotPicker(mech, selected, slotBtn.dataset.circleSlot, event); return; }
+    const typeBtn = event.target.closest("[data-link-type]");
+    if (typeBtn) {
+      circlesLinkType = typeBtn.dataset.linkType;
+      playCrystalTap(null, 2);
+      openCirclesScreen(mech.id);
+      return;
+    }
+    const placeBtn = event.target.closest("[data-place-link]");
+    if (placeBtn) {
+      const result = placeLink(vault, mech, { type: placeBtn.dataset.placeLink,
+        from: placeBtn.dataset.linkFrom, to: placeBtn.dataset.linkTo,
+        slotId: placeBtn.dataset.linkSlot || null, level });
+      if (!result.ok) { showToast(result.message); return; }
+      saveVault(); playCrystalTap(null, 4); hangarSparks(event.clientX, event.clientY);
+      const placedMsg = {
+        alternador: "⇄ Link alternador colocado: 1 slot passou pro outro elo.",
+        ativador: "⚡ Link ativador colocado: entregue 7 carcaças ao mesmo tempo pra ligar.",
+        espelho: "🪞 Link espelho colocado: 25% dos efeitos do vizinho, pela tabela do espelho.",
+        conversor: "🔀 Link conversor colocado: um slot de cada lado trocou de tipo."
+          + (result.ejected?.length ? " Peça que não combinava voltou ao estoque." : ""),
+        parasita: "🦠 Link parasita colocado: um elo apagou e o outro dobrou.",
+        eco: "🔊 Link eco colocado: disparar uma habilidade ativa a outra grátis.",
+        ponte: "🌉 Ponte colocada e latente: ponha 2 links iguais nos slots dela pra ativar."
+      };
+      showToast(placedMsg[result.link.type] || "Link colocado.");
+      openCirclesScreen(mech.id);
+      if (S.online && !S.isHost) sendMechChoice();
+      return;
+    }
+    const bridgeFillBtn = event.target.closest("[data-bridge-fill]");
+    if (bridgeFillBtn) {
+      const result = placeLinkInBridge(vault, mech,
+        bridgeFillBtn.dataset.bridgeFill, circlesLinkType, { level });
+      if (!result.ok) { showToast(result.message); return; }
+      saveVault(); playCrystalTap(null, 4); hangarSparks(event.clientX, event.clientY);
+      showToast(result.ponte.active
+        ? `🌉 Ponte ativa: 2 links iguais, função de ${LINK_LABEL[result.ponte.type].toLowerCase()} entre os círculos.`
+        : `🌉 Link no slot da ponte (${result.ponte.filled}/2): ainda latente, precisa de 2 iguais.`);
+      openCirclesScreen(mech.id);
+      if (S.online && !S.isHost) sendMechChoice();
+      return;
+    }
+    const bridgeRemoveBtn = event.target.closest("[data-bridge-remove]");
+    if (bridgeRemoveBtn) {
+      const [bridgeUid, slotIndex] = bridgeRemoveBtn.dataset.bridgeRemove.split(":");
+      const result = removeLinkFromBridge(vault, mech, bridgeUid, Number(slotIndex));
+      if (result.ok) {
+        saveVault(); playCrystalTap(null, 1);
+        showToast("Link tirado do slot da ponte — voltou ao estoque, ponte latente.");
+        openCirclesScreen(mech.id);
+        if (S.online && !S.isHost) sendMechChoice();
+      }
+      return;
+    }
+    const removeBtn = event.target.closest("[data-remove-link]");
+    if (removeBtn) {
+      const result = removeLink(vault, mech, removeBtn.dataset.removeLink);
+      if (result.ok) {
+        saveVault(); playCrystalTap(null, 1);
+        showToast("Link removido — a peça voltou ao estoque."
+          + (result.ejected?.length ? " Peça do slot convertido também voltou." : "")
+          + (result.returnedUids?.length > 1 ? " Os links dos slots da ponte também voltaram ao estoque." : ""));
+        openCirclesScreen(mech.id);
+        if (S.online && !S.isHost) sendMechChoice();
+      }
+    }
+  });
+  document.body.appendChild(ov);
+}
+// Opções do slot na frente, tela temporária: primeiro a cor
+// (ou tipo da glândula), depois a qualidade que o jogador tem,
+// depois a peça exata.
+function openCircleSlotPicker(mech, circle, slotId, event = null) {
+  document.getElementById("circle-slot-picker")?.remove();
+  const level = progressionOf(mech.id).level;
+  const info = slotStatus(vault, mech, circle, slotId, level);
+  const slotType = slotId === "extra" ? "crystal" : slotId === "mixExtra" ? "any"
+    : slotId === "glandExtra" ? "gland"
+    : circle.slots.find(slot => slot.id === slotId)?.type;
+  const win = document.createElement("div");
+  win.id = "circle-slot-picker";
+  win.className = "ov circle-picker-ov";
+  const currentName = info.crystal
+    ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
+    : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} ${GLAND_QUALITY_LABEL[info.gland.quality]}`
+    : null;
+  win.innerHTML = `<div class="box wide circle-picker-box">
+    <h2>${slotType === "crystal" ? "◆ Cristal" : slotType === "any" ? "◆● Cristal ou glândula" : "● Glândula"} — ${escapeHtml(circle.label)}${slotId === "extra" ? " (extra da sinergia)" : slotId === "glandExtra" ? " (sinergia de glândula)" : slotId === "mixExtra" ? " (extra mix 2+2)" : /^(?:g?bonus)\d+$/.test(slotId) ? " (slot liberado no básico)" : ""}</h2>
+    ${currentName ? `<div>Equipado: <b>${escapeHtml(currentName)}</b> — ${escapeHtml(info.effect?.label || info.reason || "")}
+      <button type="button" data-circle-unequip>Tirar (volta ao estoque)</button></div>` : ""}
+    <div data-circle-picker-body></div>
+    <div class="menu-foot"><button type="button" data-circle-picker-close class="menu-foot-close">Fechar</button></div>
+  </div>`;
+  const body = win.querySelector("[data-circle-picker-body]");
+  const done = (message, color = null, quality = null) => {
+    saveVault();
+    playCrystalTap(null, 0, color, quality);
+    if (event) hangarSparks(event.clientX, event.clientY);
+    win.remove();
+    openCirclesScreen(mech.id);
+    if (S.online && !S.isHost) sendMechChoice();
+    if (message) showToast(message);
+  };
+  win.querySelector("[data-circle-picker-close]").onclick = () => win.remove();
+  win.querySelector("[data-circle-unequip]")?.addEventListener("click", () => {
+    const result = unequipFromCircle(vault, mech, circle.id, slotId);
+    done(result.extraClosed
+      ? "Tirado. A sinergia desfez e o slot extra fechou — a peça dele voltou ao estoque."
+        + (result.bonusClosed?.length
+          ? " O slot liberado no básico fechou e o cristal dele voltou ao estoque." : "")
+      : result.bonusClosed?.length
+        ? "Tirado. O slot liberado no básico fechou e o cristal dele voltou ao estoque."
+        : "Tirado — voltou ao estoque.");
+  });
+  const renderKind = kind => {
+  if (kind === "crystal") {
+    if (!acceptsCrystals(mech)) {
+      body.innerHTML = "<p>Esse mecha só aceita glândulas.</p>";
+    } else {
+      const available = availableCrystals(vault);
+      const current = info.crystal;
+      const pool = current && !available.some(c => c.uid === current.uid)
+        ? [...available, current] : available;
+      if (!pool.length) body.innerHTML = "<p>Sem cristal no estoque. Cristais caem na expedição e melhoram na Lapidação.</p>";
+      else {
+        body.innerHTML = "<p>1) Escolha a cor:</p><div class=\"circle-picker-grid\">"
+          + CIRCLE_COLOR_ORDER.map(color => {
+            const count = pool.filter(c => c.color === color).length;
+            return `<button type="button" data-pick-color="${color}" ${count ? "" : "disabled"}>
+              <span class="part-dot" style="background:${CRYSTAL_COLORS[color].hex};display:inline-block"></span>
+              ${escapeHtml(CRYSTAL_COLORS[color].label)} (${count})</button>`;
+          }).join("") + "</div><div data-pick-quality></div>";
+        body.querySelectorAll("[data-pick-color]").forEach(btn => {
+          btn.onclick = () => {
+            const color = btn.dataset.pickColor;
+            playCrystalTap(null, CIRCLE_COLOR_ORDER.indexOf(color), color);
+            const host = body.querySelector("[data-pick-quality]");
+            host.innerHTML = "<p>2) Escolha a qualidade que você tem:</p>"
+              + "<div class=\"circle-picker-grid\">"
+              + ["aspero", "perfeito", "rutilado"].map(quality => {
+                const pieces = pool.filter(c => c.color === color && c.quality === quality);
+                return `<button type="button" data-pick-quality-btn="${quality}" ${pieces.length ? "" : "disabled"}>
+                  ${CRYSTAL_QUALITY_LABEL[quality]} (${pieces.length})</button>`;
+              }).join("") + "</div><div data-pick-piece></div>";
+            host.querySelectorAll("[data-pick-quality-btn]").forEach(qBtn => {
+              qBtn.onclick = () => {
+                const quality = qBtn.dataset.pickQualityBtn;
+                const pieces = pool.filter(c => c.color === color && c.quality === quality);
+                const pieceHost = host.querySelector("[data-pick-piece]");
+                pieceHost.innerHTML = "<p>3) Qual peça?</p><div class=\"circle-picker-grid\">"
+                  + pieces.map(piece => `<button type="button" data-pick-piece-btn="${escapeHtml(piece.uid)}">
+                      ${escapeHtml(crystalLabel(piece))}${piece.uid === current?.uid ? " (equipada)" : ""}</button>`).join("")
+                  + "</div>";
+                pieceHost.querySelectorAll("[data-pick-piece-btn]").forEach(pBtn => {
+                  pBtn.onclick = () => {
+                    const result = equipInCircle(vault, mech, circle.id, slotId,
+                      "crystal", pBtn.dataset.pickPieceBtn);
+                    if (!result.ok) { showToast(result.message); return; }
+                    done(result.countsAs === 2
+                      ? "✦ Esse cristal conta como 2 — liberou um slot de cristal no básico!"
+                      : result.synergyOpen && slotId !== "extra"
+                        ? "✦ Sinergia! Slot extra aberto neste elo."
+                        : result.bonusClosed?.length
+                          ? "Cristal equipado. O slot liberado no básico fechou e o cristal dele voltou ao estoque."
+                          : "Cristal equipado no elo.", color, quality);
+                  };
+                });
+              };
+            });
+          };
+        });
+      }
+    }
+  } else if (!acceptsGlands(mech)) {
+    body.innerHTML = "<p>Esse mecha só aceita cristais.</p>";
+  } else {
+    const equippedElsewhere = new Set();
+    for (const byCircle of Object.values(vault.circles || {}))
+      for (const state of Object.values(byCircle || {}))
+        for (const entry of [...Object.values(state?.slots || {}), state?.mixExtra, state?.glandExtra])
+          if (entry?.kind === "gland") equippedElsewhere.add(entry.uid);
+    const current = info.gland;
+    const pool = (vault.glandItems || []).filter(gland =>
+      !equippedElsewhere.has(gland.uid) || gland.uid === current?.uid);
+    if (!pool.length) body.innerHTML = "<p>Sem glândula livre no estoque. Elas caem na expedição e melhoram no Biolaboratório.</p>";
+    else {
+      body.innerHTML = "<p>1) Escolha o tipo:</p><div class=\"circle-picker-grid\">"
+        + GLAND_TYPES.map(type => {
+          const count = pool.filter(g => g.type === type).length;
+          return `<button type="button" data-pick-gland-type="${type}" ${count ? "" : "disabled"}>
+            ● ${escapeHtml(GLAND_TYPE_LABEL[type])} (${count})</button>`;
+        }).join("") + "</div><div data-pick-gland-quality></div>";
+      body.querySelectorAll("[data-pick-gland-type]").forEach(btn => {
+        btn.onclick = () => {
+          const type = btn.dataset.pickGlandType;
+          const host = body.querySelector("[data-pick-gland-quality]");
+          host.innerHTML = "<p>2) Escolha a qualidade que você tem:</p>"
+            + "<div class=\"circle-picker-grid\">"
+            + ["apatica", "mutagenica", "evoluida", "hologenica"].map(quality => {
+              const pieces = pool.filter(g => g.type === type && g.quality === quality);
+              return `<button type="button" data-pick-gland-quality-btn="${quality}" ${pieces.length ? "" : "disabled"}>
+                ${GLAND_QUALITY_LABEL[quality]} (${pieces.length})</button>`;
+            }).join("") + "</div><div data-pick-gland-piece></div>";
+          host.querySelectorAll("[data-pick-gland-quality-btn]").forEach(qBtn => {
+            qBtn.onclick = () => {
+              const quality = qBtn.dataset.pickGlandQualityBtn;
+              const pieces = pool.filter(g => g.type === type && g.quality === quality);
+              const pieceHost = host.querySelector("[data-pick-gland-piece]");
+              pieceHost.innerHTML = "<p>3) Qual peça?</p><div class=\"circle-picker-grid\">"
+                + pieces.map(piece => `<button type="button" data-pick-gland-piece-btn="${escapeHtml(piece.uid)}">
+                    ${escapeHtml(glandLabel(piece))}${piece.uid === current?.uid ? " (equipada)" : ""}</button>`).join("")
+                + "</div>";
+              pieceHost.querySelectorAll("[data-pick-gland-piece-btn]").forEach(pBtn => {
+                pBtn.onclick = () => {
+                  const capacity = glandCapacityForMech(mech)
+                    - mechGlandsOf(vault, mech.id).length;
+                  const result = equipInCircle(vault, mech, circle.id, slotId,
+                    "gland", pBtn.dataset.pickGlandPieceBtn,
+                    { glandCapacity: capacity });
+                  if (!result.ok) { showToast(result.message); return; }
+                  done(result.countsAs === 2
+                    ? "✦ Essa glândula vale 2 — liberou um slot de glândula no básico!"
+                    : slotId === "glandExtra"
+                      ? result.glandUnconnectedSynergy
+                      ? "✦ Glândula no extra conta 1 só, mas liberou 2 slots de glândula no básico!"
+                      : "✦ Glândula no extra conta 1 só (sem conexão que valha 2)."
+                      : result.glandSynergy || result.glandSameTypeSynergy
+                      ? "✦ Sinergia de glândulas formada! Slot de sinergia aberto."
+                      : "Glândula equipada no elo.");
+                };
+              });
+            };
+          });
+        };
+      });
+    }
+  }
+  };
+  if (slotType === "any") {
+    body.innerHTML = "<p>Esse slot mix aceita os dois. O que vai nele?</p>"
+      + "<div class=\"circle-picker-grid\">"
+      + "<button type=\"button\" data-pick-kind=\"crystal\">◆ Cristal</button>"
+      + "<button type=\"button\" data-pick-kind=\"gland\">● Glândula</button></div>";
+    body.querySelectorAll("[data-pick-kind]").forEach(btn =>
+      btn.onclick = () => renderKind(btn.dataset.pickKind));
+  } else renderKind(slotType);
+  document.body.appendChild(win);
+}
+
 // Área PILOTO (Ygor 2026-12-28): a pistola própria dele, equipada
 // aqui e pronto — ao ejetar é ela, sem depender da montagem. Sem
 // nenhuma equipada, Blaster Alpha padrão. O berloque do piloto
@@ -3703,84 +4165,20 @@ function renderPilotPanel() {
     now.append(remove);
   }
   body.append(now);
-  // Berloque do piloto: pérolas que ajudam o tempo todo (metade da
-  // força em mecha, tiro e corpo a corpo). Pôr/tirar é grátis;
-  // abrir espaço custa Mat, com confirmação em dois toques.
-  const berloqueCapacity = Number(vault.berloque?.slots) || 0;
-  const berloqueIn = berloquePearls();
-  const berloqueUids = new Set(berloqueIn.map(pearl => pearl.uid));
-  const freePearls = (Array.isArray(vault.pearls) ? vault.pearls : [])
-    .filter(pearl => !berloqueUids.has(pearl?.uid))
-    .sort((a, b) => (b?.novo === true) - (a?.novo === true));
-  const nextBerloque = berloqueCapacity < 1 ? 1
-    : berloqueCapacity < 3 ? 3 : berloqueCapacity < 7 ? 7 : null;
-  const berloqueStage = berloqueCapacity < 1 ? 0 : berloqueCapacity < 3 ? 1 : 2;
-  const berloqueCost = nextBerloque
-    ? lapCost("berloqueUnlock", null, berloqueStage) : null;
-  const berloque = document.createElement("section");
-  berloque.className = "card hangar-config pilot-berloque";
-  berloque.innerHTML = `
-    <h3>📿 Berloque do piloto — ${berloqueCapacity
-      ? `${berloqueIn.length}/${berloqueCapacity} pérolas` : "bloqueado"}</h3>
-    <p>Pérolas aqui ajudam você o tempo todo: no mecha, no tiro e no corpo a corpo, `
-    + `com metade da força em cada um. Toque numa pérola pra tirar ela daqui.</p>
-    <div class="pilot-berloque-slots">
-      ${Array.from({ length: berloqueCapacity }, (_, index) => {
-        const pearl = berloqueIn[index];
-        return pearl
-          ? `<button type="button" class="pilot-berloque-slot filled" `
-            + `data-pilot-berloque-out="${escapeHtml(pearl.uid || "")}" `
-            + `title="Tocar pra tirar do berloque">${escapeHtml(lapItemLabel(pearl, "perola"))} ✕</button>`
-          : `<button type="button" class="pilot-berloque-slot" data-pilot-berloque-pick>`
-            + `＋ pôr uma pérola aqui</button>`;
-      }).join("")}
-    </div>
-    ${pilotBerloquePick ? (freePearls.length
-      ? `<div class="pilot-berloque-stock">${freePearls.map(pearl =>
-          `<button type="button" class="pilot-berloque-choice" `
-          + `data-pilot-berloque-in="${escapeHtml(pearl.uid || "")}">`
-          + `${pearl.novo ? "❗ Novo — " : ""}Pôr no berloque: ${escapeHtml(lapItemLabel(pearl, "perola"))}</button>`).join("")}</div>`
-      : `<p>Você ainda não tem pérola livre. Transforme uma parte removida em pérola na Lapidação, aba 🧩 Partes removidas.</p>`) : ""}
-    ${nextBerloque ? `<button type="button" class="pilot-berloque-unlock${pilotBerloqueUnlockArmed ? " armed" : ""}" `
-      + `data-pilot-berloque-unlock ${berloqueCost != null && vault.mat < berloqueCost ? "disabled" : ""}>`
-      + `${pilotBerloqueUnlockArmed ? "⚠️ Confirmar? " : ""}🔓 Abrir mais espaço no berloque: `
-      + `de ${berloqueCapacity} pra ${nextBerloque} pérolas (${berloqueCost} Mat)</button>` : ""}`;
-  const berloqueDone = (result, msg) => {
-    if (!result?.ok) {
-      showToast(result?.reason || "Não deu pra fazer isso agora.");
-      pilotBerloqueUnlockArmed = false;
-      renderPilotPanel();
-      return;
-    }
-    pilotBerloquePick = false;
-    pilotBerloqueUnlockArmed = false;
-    saveVault(); renderPilotPanel(); refreshLobbyMechs();
-    if (S.online && !S.isHost) sendMechChoice();
-    showToast(msg);
-  };
-  berloque.querySelector("[data-pilot-berloque-pick]")?.addEventListener("click", () => {
-    pilotBerloquePick = !pilotBerloquePick;
-    pilotBerloqueUnlockArmed = false;
-    renderPilotPanel();
-  });
-  for (const btn of berloque.querySelectorAll("[data-pilot-berloque-in]"))
-    btn.onclick = () => berloqueDone(
-      berloqueSocket(vault, btn.dataset.pilotBerloqueIn),
-      "Pérola posta no berloque.");
-  for (const btn of berloque.querySelectorAll("[data-pilot-berloque-out]"))
-    btn.onclick = () => berloqueDone(
-      berloqueUnsocket(vault, btn.dataset.pilotBerloqueOut),
-      "Pérola tirada do berloque.");
-  berloque.querySelector("[data-pilot-berloque-unlock]")?.addEventListener("click", () => {
-    if (!pilotBerloqueUnlockArmed) {
-      pilotBerloqueUnlockArmed = true;
-      renderPilotPanel();
-      return;
-    }
-    berloqueDone(berloqueUnlock(vault),
-      "Berloque maior: agora cabem mais pérolas.");
-  });
-  body.append(berloque);
+  // Círculos (2027-01-02): berloque não aplica mais; pérolas
+  // ficam no estoque pra lapidação. Melhoramento do piloto/mecha
+  // agora mora nos elos.
+  const circlesCard = document.createElement("section");
+  circlesCard.className = "card hangar-config";
+  circlesCard.innerHTML = "<h3>◯ Círculos do mecha</h3>"
+    + "<p>Cristal e glândula equipam nos elos do mecha — básico, "
+    + "habilidades, passiva e armas. Pérolas ficam no estoque pra Lapidação.</p>";
+  const openCircles = document.createElement("button");
+  openCircles.type = "button";
+  openCircles.textContent = "◯ Abrir os círculos";
+  openCircles.onclick = () => openCirclesScreen(S.selectedMech);
+  circlesCard.append(openCircles);
+  body.append(circlesCard);
   let any = false;
   for (const def of Object.values(Wep.WEAPONS)) {
     if (!isPilotPistolDef(def)) continue;
@@ -4036,24 +4434,16 @@ function renderLapidation() {
   // ele trava o dono (mecha não joga, arma sai das
   // configurações) até o trabalho terminar.
   const equippedCrystals = [];
-  for (const [mechType, list] of Object.entries(vault.mechCrystals || {}))
-    for (const raw of list || [])
-      equippedCrystals.push({ ...normalizeCrystal(raw, vault), hostIcon: catIcon("mecha","16px"),
-        hostContext: "mech",
-        hostLabel: `no ${MECHS[mechType]?.name || mechType}` });
-  for (const [weaponId, copies] of Object.entries(vault.weaponCopies || {}))
-    for (const copy of copies || [])
-      for (const raw of copy.crystals || []) {
-        // Cópia que é a pistola do piloto ganha o desenhinho dele.
-        const noPiloto = vault.pilotWeapon?.copy === copy.uid;
-        const hostContext = Wep.WEAPONS[weaponId]?.kind === "melee"
-          ? "melee" : "ranged";
+  for (const [mechType, byCircle] of Object.entries(vault.circles || {}))
+    for (const [circleId, state] of Object.entries(byCircle || {}))
+      for (const entry of [...Object.values(state?.slots || {}),
+        ...(state?.extra ? [state.extra] : [])]) {
+        if (entry.kind !== "crystal") continue;
+        const raw = (vault.crystalItems || []).find(c => c.uid === entry.uid);
+        if (!raw) continue;
         equippedCrystals.push({ ...normalizeCrystal(raw, vault),
-          hostContext,
-          hostIcon: noPiloto ? catIcon("piloto","16px") : hostContext === "melee" ? catIcon("melee","16px") : catIcon("tiro","16px"),
-          hostLabel: noPiloto
-            ? `na pistola do piloto (${Wep.WEAPONS[weaponId]?.name || weaponId})`
-            : `na ${Wep.WEAPONS[weaponId]?.name || weaponId}` });
+          hostIcon: catIcon("mecha","16px"), hostContext: "mech",
+          hostLabel: `nos círculos do ${MECHS[mechType]?.name || mechType} (${circleId})` });
       }
   const equippedUids = new Set(equippedCrystals.map(c => c.uid));
   const lapFilter = c =>
@@ -4149,10 +4539,10 @@ function renderLapidation() {
         // leva tempo por qualidade e o cristal fica ocupado.
         + `<div class="lap-actions">`
         + (lapState.tab === "purificar" ? lapArmedButton("purify",
-          `✨ Purificar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência e ela some pra sempre, as outras ganham o mesmo tanto sorteado, de +5 a +10 pontos, e abre espaço pra gema (${lapCostText("purificacao", crystal.quality)})`,
+          `✨ Purificar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência e ela some pra sempre, as outras ganham o mesmo tanto sorteado, de +5 a +10 pontos, e o cristal fica sem esse slot (${lapCostText("purificacao", crystal.quality)})`,
           !can.ok || !lapAffordable("purificacao", crystal.quality)) : "")
         + (lapState.tab === "perfurar" ? lapArmedButton("perforate",
-          `⛏️ Perfurar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência (a parte fica guardada na aba Partes removidas) e abre um furo redondo pra pérola (${lapCostText("perfuracao", crystal.quality)})`,
+          `⛏️ Perfurar cristal (${fmtRemaining(LAPIDATION_REMOVAL_MS[crystal.quality])}): tira esta potência (a parte fica guardada na aba Partes removidas) e o cristal fica sem esse slot (a parte vira pérola na aba Partes) (${lapCostText("perfuracao", crystal.quality)})`,
           !can.ok || !lapAffordable("perfuracao", crystal.quality)) : "")
         + `</div>`;
     } else if (socketed) {
@@ -4161,13 +4551,13 @@ function renderLapidation() {
         + `<p>Engaste é definitivo: ela não volta pro estoque. Pra liberar o furo, só quebrando — a peça e a potência dela se perdem.</p>`
         + `<div class="lap-actions">`
         + lapArmedButton("break-socket",
-            `💥 Quebrar ${slot.hole === "-" ? "a gema" : "a pérola"} engastada (perde a peça e a potência, libera o furo)`,
+            `💥 Quebrar ${slot.hole === "-" ? "a gema" : "a pérola"} engastada (perde a peça e a potência, e o espaço some)`,
             !can.ok)
         + `</div>`;
     } else if (slot.hole) {
       const isPearlSlot = slot.hole === "o";
       const stock = isPearlSlot ? freePearls : gems;
-      detailHtml = `<h3>${isPearlSlot ? "Furo redondo vazio — aqui encaixa uma pérola" : "Espaço purificado vazio — aqui encaixa uma gema"}</h3>`
+      detailHtml = `<h3>${isPearlSlot ? "Furo redondo vazio — aqui encaixa uma pérola" : "Espaço antigo vazio — aqui encaixa uma gema antiga (não se cria gema nova)"}</h3>`
         + (stock.length
           ? `<div class="lap-stock">${stock.map(item =>
               `<button type="button" class="lap-action" data-lap-socket="${escapeHtml(item.uid || "")}" `
@@ -4175,7 +4565,7 @@ function renderLapidation() {
               + ` (grátis, definitivo)</button>`).join("")}</div>`
           + `<p>⚠️ Engastar é definitivo: depois não dá pra tirar de volta — pra liberar o furo, só quebrando a peça e perdendo a potência dela.</p>`
           : `<p>Você ainda não tem ${isPearlSlot ? "pérola" : "gema"} pra encaixar aqui. `
-            + `${isPearlSlot ? "Transforme uma parte removida em pérola na aba 🧩 Partes removidas." : "Transforme uma parte removida em gema na aba 🧩 Partes removidas."}</p>`);
+            + `${isPearlSlot ? "Transforme uma parte removida em pérola na aba 🧩 Partes removidas." : "Gema não se cria mais: só gema antiga do seu estoque encaixa aqui."}</p>`);
     }
     // Detalhe redesenhado (Ygor 2026-12-28): título sem emoji,
     // nome dado/campo de nomear em cima do desenho, desenho
@@ -4244,7 +4634,7 @@ function renderLapidation() {
           const slotIndex = selected ? lapState.slot : group.indices[0];
           const fx = group.hole
             ? `<span class="lap-potency-fx">${group.hole === "o"
-                ? "Aqui encaixa uma pérola." : "Aqui encaixa uma gema."}</span>`
+                ? "Aqui encaixa uma pérola." : "Aqui encaixa uma gema antiga."}</span>`
             : `<b class="lap-potency-pct">${formatPotencyPct(group.pct)}%</b>`
               + `<span class="lap-potency-fx">${escapeHtml(potencyText(
                   group.color, group.letter, detailContext,
@@ -4469,8 +4859,8 @@ function renderLapidation() {
     </section>` : "";
 
   // Aba de partes removidas (Ygor 2026-12-26): potência tirada do
-  // cristal fica guardada como fragmento; aqui ela vira pérola
-  // redondinha ou gema radiante, herdando cor/qualidade/forma.
+  // cristal fica guardada como fragmento; aqui ela vira só pérola
+  // (2027-01-02, sem criação de gemas), herdando cor/qualidade/forma.
   const fragments = Array.isArray(vault.crystalFragments)
     ? vault.crystalFragments : [];
   const fragOrigin = { perfuracao: "saiu perfurando",
@@ -4481,8 +4871,8 @@ function renderLapidation() {
       <h3>🧩 Partes removidas — ${fragments.length} guardada${fragments.length === 1 ? "" : "s"}</h3>
       <p>Quando você <b>perfura</b> um cristal, a potência que sai fica guardada
       aqui como uma parte dele, com a força que ela tinha. Transforme cada
-      parte em <b>pérola</b> redondinha (encaixa no furo redondo e no berloque)
-      ou em <b>gema</b> radiante (encaixa no espaço purificado), mantendo a
+      parte em <b>pérola</b> redondinha (encaixa no berloque e em furo antigo),
+      mantendo a
       cor, a qualidade, a forma e a força dela. Potência purificada some
       pra sempre e não aparece aqui.</p>
       ${fragments.length ? `<div class="lap-frag-grid">${fragments.map(frag => {
@@ -4491,8 +4881,6 @@ function renderLapidation() {
         return `<div class="lap-frag-card">
           <div class="lap-frag-previews">
             <span>${socketedItemSvg({ ...frag, kind: "perola" }, { size: 64 })}<small>pérola</small></span>
-            <span class="lap-frag-ou">ou</span>
-            <span>${socketedItemSvg({ ...frag, kind: "gema" }, { size: 64 })}<small>gema</small></span>
           </div>
           <b>${frag.novo ? "❗ Novo — " : ""}${escapeHtml(CRYSTAL_COLORS[frag.color]?.label || frag.color)} `
           + `${escapeHtml(CRYSTAL_QUALITY_LABEL[frag.quality] || frag.quality)} · `
@@ -4501,13 +4889,12 @@ function renderLapidation() {
           + ` · vale ${Math.round(({ aspero: 10, perfeito: 20, rutilado: 30 }[frag.quality] || 0) * (frag.powerMult || 1) * 10) / 10}%</span>
           <div class="lap-frag-actions">
             <button type="button" class="lap-action" data-lap-fragment-perola="${escapeHtml(frag.uid)}" ${affordable ? "" : "disabled"}>⚪ Virar pérola (${cost} Mat)</button>
-            <button type="button" class="lap-action" data-lap-fragment-gema="${escapeHtml(frag.uid)}" ${affordable ? "" : "disabled"}>■ Virar gema (${cost} Mat)</button>
           </div>
         </div>`;
       }).join("")}</div>`
       : `<div class="lap-empty">Nenhuma parte guardada ainda.<br>`
         + `Perfure uma potência de um cristal `
-        + `e a parte que sair aparece aqui pra virar pérola ou gema.</div>`}
+        + `e a parte que sair aparece aqui pra virar pérola.</div>`}
     </section>`;
 
   const roughStock = listRoughAccelerators(vault);
@@ -4792,9 +5179,7 @@ function renderLapidation() {
   const crystalStage = body.querySelector("[data-crystal-3d]");
   if (crystalStage && !lapState.fuseMode) {
     const shown = [...listAvailableCrystals(vault),
-      ...Object.values(vault.mechCrystals || {}).flat(),
-      ...Object.values(vault.weaponCopies || {})
-        .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
+      ...(vault.crystalItems || [])]
       .find(c => c.uid === crystalStage.dataset.crystal3d);
     const holder = crystalStage.querySelector(".lap-crystal-3d");
     if (shown && holder) queueMicrotask(() => {
@@ -4825,9 +5210,7 @@ function renderLapidation() {
         if (lapState.fuseSel.has(crystalUid)) lapState.fuseSel.delete(crystalUid);
         else if (lapState.fuseSel.size < (lapState.fuseCount || 2)) {
           const sel = [...listAvailableCrystals(vault),
-            ...Object.values(vault.mechCrystals || {}).flat(),
-            ...Object.values(vault.weaponCopies || {})
-              .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
+            ...(vault.crystalItems || [])]
             .filter(c => lapState.fuseSel.has(c.uid));
           const path = lapState.fuseCount === 2 ? "tinta" : null;
           const desired = parseFusionDesired(lapState.query, path);
@@ -5006,14 +5389,9 @@ function renderLapidation() {
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    if (target.dataset.lapFragmentPerola || target.dataset.lapFragmentGema) {
-      const kind = target.dataset.lapFragmentPerola ? "perola" : "gema";
-      const fragmentUid = target.dataset.lapFragmentPerola
-        || target.dataset.lapFragmentGema;
-      lapDo(() => transformFragment(vault, fragmentUid, kind),
-        kind === "perola"
-          ? "Parte transformada em pérola: ela já está no seu estoque pra encaixar."
-          : "Parte transformada em gema: ela já está no seu estoque pra encaixar.");
+    if (target.dataset.lapFragmentPerola) {
+      lapDo(() => transformFragment(vault, target.dataset.lapFragmentPerola, "perola"),
+        "Parte transformada em pérola: ela já está no seu estoque pra encaixar.");
       return;
     }
     if (target.dataset.lapDetailContext) {
@@ -5121,9 +5499,7 @@ function renderLapidation() {
       const path = lapState.fuseCount === 2 ? "tinta" : null;
       const preview = fusionPreview(
         [...listAvailableCrystals(vault),
-          ...Object.values(vault.mechCrystals || {}).flat(),
-          ...Object.values(vault.weaponCopies || {})
-            .flatMap(copies => (copies || []).flatMap(copy => copy.crystals || []))]
+          ...(vault.crystalItems || [])]
           .filter(c => uids.includes(c.uid)), path);
       let fuseResult = null;
       if (lapDo(() => (fuseResult = fuseCrystals(vault, uids, Math.random, path)),
@@ -5769,6 +6145,10 @@ function buildUI() {
     </select>
   </div>
   <div id="craft-weapons" class="grid"></div>
+  </div>
+  <div id="craft-tab-links" class="hide">
+    <p class="agro-hint">Links ligam círculos adjacentes do mecha (tela Círculos, na Montagem). A peça é permanente: remover o link devolve ela ao estoque.</p>
+    <div id="craft-links" class="grid"></div>
   </div>
   <div id="craft-tab-mechas" class="hide">
   <h3>Mechas (5h • até 3 glândulas + 3 cristais)</h3>
@@ -7531,6 +7911,17 @@ function buildDev() {
       log(`🛠️ DEV: ${made.length}× cristal ${crystalLabel(made[0])} ${POTENCY_GLYPHS[cShape.value]} no cofre`, "#c084fc");
     };
     grp.appendChild(cBtn);
+    const linkRow = document.createElement("div"); linkRow.className = "dev-selects";
+    for (const type of LINK_TYPES) {
+      const btn = document.createElement("button"); btn.className = "dev-btn";
+      btn.textContent = `${LINK_ICON[type]} Gerar ${LINK_LABEL[type].toLowerCase()}`;
+      btn.onclick = () => {
+        grantLink(vault, type, 1); refresh();
+        log(`🛠️ DEV: ${LINK_LABEL[type]} no estoque`, "#c084fc");
+      };
+      linkRow.appendChild(btn);
+    }
+    grp.appendChild(linkRow);
     const bBiome = mkSelect(Object.entries(BIOMES).map(([biome, info]) =>
       [biome, info.nome || biome]), "Bioma do material");
     const bQty = mkQty(); bQty.value = "1000"; bQty.max = "99999";

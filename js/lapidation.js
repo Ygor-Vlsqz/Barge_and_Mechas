@@ -4,26 +4,27 @@
 // fabricação é recusado com motivo claro. Custos debitam vault.mat.
 //
 // Regras do design:
-// - perfuração (máx. 2): remove a potência escolhida e abre um
-//   furo "o" (encaixa pérola). NÃO cria pérola nem gema na hora —
-//   são coisas separadas (Ygor 2026-12-26). Perfurar NÃO amplifica
-//   as que sobram;
+// - perfuração (máx. 2): remove a potência escolhida e o cristal
+//   fica SEM aquele slot (Ygor 2027-01-02: remoção não gera slot
+//   novo). NÃO cria pérola na hora — são coisas separadas.
+//   Perfurar NÃO amplifica as que sobram;
 // - parte removida (Ygor 2026-12-26/27): potência tirada por
 //   PERFURAÇÃO vira um fragmento guardado no estoque
 //   (vault.crystalFragments), herdando cor/qualidade/forma e a
 //   força que tinha no momento da perfuração (ex.: perfurou depois
 //   de purificar 2×, a parte vale 50%). Na aba de partes, o
-//   fragmento vira pérola (redondinha, encaixa no furo "o" e no
-//   berloque) ou gema (corte radiante, encaixa no espaço "-"),
-//   pagando transformarParte. É essa a origem de pérola/gema;
+//   fragmento vira SÓ pérola (Ygor 2027-01-02: criação de gemas
+//   excluída; gema antiga do save continua existindo/usável),
+//   pagando transformarParte. É essa a origem de pérola;
 // - purificação (máx. 2, Ygor 2026-12-27/28): remove a potência e
-//   ela é PERDIDA pra sempre — não vira parte removida. Slot vira
-//   "-" (encaixa gema) e todas as que sobram melhoram pelo mesmo
+//   ela é PERDIDA pra sempre — não vira parte removida nem slot
+//   novo (2027-01-02), e todas as que sobram melhoram pelo mesmo
 //   valor sorteado, de +5 a +10 pontos. É a única
 //   ação de retirar perdendo e amplificando: o "refinar removendo"
 //   saiu por ser a mesma coisa. Cristal antigo com ampliação de
 //   refino avulso mantém o bônus legado (crystals.js);
-// - slot "o" aceita pérola, slot "-" aceita gema;
+// - slot legado "o" aceita pérola, slot legado "-" aceita gema
+//   antiga (não se cria gema nova nem furo novo);
 // - polimento: +30% e trava modificações pra sempre;
 // - combinação (nome único na tela, Ygor 2026-12-28): 2 como tinta;
 //   3 da mesma cor viram a qualidade seguinte; 3 cores quentes →
@@ -745,7 +746,8 @@ function applyRemoval(vault, job, rng) {
       if (!slot.socketed)
         return fail("slot-vazio", "não tem nada encaixado aqui pra quebrar");
       const broken = slot.socketed;
-      crystal.slots[job.slotIndex] = { hole: slot.hole, socketed: null };
+      // Quebrar o engaste também não gera slot: o espaço some.
+      crystal.slots.splice(job.slotIndex, 1);
       return { ok: true, action: job.action, cost: job.cost, broken,
         crystal: commitCrystal(vault, crystal) };
     }
@@ -770,7 +772,7 @@ function applyRemoval(vault, job, rng) {
   if (job.action === "perfuracao") {
     const fragment = stashRemovedPotency(vault, crystal,
       target.slot.letter, "perfuracao", target.slot);
-    crystal.slots[job.slotIndex] = { hole: "o", socketed: null };
+    crystal.slots.splice(job.slotIndex, 1); // sem slot novo (Ygor)
     crystal.mods = { ...crystal.mods, perfuracao: counters.perfuracao + 1 };
     return { ok: true, action: job.action, cost: job.cost, fragment,
       crystal: commitCrystal(vault, crystal) };
@@ -782,7 +784,7 @@ function applyRemoval(vault, job, rng) {
   const bonusRoll = Math.round((5 + roll * 5) * 10) / 10;
   crystal.purifyBonusPct = Math.round(
     (crystalBonusPct(crystal) + bonusRoll) * 10) / 10;
-  crystal.slots[job.slotIndex] = { hole: "-", socketed: null };
+  crystal.slots.splice(job.slotIndex, 1); // sem slot novo (Ygor)
   crystal.mods = { ...crystal.mods, purificacao: counters.purificacao + 1 };
   return { ok: true, action: job.action, cost: job.cost, lostLetter,
     bonusRoll, crystal: commitCrystal(vault, crystal) };
@@ -1187,12 +1189,16 @@ export function accelerateWithRoughCrystal(vault, target, roughUid,
     cylinder, job, built, completed };
 }
 
-// Porta de entrada de pérola/gema nova. A origem fechada pelo Ygor
+// Porta de entrada de pérola nova. A origem fechada pelo Ygor
 // (2026-12-26) é a parte removida: transformFragment() abaixo
-// entrega o item por aqui. Outra origem futura também pode usar.
+// entrega o item por aqui. Criação de GEMAS excluída (Ygor
+// 2027-01-02: "só criação de pérolas agora") — gema antiga do
+// save continua no estoque e encaixável no slot legado "-".
 export function grantSocketedItem(vault, { kind, color, quality, letter, powerMult = 1 } = {}) {
-  if (kind !== "perola" && kind !== "gema")
-    return fail("tipo-invalido", "item é pérola ou gema");
+  if (kind === "gema")
+    return fail("gema-excluida", "não se cria gema nova: só pérola agora");
+  if (kind !== "perola")
+    return fail("tipo-invalido", "item novo é só pérola");
   if (!CRYSTAL_COLORS[color] || !CRYSTAL_QUALITIES.includes(quality)
     || !POTENCY_LETTERS.includes(letter))
     return fail("item-invalido", "cor, qualidade ou potência inválida");
@@ -1204,18 +1210,20 @@ export function grantSocketedItem(vault, { kind, color, quality, letter, powerMu
   };
   // Pérola/gema recém-criada entra no início do estoque, pra
   // aparecer de primeira na grade de encaixe (Ygor 2026-12-27).
-  (kind === "perola" ? vault.pearls : vault.gems).unshift(item);
+  vault.pearls.unshift(item);
   return { ok: true, item };
 }
 
-// ===== Aba de partes: fragmento vira pérola ou gema =====
-// Transformar consome o fragmento e entrega pérola (redondinha) ou
-// gema (radiante) herdando cor/qualidade/forma/força dele, pagando
+// ===== Aba de partes: fragmento vira pérola =====
+// Transformar consome o fragmento e entrega pérola (redondinha)
+// herdando cor/qualidade/forma/força dele, pagando
 // LAPIDATION_COSTS.transformarParte pela qualidade. Sem Mat ou
 // fragmento inexistente: recusa sem consumir nada.
 export function transformFragment(vault, fragmentUid, kind) {
-  if (kind !== "perola" && kind !== "gema")
-    return fail("tipo-invalido", "parte vira pérola ou gema");
+  if (kind === "gema")
+    return fail("gema-excluida", "não se cria gema nova: parte removida só vira pérola agora");
+  if (kind !== "perola")
+    return fail("tipo-invalido", "parte só vira pérola");
   normalizeLapidationVault(vault);
   const index = vault.crystalFragments.findIndex(f => f.uid === fragmentUid);
   if (index < 0)
@@ -1346,7 +1354,7 @@ export function breakSocketed(vault, uid, slotIndex, options = {}) {
   if (!slot.socketed)
     return fail("slot-vazio", "não tem nada encaixado aqui pra quebrar");
   const broken = slot.socketed;
-  crystal.slots[slotIndex] = { hole: slot.hole, socketed: null };
+  crystal.slots.splice(slotIndex, 1); // sem slot novo (Ygor)
   return { ok: true, cost: 0, broken,
     crystal: commitCrystal(vault, crystal) };
 }

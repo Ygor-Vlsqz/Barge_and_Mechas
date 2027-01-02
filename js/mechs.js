@@ -1,10 +1,16 @@
 import { getWeaponTags } from "./weapons.js";
 
 // Definições dos mechas. As chaves são iguais às usadas no game.js e no lobby.
+// accepts (círculos, Ygor 2027-01-02) = foco do mecha:
+// "cristais" | "glandulas" | "mix". Focado ainda tem slots do
+// outro tipo (3/1, 4/2); mix divide metade/metade. Lista dele:
+// Juggler/Opressor mix, Roamer/Skipper/Watcher cristal,
+// Teacher/Stinger/Islander glândulas.
 export const MECHS = {
   Juggler: {
     id: "Juggler",
     name: "Juggler",
+    accepts: "mix",
     sprites: {
       front: "sprites/actors/mechs/Aegis Front.png",
       back: "sprites/actors/mechs/Aegis Back.png",
@@ -63,6 +69,7 @@ export const MECHS = {
   Roamer: {
     id: "Roamer",
     name: "Roamer",
+    accepts: "cristais",
     sprites: {
       front: "sprites/actors/mechs/Ace Front.png",
       back: "sprites/actors/mechs/Ace Back.png",
@@ -102,6 +109,7 @@ export const MECHS = {
   Skipper: {
     id: "Skipper",
     name: "Skipper",
+    accepts: "cristais",
     sprites: {
       front: "sprites/actors/mechs/Sniper Front.png",
       back: "sprites/actors/mechs/Sniper Back.png",
@@ -132,6 +140,7 @@ export const MECHS = {
   Watcher: {
     id: "Watcher",
     name: "Watcher",
+    accepts: "cristais",
     sprites: {
       front: "sprites/actors/mechs/Assault Front.png",
       back: "sprites/actors/mechs/Assault Back.png",
@@ -161,6 +170,7 @@ export const MECHS = {
   Teacher: {
     id: "Teacher",
     name: "Teacher",
+    accepts: "glandulas",
     sprites: {
       front: "sprites/actors/mechs/Hive Front.png",
       back: "sprites/actors/mechs/Hive Back.png",
@@ -205,6 +215,7 @@ export const MECHS = {
   Stinger: {
     id: "Stinger",
     name: "Stinger",
+    accepts: "glandulas",
     sprites: {
       front: "sprites/actors/mechs/Hornet Front.png",
       back: "sprites/actors/mechs/Hornet Back.png",
@@ -248,6 +259,7 @@ export const MECHS = {
   Islander: {
     id: "Islander",
     name: "Islander",
+    accepts: "glandulas",
     sprites: {
       front: "sprites/actors/mechs/Sentinel1 Front.png",
       back: "sprites/actors/mechs/Sentinel1 Back.png",
@@ -293,6 +305,7 @@ export const MECHS = {
   Opressor: {
     id: "Opressor",
     name: "Opressor",
+    accepts: "mix",
     sprites: {
       front: "sprites/actors/mechs/Witch Front.png",
       back: "sprites/actors/mechs/Witch Back.png",

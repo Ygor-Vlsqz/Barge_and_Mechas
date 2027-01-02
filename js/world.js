@@ -235,10 +235,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
       }
       const def = Wep.WEAPONS[e.id];
       const magPct = (inst.crystalFx?.ranged?.mag || 0)
-        + (upgrades.crystalFx?.berloque?.ranged?.mag || 0)
-        + (def?.size === "X"
-          ? upgrades.crystalFx?.byMech?.[mechType]?.ranged?.mag || 0
-          : 0);
+        + (upgrades.crystalFx?.byMech?.[mechType]?.ranged?.mag || 0);
       if (def && magPct > 0) {
         inst.maxAmmo = Math.max(def.magSize + 1,
           Math.round(def.magSize * (1 + magPct)));
@@ -325,7 +322,7 @@ export function createGameState(roster, MAP, { Fish, Wep, MECHS, COLORS, PMAX },
         }
         return weapons;
       }),
-      furyHive: 0,
+      furyHive: 0, circleActivatorT: 0,
       grown: false,
       grownTimer: 0
     };
@@ -353,14 +350,69 @@ export function rollCrystalCrit(chance = 0, critDmg = 0, rng = Math.random) {
 }
 const berloqueFxOf = (player, context) =>
   player?.crystalFx?.berloque?.[context] || {};
-const mechFxOf = player =>
-  player?.crystalFx?.byMech?.[player.mechType] || {};
+const mechFxOf = player => {
+  const base = player?.crystalFx?.byMech?.[player.mechType] || {};
+  // Link ativador ligado: snapshot onde os slots dos dois círculos
+  // linkados valem pros dois (calculado no lobby). Sem snapshot
+  // (cliente antigo), base vazia e nada quebra.
+  return player?.circleActivatorT > 0 && base.activator ? base.activator : base;
+};
+// Círculos (2027-01-02): efeitos por elo de habilidade/passiva/
+// invocação, calculados no lobby e vindos no snapshot.
+const circleSkillFx = (player, n) => mechFxOf(player).skills?.[n] || {};
+const circlePassiveFx = player => mechFxOf(player).passive || {};
+const circleSummonFx = player => mechFxOf(player).summon || {};
+// Link eco (Ygor 2027-01-02): disparar uma habilidade linkada faz
+// a outra ativar sozinha, grátis (sem custo de energia). Pares
+// vêm no snapshot (byMech.eco = [[1,2],...]); sem snapshot, nada.
+// Trava anti-loop: ativação de eco NÃO dispara outro eco.
+function fireSkillEffect(ctx, player, n, input) {
+  if (n === 1) {
+    if (player.mechType === "Opressor")
+      applyBuff(ctx, player, BUFF_TYPES[player.buffSel || 0], player.id);
+    else useSpecial1(ctx, player, input);
+  } else if (n === 2) useSpecial2(ctx, player, input);
+  else if (n === 3 && player.mechType === "Juggler") {
+    const target = getTargetPoint(player, input);
+    ctx.G.bubbles = (ctx.G.bubbles || []).filter(b => b.owner !== player.id);
+    ctx.G.bubbles.push({ id: ctx.G.nid++, owner: player.id, x: target.x, y: target.y,
+      r: 2.5, t: 6, stored: 0, trappedIds: new Set() });
+    ctx.fx(target.x, target.y, "🧲 BOLHA MAGNÉTICA", "#38bdf8");
+  } else if (n === 3 && player.mechType === "Opressor" && player.deathSpin <= 0) {
+    player.special3Cd = 0;
+    player.vz = 8;
+    player.deathSpin = 3 * (1 + (circleSkillFx(player, 3).skillDuration || 0));
+    player.spinWaves = 6;
+    player.spinWaveT = 0;
+    player.shieldUnlocked = true;
+    player.shieldBarsBroken = 0;
+    const heal = player.maxHp * 0.25;
+    const beforeHp = player.hp;
+    player.hp = Math.min(player.maxHp, player.hp + heal);
+    player.shield = Math.min(player.maxHp * 2,
+      (player.shield || 0) + (heal - (player.hp - beforeHp)));
+    recallChakrams(ctx, player);
+    ctx.fx(player.x, player.y, "🌀 GIRO MORTAL", "#f0abfc");
+  }
+}
+function triggerEco(ctx, player, n, input) {
+  const pairs = player?.crystalFx?.byMech?.[player.mechType]?.eco || [];
+  const fired = new Set();
+  for (const [a, b] of pairs) {
+    const target = a === n ? b : b === n ? a : null;
+    if (!target || fired.has(target)
+      || levelOf(player) < skillUnlockLevel(target)) continue;
+    fired.add(target);
+    ctx.fx(player.x, player.y, `🔊 ECO: habilidade ${target} grátis`, "#34d399");
+    fireSkillEffect(ctx, player, target, input); // eco não dispara eco
+  }
+}
 // Efeito da arma em uso: cristais da cópia + berloque do piloto +
 // (exaltada X, que não tem cristal próprio) cristais do mecha.
 function weaponFxOf(player, inst, def, context) {
   const out = {};
   const sources = [inst?.crystalFx?.[context], berloqueFxOf(player, context),
-    def?.size === "X" ? mechFxOf(player)[context] : null];
+    mechFxOf(player)[context]]; // elo de armas: todas as armas
   for (const source of sources)
     for (const [key, value] of Object.entries(source || {}))
       out[key] = (out[key] || 0) + (Number(value) || 0);
@@ -719,6 +771,7 @@ function updatePlayer(ctx, player, dt) {
   const st = stats(ctx, player);
 
   if (player.furyHive > 0) player.furyHive -= dt;
+  if (player.circleActivatorT > 0) player.circleActivatorT -= dt;
   if (player.grownTimer > 0) {
     player.grownTimer -= dt;
     if (player.grownTimer <= 0) {
@@ -798,32 +851,15 @@ function updatePlayer(ctx, player, dt) {
   player.prevSkill = player.prevSkill || {};
   const skillEdge = n => !!input["special" + n] && !player.prevSkill[n];
   if (inMecha && mechType === "Opressor") opressorSkill1(ctx, player, input, dt);
-  else if (inMecha && skillEdge(1) && tryUseSkill(ctx, player, 1)) useSpecial1(ctx, player, input);
-  if (inMecha && mechType === "Juggler" && skillEdge(3) && tryUseSkill(ctx, player, 3)) {
-    // Magnet Blast (design do Ygor): bolha 5x5 no alvo junta inimigos;
-    // tiro nela acerta todos os presos; ao acabar explode repetindo o
-    // dano total causado neles durante a skill.
-    const target = getTargetPoint(player, input);
-    G.bubbles = (G.bubbles || []).filter(b => b.owner !== player.id);
-    G.bubbles.push({ id: G.nid++, owner: player.id, x: target.x, y: target.y,
-      r: 2.5, t: 6, stored: 0, trappedIds: new Set() });
-    ctx.fx(target.x, target.y, "🧲 BOLHA MAGNÉTICA", "#38bdf8");
+  else if (inMecha && skillEdge(1) && tryUseSkill(ctx, player, 1)) {
+    useSpecial1(ctx, player, input);
+    triggerEco(ctx, player, 1, input);
   }
-  if (inMecha && mechType === "Opressor" && skillEdge(3) && player.deathSpin <= 0 && tryUseSkill(ctx, player, 3)) {
-    player.special3Cd = 0;
-    player.vz = 8;
-    player.deathSpin = 3;
-    player.spinWaves = 6;
-    player.spinWaveT = 0;
-    player.shieldUnlocked = true;
-    player.shieldBarsBroken = 0;
-    const heal = player.maxHp * 0.25;
-    const beforeHp = player.hp;
-    player.hp = Math.min(player.maxHp, player.hp + heal);
-    player.shield = Math.min(player.maxHp * 2,
-      (player.shield || 0) + (heal - (player.hp - beforeHp)));
-    recallChakrams(ctx, player);
-    ctx.fx(player.x, player.y, "🌀 GIRO MORTAL", "#f0abfc");
+  if (inMecha && skillEdge(3) && (mechType === "Juggler"
+    || (mechType === "Opressor" && player.deathSpin <= 0))
+    && tryUseSkill(ctx, player, 3)) {
+    fireSkillEffect(ctx, player, 3, input);
+    triggerEco(ctx, player, 3, input);
   }
   player.special3Cd = Math.max(0, (player.special3Cd || 0) - dt);
   if (player.deathSpin > 0) {
@@ -836,22 +872,31 @@ function updatePlayer(ctx, player, dt) {
       ctx.fx(player.x, player.y, heatWave ? "🔥 ONDA DE CALOR" : "❄️ ONDA DE FRIO",
         heatWave ? "#fb923c" : "#67e8f9");
       for (const enemy of G.enemies) {
-        if (enemy.hp <= 0 || Math.hypot(enemy.x - player.x, enemy.y - player.y) > 4) continue;
-        if (heatWave) damageEnemy(ctx, enemy, 60, "#fb923c", player.id, 0, "other");
+        const sfx = circleSkillFx(player, 3);
+        if (enemy.hp <= 0 || Math.hypot(enemy.x - player.x, enemy.y - player.y)
+          > 4 * (1 + (sfx.skillArea || 0))) continue;
+        if (heatWave) damageEnemy(ctx, enemy, 60 * (1 + (sfx.skillDmg || 0)), "#fb923c", player.id, 0, "other");
         else {
           enemy.slowTimer = Math.max(enemy.slowTimer || 0, 2.5);
-          damageEnemy(ctx, enemy, 30, "#67e8f9", player.id, 0, "other");
+          damageEnemy(ctx, enemy, 30 * (1 + (sfx.skillDmg || 0)), "#67e8f9", player.id, 0, "other");
         }
       }
     }
   }
-  if (inMecha && skillEdge(2) && tryUseSkill(ctx, player, 2)) useSpecial2(ctx, player, input);
+  if (inMecha && skillEdge(2) && tryUseSkill(ctx, player, 2)) {
+    useSpecial2(ctx, player, input);
+    triggerEco(ctx, player, 2, input);
+  }
   if (inMecha && input.special2 && mechType === "Juggler" && levelOf(player) >= 4 && player.energy > 0) {
     player.energy = Math.max(0, player.energy - 25 * dt); // repelir segurando drena
     jugglerRepel(ctx, player, input, dt);
   }
   player.prevSkill = { 1: !!input.special1, 2: !!input.special2, 3: !!input.special3 };
   player.specialCd = 0; player.special2Cd = 0; player.special3Cd = 0; // sem cooldown: energia manda
+  // Regeneração dos círculos (verde/esporífera): fração do HP máx/s.
+  if (inMecha && player.hp > 0 && (mechFxOf(player).regen || 0) > 0)
+    player.hp = Math.min(player.maxHp,
+      player.hp + player.maxHp * mechFxOf(player).regen * dt);
   // Energia regenera perto da barcaça se o escudo dela está regenerando ou cheio.
   {
     const barge = G.barges[player.base];
@@ -1951,7 +1996,8 @@ function fireEquippedWeapon(ctx, player, inst, aimAngle, isPending = false) {
 
   // Tiro múltiplo: bônus existente primeiro, passiva da Opressor depois
   // (consome a carga desta arma só quando o tiro realmente sai).
-  const passivePct = inst.opressorPassive ? OPRESSOR_PASSIVE_MULTISHOT : 0;
+  const passivePct = inst.opressorPassive
+    ? OPRESSOR_PASSIVE_MULTISHOT + (circlePassiveFx(player).passiveMultishot || 0) : 0;
   if (passivePct) inst.opressorPassive = false;
   const projectileCount = base => multishotCount(base,
     existingMultishotPct(ctx, player), passivePct);
@@ -2055,8 +2101,10 @@ function useSpecial1(ctx, player, input) {
         drone.angle = angle;
         drone.radius = 1.8 + (orbit % 4) * 0.6;
         drone.speed = 2 + (orbit % 4) * 0.5;
-        drone.life = 20;
-        drone.dmg = dmg;
+        const sfx = circleSummonFx(player);
+        drone.life = 20 * (1 + (sfx.summonLife || 0));
+        drone.dmg = dmg * (1 + (sfx.summonDmg || 0));
+        drone.speed *= 1 + (sfx.summonSpeed || 0);
         drone.orderX = null; drone.orderY = null;
         orbit++;
       };
@@ -2148,12 +2196,28 @@ function useSpecial1(ctx, player, input) {
       return;
     }
     case "Watcher": {
-      const direction = player.aim;
-      G.shots.push({
-        x: player.x, y: player.y, z0: groundZ + 0.5,
-        vx: Math.cos(direction) * 9, vy: Math.sin(direction) * 9,
-        f: "bomb", dmg: st.dmg * 1.2, life: 1.2, by: player.id
-      });
+      // Bomba pelos círculos (lógica de Ygor): vermelho mais longe,
+      // amarelo mais dano, azul bomba a mais; secundárias nv.5 e
+      // variantes vão grudadas na bomba pras minas herdarem.
+      const bfx = circleSkillFx(player, 1);
+      player.bombStreak = (player.bombStreak || 0) + 1;
+      const streakMult = 1 + (bfx.bombStreak || 0)
+        * Math.min(5, player.bombStreak - 1);
+      const count = 1 + Math.floor(bfx.bombCount || 0)
+        + (Math.random() < ((bfx.bombCount || 0) % 1) ? 1 : 0);
+      for (let i = 0; i < count; i++) {
+        const direction = player.aim + (i - (count - 1) / 2) * 0.18;
+        G.shots.push({
+          x: player.x, y: player.y, z0: groundZ + 0.5,
+          vx: Math.cos(direction) * 9 * (1 + (bfx.bombRange || 0) / 2),
+          vy: Math.sin(direction) * 9 * (1 + (bfx.bombRange || 0) / 2),
+          f: "bomb", dmg: st.dmg * 1.2 * (1 + (bfx.bombDmg || 0)) * streakMult,
+          life: 1.2 * (1 + (bfx.bombRange || 0) / 2), by: player.id,
+          circleBomb: { blast: bfx.bombBlast || 0, mineArea: bfx.mineArea || 0,
+            chain: bfx.mineChain || 0, knock: bfx.mineKnock || 0,
+            heal: bfx.mineHeal || 0 }
+        });
+      }
       player.specialCd = 7;
       return;
     }
@@ -2251,7 +2315,8 @@ function useSpecial2(ctx, player, input) {
         fx(player.x, player.y, "SEM BUFFS — use a skill 1 antes", "#f0abfc");
         return;
       }
-      for (const buff of player.buffs || []) buff.t *= 2;
+      const stretch = 2 * (1 + (circleSkillFx(player, 2).buffDuration || 0));
+      for (const buff of player.buffs || []) buff.t *= stretch;
       const types = new Set((player.buffs || []).map(buff => buff.type));
       if (types.size === 3 && player.weaponConfigIndex === 2) {
         // Momento especial: lança 3 chakrams ao redor dela de uma vez.
@@ -2353,7 +2418,8 @@ function stats(ctx, player) {
     rof: mech.rate / (1 + 0.12 * L(ctx, "rof")) / fireRateMult,
     hp: mechMaxHp(ctx, player),
     // Velocidade escala mais suave (50% + 50% do atributo) pra não travar o jogo.
-    spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult,
+    spd: mech.speed * (0.5 + 0.5 * pct) * (1 + 0.08 * L(ctx, "speed")) * speedMult
+      * (1 + (mechFxOf(player).spd || 0)),
     shots: 1 + L(ctx, "multi")
   };
 }
@@ -2746,9 +2812,16 @@ function updateShots(ctx, dt) {
 
 function splitBomb(ctx, bomb) {
   const { G, fx } = ctx;
+  const cb = bomb.circleBomb || {};
+  // Verde (nv.5): primeira explosão maior, ao se dividir.
+  if (cb.blast > 0)
+    damageEnemiesInRadius(ctx, bomb.x, bomb.y, 1.8 * (1 + cb.blast),
+      bomb.dmg, bomb.by, "ranged");
   for (let i = 0; i < 4; i++) {
     const ang = Math.random() * Math.PI * 2, dist = 1 + Math.random(); // 1 a 2 blocos
-    G.mines.push({ x: bomb.x + Math.cos(ang) * dist, y: bomb.y + Math.sin(ang) * dist, dmg: bomb.dmg, radius: 1.4, life: 12, armed: 0.4, by: bomb.by });
+    G.mines.push({ x: bomb.x + Math.cos(ang) * dist, y: bomb.y + Math.sin(ang) * dist,
+      dmg: bomb.dmg, radius: 1.4 * (1 + (cb.mineArea || 0)), life: 12, armed: 0.4,
+      by: bomb.by, circleMine: cb });
   }
   fx(bomb.x, bomb.y, "MINAS", "#fb923c");
 }
@@ -2775,7 +2848,28 @@ function updateMines(ctx, dt) {
       const enemy = G.enemies.find(item =>
         !item.capturedBy && Math.hypot(item.x - mine.x, item.y - mine.y) < mine.radius);
       if (enemy) {
+        const cm = mine.circleMine || {};
+        const before = G.enemies.filter(item => item.hp > 0
+          && Math.hypot(item.x - mine.x, item.y - mine.y) <= mine.radius);
         damageEnemiesInRadius(ctx, mine.x, mine.y, mine.radius, mine.dmg, mine.by, "ranged");
+        // Ágata: joga longe causando dano. Opala: cura parte do dano.
+        // Laranja (nv.5): afetado que morre explode.
+        for (const item of before) {
+          if (cm.knock > 0 && item.hp > 0) {
+            const dx = item.x - mine.x, dy = item.y - mine.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            item.kx = (item.kx || 0) + dx / dist * 10 * cm.knock;
+            item.ky = (item.ky || 0) + dy / dist * 10 * cm.knock;
+            damageEnemy(ctx, item, mine.dmg * 0.5 * cm.knock, "#d97706", mine.by, 0, "ranged");
+          }
+          if (cm.chain > 0 && item.hp <= 0)
+            damageEnemiesInRadius(ctx, item.x, item.y, 1.6, mine.dmg * 0.6, mine.by, "ranged");
+        }
+        if (cm.heal > 0) {
+          const owner = G.players.find(pl => pl.id === mine.by);
+          if (owner) owner.hp = Math.min(owner.maxHp,
+            owner.hp + mine.dmg * before.length * cm.heal);
+        }
         G.mines.splice(index, 1);
       }
     }
@@ -3009,6 +3103,7 @@ function updateLoot(ctx, dt) {
     || cropAlive.find(f => f.fed < cropArea.required * 2) || null;
   const cropPoint = cropTarget
     ? cropTarget.tiles[Math.floor(cropTarget.tiles.length / 2)] : null;
+  const deliveredNow = {}; // entregas neste tick, por jogador
   G.carcasses = G.carcasses.filter(carcass => {
     if (carcass.food <= 0) return false;
     if (cropPoint && !carcass.by) {
@@ -3028,6 +3123,7 @@ function updateLoot(ctx, dt) {
       const distance = Math.hypot(rectDx, rectDy);
       const centerDistance = Math.hypot(carcass.x - barge.x, carcass.y - barge.y) || 0.01;
       if (distance < (carcass.by ? 1.4 : 0.9)) {
+        if (carcass.by) deliveredNow[carcass.by] = (deliveredNow[carcass.by] || 0) + 1;
         const value = carcass.mat || 10;
         awardXp(ctx, carcass.by, value);
         creditWaveCarcass(ctx, carcass.by);
@@ -3044,6 +3140,19 @@ function updateLoot(ctx, dt) {
     }
     return true;
   });
+  // Link ativador (Ygor): entregar 7 carcaças ao mesmo tempo liga
+  // os slots dos dois círculos linkados valendo pros dois por
+  // 1 minuto. Só pra quem tem ativador no snapshot.
+  for (const [playerId, count] of Object.entries(deliveredNow)) {
+    if (count < 7) continue;
+    const player = G.players.find(item => item.id === playerId);
+    if (player?.crystalFx?.byMech?.[player.mechType]?.activator) {
+      player.circleActivatorT = 60;
+      fx(player.x, player.y, "⚡ LINK ATIVADOR: círculos somando por 1 min", "#fbbf24",
+        { important: true });
+      say("⚡ Link ativador ligado por 1 minuto!", "#fbbf24");
+    }
+  }
 }
 
 
@@ -4117,7 +4226,9 @@ function applyBuff(ctx, player, type, fromId) {
     ctx.G.pills.push({ id: ctx.G.nid++, x: player.x, y: player.y,
       type: oldest.type, from: oldest.from, life: 30 });
   }
-  player.buffs.push({ type, from: fromId, t: 20 });
+  const bfx = circleSkillFx(player, 1);
+  player.buffs.push({ type, from: fromId,
+    t: 20 * (1 + (bfx.buffDuration || 0)), power: 1 + (bfx.buffPower || 0) });
   ctx.fx(player.x, player.y, BUFF_LABEL[type], "#f0abfc");
 }
 function opressorSkill1(ctx, player, input, dt) {
@@ -4132,7 +4243,10 @@ function opressorSkill1(ctx, player, input, dt) {
   } else {
     if (player.buffHold > 0 && !player.buffHoldDone) {
       const type = BUFF_TYPES[player.buffSel];
-      if (tryUseSkill(ctx, player, 1)) applyBuff(ctx, player, type, player.id);
+      if (tryUseSkill(ctx, player, 1)) {
+        applyBuff(ctx, player, type, player.id);
+        triggerEco(ctx, player, 1, input);
+      }
     }
     player.buffHold = 0;
     player.buffHoldDone = false;
@@ -4155,7 +4269,8 @@ function updateOpressor(ctx, dt) {
     const cold = buffCount(player, "cold");
     const regen = buffCount(player, "regen");
     if (regen) {
-      const heal = dt * 12 * regen;
+      const heal = dt * 12 * regen
+        * (1 + (circleSkillFx(player, 1).buffPower || 0));
       const beforeHp = player.hp;
       player.hp = Math.min(player.maxHp, player.hp + heal);
       if (player.shieldUnlocked) {
@@ -4167,7 +4282,8 @@ function updateOpressor(ctx, dt) {
       if (heat >= 2) {
         for (const enemy of G.enemies) {
           if (enemy.hp > 0 && Math.hypot(enemy.x - player.x, enemy.y - player.y) < 3) {
-            damageEnemy(ctx, enemy, 25 * dt, "#fb923c", player.id, 0, "other");
+            damageEnemy(ctx, enemy, 25 * dt
+              * (1 + (circleSkillFx(player, 1).buffPower || 0)), "#fb923c", player.id, 0, "other");
           }
         }
       }

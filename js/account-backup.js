@@ -56,11 +56,12 @@ const VAULT_OBJECT_FIELDS = [
   "diagFragments", "mobParts", "biomeMat", "arsenal", "loadouts",
   "crystals", "mechCrystals", "glands", "fruits", "weaponBonus",
   "mechBonus", "mechProgress", "offerings", "mechGlands",
-  "extracts", "activeExtract", "glandBays", "pilotWeapon"
+  "extracts", "activeExtract", "glandBays", "pilotWeapon",
+  "circles", "circleLinks"
 ];
 const VAULT_ARRAY_FIELDS = [
   "packs", "unlockedWeapons", "craftQueue", "unlockedMechBlueprints", "ownedMechs",
-  "glandItems"
+  "glandItems", "linkItems", "crystalItems"
 ];
 
 function invalid(reason) {

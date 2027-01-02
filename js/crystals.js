@@ -152,8 +152,10 @@ const pick = (list, rng) => list[Math.min(list.length - 1, Math.floor(rng() * li
 
 // ===== Lapidação: slots, furos e força (design-potencias-cristais.md) =====
 // Cada posição do cristal é um slot: { letter } (potência natural
-// presente) ou { hole: "o" | "-", socketed } — "o" é perfuração
-// (aceita pérola), "-" é purificação (aceita gema); socketed é a
+// presente) ou, só em save antigo, { hole: "o" | "-", socketed } —
+// "o" era perfuração (aceita pérola), "-" era purificação (aceita
+// gema legada); desde 2027-01-02 remover potência NÃO abre slot
+// novo, o cristal fica sem aquele espaço. socketed é a
 // pérola/gema engastada ou null. `potencies` continua derivada dos
 // slots (só as letras naturais presentes), pra UI atual seguir
 // funcionando. Cada slot natural guarda `pct`, o valor próprio com
@@ -362,8 +364,10 @@ export function normalizeCrystal(raw, vault = null, rng = Math.random) {
   let slots;
   if (raw && typeof raw === "object" && Array.isArray(raw.slots) && raw.slots.length) {
     slots = raw.slots.slice(0, rule.potencies).map(slot => normalizeSlot(slot, color, q));
-    // Registro truncado: completa com furo vazio, nunca com letra nova.
-    while (slots.length < rule.potencies) slots.push({ hole: "-", socketed: null });
+    // Remoção não gera slot novo (Ygor 2027-01-02): cristal que
+    // perdeu potência fica com menos espaços e pronto — NÃO
+    // completa a contagem. Furo "o"/"-" de save antigo continua
+    // existindo e usável (legado), só não nasce furo novo.
   } else {
     let potencies = raw && typeof raw === "object" && Array.isArray(raw.potencies)
       ? raw.potencies.filter(letter => POTENCY_LETTERS.includes(letter)) : [];
@@ -632,6 +636,11 @@ export function returnCrystals(vault, crystals) {
   for (const raw of crystals || []) {
     const crystal = normalizeCrystal(raw, vault);
     delete crystal.novo; // voltou pro estoque, não é novidade
+    // Cristal que já está no estoque não duplica (Ygor 2027-01-02:
+    // cristal em mecha retorna ao jogador — uma vez, sem sumir
+    // nem multiplicar, mesmo se a migração rodar de novo).
+    if (crystal.uid && vault.crystalItems.some(c => c.uid === crystal.uid))
+      continue;
     vault.crystalItems.push(crystal);
   }
   syncCrystalCounts(vault);
@@ -702,6 +711,13 @@ export function usedCrystalUids(vault) {
   for (const copies of Object.values(vault.weaponCopies || {}))
     for (const copy of copies || []) collect(copy.crystals);
   for (const list of Object.values(vault.mechCrystals || {})) collect(list);
+  // Cristal equipado num círculo/elo (2027-01-02) também está ocupado.
+  for (const byCircle of Object.values(vault.circles || {}))
+    for (const state of Object.values(byCircle || {})) {
+      collect(Object.values(state?.slots || {}));
+      if (state?.extra?.uid) used.add(state.extra.uid);
+      if (state?.mixExtra?.uid) used.add(state.mixExtra.uid);
+    }
   for (const job of vault.craftQueue || []) collect(job.crystals);
   // Cristal em remoção (perfuração/purificação com tempo) fica
   // ocupado: não aparece pra aplicar, combinar nem mexer de novo.
