@@ -78,7 +78,8 @@ import {
 import {
   installAudioUnlock, isMuted, toggleMute, playSkill, playShot,
   playShieldUp, playShieldDown, playLose, playTwoTone, playDryClick, preloadSounds,
-  playCrystalTap
+  playCrystalTap, playCircleRing, playCircleEquip, playCircleFanfare,
+  playCircleSlotOpen, playCircleSlotClose
 } from "./audio.js";
 import {
   ISO, DEV_CODE, SAVE_KEY, TEST_SAVE_KEY, GAME_VERSION, EDGES, COLORS, PMAX, MW, PW, FISH,
@@ -3603,57 +3604,243 @@ function closeHangarPanel(fromPopState = false) {
 // sons e brilhinhos, Build atual e legenda nos cards de ajuda.
 let circlesSelected = "basic";
 let circlesLinkType = "alternador";
-// d = diâmetro em % da ALTURA do palco (cqh no CSS): em % da
-// largura os anéis estouravam na vertical e eram cortados.
-// Geometria do protótipo (720×640): básico r160, skills r82,
-// skill maior r95, passiva r44 dentro, armas r82 solta às 7h.
-const CIRCLE_POS = {
-  basic: { x: 50, y: 50, d: 52 },
-  skill1: { x: 35, y: 22, d: 27 },
-  skill3: { x: 72, y: 30, d: 31 },
-  skill2: { x: 73, y: 68, d: 27 },
-  passive: { x: 40, y: 56, d: 17 },
-  weapons: { x: 30, y: 82, d: 27 }
+let circlesLabelMode = "nomes"; // "nomes" | "icones" (protótipo)
+let circlesAmbientTimer = null;
+let circlesPendingFx = null;
+// Cena transplantada do protótipo aprovado (2027-01-02): SVG
+// 720×640 sem moldura sobre o holograma, laços orgânicos etéreos
+// entrelaçados, rótulos fora com tracinho cotovelado + subtítulo,
+// slots do elo selecionado sobre o anel, painel de vidro à
+// direita, Build atual e cards de ajuda embaixo. Só apresentação:
+// regras, slots e save são os mesmos da v0.259.
+// Posições do protótipo; skill 3 às 2h (maior) e skill 2 às 4h,
+// como ele trocou pensando nos links. Opressor não invoca: sem
+// elo aninhado pra ele (correção dele, 2027-01-02).
+const CIRCLE_FORM = {
+  basic:   { cx: 360, cy: 320, r: 160, color: "#2ed573", light: "#8dffba",
+    sx: 1.04, sy: .97, rot: -4, tube: 16,
+    waves: [[.045, 2, .7], [.035, 3, 2.1], [.02, 5, 4]] },
+  skill1:  { cx: 255, cy: 138, r: 82, color: "#3fa9ff", light: "#b5e2ff",
+    sx: .87, sy: 1.17, rot: -14, tube: 12,
+    waves: [[.05, 2, 1.2], [.03, 3, 3.4]] },
+  skill3:  { cx: 542, cy: 215, r: 95, color: "#3fa9ff", light: "#b5e2ff",
+    sx: 1.17, sy: .88, rot: 13, tube: 13,
+    waves: [[.05, 2, 4.2], [.035, 3, 1.1]] },
+  skill2:  { cx: 555, cy: 433, r: 82, color: "#3fa9ff", light: "#b5e2ff",
+    sx: 1.19, sy: .83, rot: -17, tube: 12,
+    waves: [[.055, 2, 2.6], [.03, 4, .5]] },
+  weapons: { cx: 225, cy: 554, r: 82, color: "#ff2e4d", light: "#ffa3b5",
+    sx: 1.06, sy: .95, rot: 19, tube: 12,
+    waves: [[.06, 3, .9], [.03, 5, 2.8]] },
+  passive: { cx: 275, cy: 320, r: 44, color: "#b6f34a", light: "#eaffb5",
+    sx: 1.15, sy: .92, rot: -3, tube: 10,
+    waves: [[.03, 2, 1.9]] },
+  summon:  { cx: 0, cy: 0, r: 40, color: "#38e1ff", light: "#c8f6ff",
+    sx: 1.12, sy: .9, rot: -6, tube: 8,
+    waves: [[.03, 2, 2.4]] }
 };
-function circlePos(circle) {
+const CIRCLE_LABEL_POS = {
+  basic:   { x: 360, y: 612, anchor: "middle", angle: 62, elbow: [412, 550], end: [362, 588] },
+  skill1:  { x: 16, y: 132, anchor: "start", angle: 155, elbow: [152, 168], end: [82, 160] },
+  skill3:  { x: 704, y: 56, anchor: "end", angle: -95, elbow: [540, 98], end: [518, 64] },
+  skill2:  { x: 704, y: 578, anchor: "end", angle: 38, elbow: [602, 544], end: [562, 570] },
+  weapons: { x: 16, y: 430, anchor: "start", angle: 165, elbow: [108, 502], end: [72, 452] },
+  passive: { x: 275, y: 404, anchor: "middle", angle: 90, elbow: [275, 374], end: [275, 386] }
+};
+const CIRCLE_SLOT_ANGLES = {
+  basic: [-92, -45, -2, 45, 85, 135], skill1: [-165, -85, -5, 125],
+  skill3: [-150, -70, 55, 120], skill2: [-60, 0, 60, 130],
+  weapons: [-50, 40, 130, 220], passive: [180, 0], summon: [-90, 90]
+};
+const CIRCLE_EXTRA_ANGLE = { skill1: 60, skill3: 65, skill2: -125, weapons: -80, passive: 90 };
+const GLAND_BUBBLE_HEX = {
+  toxofora: "#a3b83a", sarcogena: "#3fae6a", semioquimica: "#e07b2a",
+  quimiofagica: "#e8a33d", esporifera: "#e88bb0", sinaptomimetica: "#e05a41",
+  ferrostea: "#e8e0c0", mioelastica: "#9fd0e8"
+};
+function circleForm(circle) {
   if (circle.nestedIn) {
-    const parent = CIRCLE_POS[circle.nestedIn] || CIRCLE_POS.basic;
-    return { x: parent.x + 5, y: parent.y + 6, d: 15 };
+    const parent = CIRCLE_FORM[circle.nestedIn] || CIRCLE_FORM.basic;
+    return { ...CIRCLE_FORM.summon, cx: parent.cx + 33, cy: parent.cy + 3 };
   }
-  return CIRCLE_POS[circle.id] || CIRCLE_POS.basic;
+  return CIRCLE_FORM[circle.id] || CIRCLE_FORM.basic;
 }
-// Anel orgânico do protótipo aprovado: laço torto de luz difusa,
-// não círculo geométrico certinho nem fita sólida. Traço SVG com
-// raio variando por ângulo (semente fixa por elo) + brilhinhos.
-function organicRingSvg(seedText) {
+// Ponto do laço orgânico num ângulo (graus): raio modulado pelas
+// senoides do protótipo, achatado/esticado e girado.
+function circleFormPoint(form, deg, scale = 1) {
+  const a = deg * Math.PI / 180;
+  let m = 1;
+  for (const [amp, freq, phase] of form.waves)
+    m += amp * Math.sin(freq * a + phase);
+  const x = Math.cos(a) * form.r * m * form.sx * scale;
+  const y = Math.sin(a) * form.r * m * form.sy * scale;
+  const rot = form.rot * Math.PI / 180;
+  return [form.cx + x * Math.cos(rot) - y * Math.sin(rot),
+    form.cy + x * Math.sin(rot) + y * Math.cos(rot)];
+}
+// Curva fechada Catmull-Rom → Bézier por 30 pontos (protótipo).
+function circleFormPath(form, scale = 1, fromDeg = null, toDeg = null) {
+  const pts = [];
+  if (fromDeg === null) {
+    for (let i = 0; i < 30; i++) pts.push(circleFormPoint(form, i * 12, scale));
+  } else {
+    for (let d = fromDeg; d <= toDeg; d += 2) pts.push(circleFormPoint(form, d, scale));
+  }
+  const n = pts.length;
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  const last = fromDeg === null ? n : n - 1;
+  for (let i = 0; i < last; i++) {
+    const p0 = pts[(i - 1 + n) % n], p1 = pts[i % n];
+    const p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    d += ` C ${c1[0].toFixed(1)} ${c1[1].toFixed(1)} ${c2[0].toFixed(1)} ${c2[1].toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return fromDeg === null ? d + " Z" : d;
+}
+function circleParticles(form, seedText) {
   let seed = 0;
   for (const ch of seedText) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
-  const rnd = () => { seed = (seed * 73 + 41) % 997; return seed / 997; };
-  const layers = [[40, 7, .16], [38.5, 3.4, .38], [37.5, 1.5, .9]];
-  const paths = layers.map(([base, width, opacity], li) => {
-    const pts = [];
-    const n = 14;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const r = base + Math.sin(a * 3 + li * 1.7 + seed) * 2.6
-        + Math.sin(a * 5 + li) * 1.4 + (rnd() - .5) * 1.6;
-      pts.push([50 + Math.cos(a) * r, 50 + Math.sin(a) * r]);
+  const count = form.r > 100 ? 36 : form.r > 60 ? 26 : 16;
+  let out = "";
+  for (let k = 0; k < count; k++) {
+    const deg = k * 137.5 + seed * 7;
+    const scale = 1 + ((k * 37 + seed) % 17 - 8) / 100;
+    const [x, y] = circleFormPoint(form, deg, scale);
+    const r = .9 + ((k * 53 + seed) % 100) / 100 * 1.65;
+    out += `<circle class="circle-particle" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}"
+      fill="${k % 4 === 0 ? "#ffffff" : form.light}" style="animation-delay:${(k % 9) * .42}s"/>`;
+  }
+  return out;
+}
+// Um laço etéreo completo: preenchimento, névoa, eco orbitando,
+// halo/difuso/anel desfocados, fios tracejados marchando nos dois
+// sentidos, filamento claro e partículas (11 camadas do protótipo).
+function circleLoopSvg(circle, form, color, light, selected, locked) {
+  const tube = form.tube;
+  const path = scale => circleFormPath(form, scale);
+  return `<g class="circle-loop${selected ? " sel" : ""}${locked ? " locked" : ""}"
+      data-circle="${circle.id}" style="--ring:${color};--ring-light:${light}">
+    <path class="cl-fill" d="${path(1)}" fill="url(#circle-fill-${circle.id})"/>
+    <path class="cl-mist" d="${path(.9)}" fill="none" stroke="${color}"
+      stroke-width="${tube}" filter="url(#circle-blur-12)"/>
+    <path class="cl-echo" d="${path(1.1)}" fill="none" stroke="${color}"
+      stroke-width="1.4" stroke-dasharray="2 9"/>
+    <path class="cl-halo" d="${path(1)}" fill="none" stroke="${color}"
+      stroke-width="${tube + 30}" filter="url(#circle-blur-12)"/>
+    <path class="cl-diffuse" d="${path(1)}" fill="none" stroke="${color}"
+      stroke-width="${tube + 9}" filter="url(#circle-blur-6)"/>
+    <path class="cl-ring" d="${path(1)}" fill="none" stroke="${color}"
+      stroke-width="${(tube * .55).toFixed(1)}" filter="url(#circle-blur-3)"/>
+    <path class="cl-thread-out" d="${path(1.045)}" fill="none" stroke="${light}"
+      stroke-width="1.8" stroke-dasharray="34 18 7 26" filter="url(#circle-blur-1)"/>
+    <path class="cl-thread-in" d="${path(.955)}" fill="none" stroke="${light}"
+      stroke-width="1.6" stroke-dasharray="9 22 42 16" filter="url(#circle-blur-1)"/>
+    <path class="cl-filament" d="${path(1)}" fill="none" stroke="${light}"
+      stroke-width="2" filter="url(#circle-blur-1)"/>
+    ${circleParticles(form, circle.id)}
+  </g>`;
+}
+// Entrelaçamento: trecho do básico redesenhado por cima de cada
+// azul num cruzamento (o outro cruzamento o azul passa por cima).
+function circleInterlaceSvg(skillForm) {
+  const basic = CIRCLE_FORM.basic;
+  const dx = skillForm.cx - basic.cx, dy = skillForm.cy - basic.cy;
+  const dist = Math.hypot(dx, dy);
+  const a = (basic.r ** 2 - skillForm.r ** 2 + dist ** 2) / (2 * dist);
+  const h = Math.sqrt(Math.max(0, basic.r ** 2 - a ** 2));
+  const xm = basic.cx + a * dx / dist, ym = basic.cy + a * dy / dist;
+  const px = xm - dy * h / dist, py = ym + dx * h / dist;
+  const deg = Math.atan2(py - basic.cy, px - basic.cx) * 180 / Math.PI;
+  const seg = circleFormPath(basic, 1, deg - 11, deg + 11);
+  const tube = basic.tube;
+  return `<g class="circle-interlace" style="--ring:${basic.color}">
+    <path d="${seg}" fill="none" stroke="${basic.color}" stroke-width="${tube + 30}"
+      opacity=".2" filter="url(#circle-blur-12)"/>
+    <path d="${seg}" fill="none" stroke="${basic.color}" stroke-width="${tube + 9}"
+      opacity=".38" filter="url(#circle-blur-6)"/>
+    <path d="${seg}" fill="none" stroke="${basic.color}" stroke-width="${(tube * .55).toFixed(1)}"
+      opacity=".5" filter="url(#circle-blur-3)"/>
+    <path d="${seg}" fill="none" stroke="${basic.light}" stroke-width="2"
+      opacity=".85" filter="url(#circle-blur-1)"/>
+  </g>`;
+}
+function circleSubtitle(mech, circle, locked) {
+  if (locked)
+    return circle.kind === "weapons" ? "SEM ARMA EXALTADA"
+      : `DESBLOQUEIA NO NÍVEL ${circle.unlockLevel}`;
+  if (circle.parasitized) return "APAGADO PELO PARASITA";
+  if (circle.doubled) return "DOBRADO PELO PARASITA";
+  switch (circle.kind) {
+    case "basic": return "ATRIBUTOS DO MECHA";
+    case "skill": {
+      const effect = mech.specials?.[circle.skill]?.effect || "";
+      return effect ? effect.replace(/\.$/, "").toUpperCase().slice(0, 42)
+        : `HABILIDADE ${circle.skill}`;
     }
-    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-    for (let i = 0; i < n; i++) {
-      const p = pts[i], q = pts[(i + 1) % n];
-      d += ` Q ${p[0].toFixed(1)} ${p[1].toFixed(1)} ${((p[0] + q[0]) / 2).toFixed(1)} ${((p[1] + q[1]) / 2).toFixed(1)}`;
-    }
-    return `<path d="${d} Z" fill="none" stroke="var(--ring)" stroke-width="${width}" opacity="${opacity}" stroke-linecap="round"/>`;
-  }).join("");
-  const sparks = Array.from({ length: 9 }, () => {
-    const a = rnd() * Math.PI * 2, r = 34 + rnd() * 10;
-    return `<circle cx="${(50 + Math.cos(a) * r).toFixed(1)}" cy="${(50 + Math.sin(a) * r).toFixed(1)}" r="${(.7 + rnd() * 1.1).toFixed(1)}" fill="var(--ring)" opacity="${(.35 + rnd() * .55).toFixed(2)}"/>`;
-  }).join("");
-  return `<svg class="circle-ring-svg" viewBox="0 0 100 100" aria-hidden="true">${paths}${sparks}</svg>`;
+    case "summon": return "A COISA INVOCADA";
+    case "passive": return (mech.passive?.effect || "PASSIVA")
+      .replace(/\.$/, "").toUpperCase().slice(0, 42);
+    case "weapons": return "ARMAS + ARMA EXALTADA";
+    default: return "";
+  }
+}
+function circleTitle(circle) {
+  if (circle.kind === "skill") return `${circle.skill} · ${circle.label}`;
+  if (circle.kind === "weapons") return "Armas + Exaltada";
+  return circle.label;
+}
+const CIRCLE_ICON = {
+  basic: `<path d="M0,-14 L10,0 L0,14 L-10,0 Z"/><circle r="3.5"/>`,
+  skill1: `<rect x="-13" y="-5" width="26" height="10" rx="5" transform="rotate(-30)"/><line x1="-3" y1="-8" x2="3" y2="8" transform="rotate(-30)"/>`,
+  skill2: `<path d="M-12,6 A13,13 0 1,1 10,-8"/><path d="M10,-15 L10,-6 L1,-8"/>`,
+  skill3: `<circle r="13" stroke-dasharray="4 5"/><circle r="8" stroke-dasharray="3 4"/><circle r="3.5"/>`,
+  weapons: `<circle r="12"/><path d="M0,-12 L0,12 M-10,-6 L10,6 M-10,6 L10,-6"/>`,
+  passive: `<circle r="11"/><path d="M0,-16 L0,-7 M0,7 L0,16 M-16,0 L-7,0 M7,0 L16,0"/>`,
+  summon: `<rect x="-7" y="-4" width="14" height="8" rx="3"/><circle cx="-13" cy="-10" r="4"/><circle cx="13" cy="-10" r="4"/><circle cx="-13" cy="10" r="4"/><circle cx="13" cy="10" r="4"/>`
+};
+// Brilhinhos do protótipo: estrela de 4 pontas voando radial.
+const CIRCLE_STAR = "M0,-11 L2.6,-2.6 L11,0 L2.6,2.6 L0,11 L-2.6,2.6 L-11,0 L-2.6,-2.6 Z";
+function circleSparkles(layer, x, y, colors, count, reach) {
+  if (!layer || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const NS = "http://www.w3.org/2000/svg";
+  for (let i = 0; i < count && layer.childElementCount < 130; i++) {
+    const star = document.createElementNS(NS, "path");
+    star.setAttribute("d", CIRCLE_STAR);
+    const color = colors[i % colors.length];
+    star.setAttribute("fill", color);
+    star.style.filter = `drop-shadow(0 0 6px ${color})`;
+    layer.appendChild(star);
+    const a = Math.random() * Math.PI * 2;
+    const dist = reach * (.35 + Math.random() * .85);
+    const dx = Math.cos(a) * dist, dy = Math.sin(a) * dist - 22;
+    const scale = .45 + Math.random() * .95;
+    const anim = star.animate([
+      { transform: `translate(${x}px,${y}px) scale(${scale}) rotate(0deg)`, opacity: 1 },
+      { transform: `translate(${x + dx}px,${y + dy + 34}px) scale(0) rotate(${(Math.random() * 260 - 130).toFixed(0)}deg)`, opacity: 0 }
+    ], { duration: 650 + Math.random() * 550, easing: "cubic-bezier(.17,.84,.44,1)" });
+    anim.onfinish = () => star.remove();
+  }
+}
+function circleFloatText(layer, x, y, text, color) {
+  if (!layer || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const NS = "http://www.w3.org/2000/svg";
+  const el = document.createElementNS(NS, "text");
+  el.setAttribute("x", x); el.setAttribute("y", y);
+  el.setAttribute("text-anchor", "middle");
+  el.setAttribute("class", "circle-float-text");
+  el.setAttribute("fill", color);
+  el.textContent = text;
+  layer.appendChild(el);
+  const anim = el.animate([
+    { transform: "translateY(0)", opacity: 1 },
+    { transform: "translateY(-52px)", opacity: 0 }
+  ], { duration: 1150, easing: "ease-out" });
+  anim.onfinish = () => el.remove();
 }
 function openCirclesScreen(mechType = S.selectedMech) {
   document.getElementById("circles-screen")?.remove();
+  if (circlesAmbientTimer) { clearInterval(circlesAmbientTimer); circlesAmbientTimer = null; }
   const mech = MECHS[mechType] || MECHS.Watcher;
   const level = progressionOf(mech.id).level;
   const circles = effectiveCircles(vault, mech);
@@ -3661,32 +3848,8 @@ function openCirclesScreen(mechType = S.selectedMech) {
     circlesSelected = "basic";
   const ov = document.createElement("div");
   ov.id = "circles-screen";
-  ov.className = "ov";
+  ov.className = "ov circles-ov";
   const fx = computeCircleEffects(vault, mech, level);
-  const ringHtml = circles.map(circle => {
-    const pos = circlePos(circle);
-    const locked = circleLocked(mech, circle, level);
-    // Parasita: círculo apagado fica bem pequenininho e branco (Ygor).
-    const color = circle.parasitized ? "#f8fafc"
-      : locked ? "#64748b" : circle.color;
-    const state = circleState(vault, mech.id, circle.id);
-    const filled = Object.keys(state.slots).length + (state.extra ? 1 : 0) + (state.mixExtra ? 1 : 0) + (state.glandExtra ? 1 : 0);
-    const synergy = synergyInfo(vault, mech, circle).open
-      || mixSynergy(vault, mech, circle) || glandSynergyOpen(vault, mech, circle);
-    const labelSide = pos.x < 50 ? "left" : "right";
-    return `<button type="button" class="circle-ring${circle.id === circlesSelected ? " sel" : ""}${locked ? " locked" : ""}${circle.parasitized ? " parasitized" : ""}${circle.doubled ? " doubled" : ""}"
-      data-circle="${circle.id}" title="${escapeHtml(circle.label)}"
-      style="left:${pos.x}%;top:${pos.y}%;--d:${pos.d};--ring:${color}">
-      ${organicRingSvg(circle.id)}
-      ${filled ? `<span class="circle-ring-count">${filled}</span>` : ""}
-      ${synergy ? `<span class="circle-ring-synergy" title="Sinergia aberta">✦</span>` : ""}
-    </button>
-    <span class="circle-label ${labelSide}" style="left:${pos.x}%;top:${pos.y}%;--d:${pos.d}">
-      <span class="circle-label-line"></span>${escapeHtml(circle.label)}${circle.parasitized
-        ? " 🦠 apagado" : circle.doubled ? " 🦠 dobrado" : locked
-        ? circle.kind === "weapons" ? " 🔒 sem exaltada" : ` 🔒 nv.${circle.unlockLevel}` : ""}
-    </span>`;
-  }).join("");
   const selected = circles.find(circle => circle.id === circlesSelected) || circles[0];
   const state = circleState(vault, mech.id, selected.id);
   const synergy = synergyGroup(vault, mech, selected);
@@ -3700,35 +3863,42 @@ function openCirclesScreen(mechType = S.selectedMech) {
     ...((combo.open || state.extra) && !selected.extraMovedAway ? ["extra"] : []),
     ...((mix || state.mixExtra) && !selected.mixExtraMovedAway ? ["mixExtra"] : []),
     ...((glandOpen || state.glandExtra) && !selected.glandExtraMovedAway ? ["glandExtra"] : [])];
+  const slotDefOf = slotId => slotId === "extra" ? { id: "extra", type: "crystal" }
+    : slotId === "mixExtra" ? { id: "mixExtra", type: "any" }
+    : slotId === "glandExtra" ? { id: "glandExtra", type: "gland" }
+    : selected.slots.find(item => item.id === slotId);
+  const isSynergySlot = slotId => ["extra", "mixExtra", "glandExtra"].includes(slotId)
+    || slotDefOf(slotId)?.synergySlot;
+  const pieceName = info => info.crystal
+    ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
+    : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} ${GLAND_QUALITY_LABEL[info.gland.quality]}`
+    : null;
+  const STATUS_PILL = { active: "ATIVO", latent: "LATENTE", inert: "INERTE",
+    empty: "VAZIO", blocked: "BLOQUEADO" };
+  // Painel direito: slot-linhas de vidro com gema/bolha e selo.
   const slotsHtml = slotIds.map(slotId => {
-    const slot = slotId === "extra" ? { id: "extra", type: "crystal" }
-      : slotId === "mixExtra" ? { id: "mixExtra", type: "any" }
-      : slotId === "glandExtra" ? { id: "glandExtra", type: "gland" }
-      : selected.slots.find(item => item.id === slotId);
+    const slot = slotDefOf(slotId);
     const info = slotStatus(vault, mech, selected, slotId, level);
-    const item = info.crystal || info.gland;
     const hex = info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.hex
-      : info.gland ? "#f472b6" : "transparent";
-    const name = info.crystal
-      ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
-      : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} ${GLAND_QUALITY_LABEL[info.gland.quality]}`
-      : slot.type === "crystal" ? "slot de cristal"
-      : slot.type === "any" ? "slot mix: cristal ou glândula" : "slot de glândula";
-    const synergySlot = ["extra", "mixExtra", "glandExtra"].includes(slotId)
-      || slot.synergySlot;
-    return `<button type="button" class="circle-slot ${slot.type} ${info.status}${synergySlot ? " extra synergy-slot" : ""}"
-      data-circle-slot="${slotId}" style="--slot:${hex}"
-      title="${escapeHtml(name)}">
-      <span class="circle-slot-shape"></span>
-      <span class="circle-slot-name">${slotId === "extra"
-        ? `✦ extra da sinergia${info.countsAs === 2 ? " • conta como 2" : ""}<br>`
-        : slotId === "glandExtra" ? `✦ sinergia de glândula${info.countsAs === 2 ? " • vale 2" : info.status !== "empty" ? " • conta 1" : glandUnconnected ? " • conta 1, libera 2 no básico (sem conexão)" : ""}<br>`
-        : slotId === "mixExtra" ? "✦ extra mix 2+2<br>"
-        : slot.synergySlot ? `✦ slot de sinergia movido${info.countsAs === 2 ? " • vale 2" : ""}<br>`
-        : slot.transferredFrom ? "⇄ slot movido por link (não conta pra sinergia daqui)<br>"
-        : slot.bonus ? "✦ slot liberado no básico<br>" : ""}${escapeHtml(name)}</span>
-      <span class="circle-slot-status">${info.status === "empty" ? "toque pra equipar"
-        : escapeHtml(info.effect?.label || info.reason || info.status)}</span>
+      : info.gland ? GLAND_BUBBLE_HEX[info.gland.type] || "#c86bff" : "transparent";
+    const name = pieceName(info)
+      || (slot.type === "crystal" ? "Slot de cristal"
+        : slot.type === "any" ? "Slot mix: cristal ou glândula" : "Slot de glândula");
+    const extraTag = slotId === "extra"
+      ? `✦ extra da sinergia${info.countsAs === 2 ? " • conta como 2" : ""} — `
+      : slotId === "glandExtra"
+        ? `✦ sinergia de glândula${info.countsAs === 2 ? " • vale 2" : info.status !== "empty" ? " • conta 1" : glandUnconnected ? " • conta 1, libera 2 no básico (sem conexão)" : ""} — `
+      : slotId === "mixExtra" ? "✦ extra mix 2+2 — "
+      : slot.synergySlot ? `✦ slot de sinergia movido${info.countsAs === 2 ? " • vale 2" : ""} — `
+      : slot.transferredFrom ? "⇄ slot movido por link (não conta pra sinergia daqui) — "
+      : slot.bonus ? "✦ slot liberado no básico — " : "";
+    return `<button type="button" class="circle-slot-row ${slot.type} ${info.status}${isSynergySlot(slotId) ? " extra" : ""}"
+        data-circle-slot="${slotId}" style="--slot:${hex}">
+      <span class="circle-slot-gem ${info.crystal ? "crystal" : info.gland ? "gland" : slot.type}"></span>
+      <span class="circle-slot-texts"><b>${extraTag}${escapeHtml(name)}</b>
+        <small>${info.status === "empty" ? "toque pra equipar"
+          : escapeHtml(info.effect?.label || info.reason || info.status)}</small></span>
+      <span class="circle-pill ${info.status}">${isSynergySlot(slotId) && info.status !== "empty" ? "SINERGIA" : STATUS_PILL[info.status] || info.status}</span>
     </button>`;
   }).join("");
   // Clicar num círculo mostra o que está nele antes dos links (Ygor).
@@ -3744,13 +3914,6 @@ function openCirclesScreen(mechType = S.selectedMech) {
     + (previewRows || `<div class="circle-synergy-hint">Nada equipado aqui ainda.</div>`)
     + `</div>`;
   const links = circleLinksOf(vault, mech.id);
-  const posOf = id => circlePos(circles.find(c => c.id === id) || { id });
-  const linkLines = links.map(link => {
-    const a = posOf(link.from), b = posOf(link.to);
-    const inert = link.type === "ponte" && !bridgeState(link).active;
-    return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
-      class="circle-link-line ${link.type}${inert ? " inert" : ""}"/>`;
-  }).join("");
   const labelOf = id => circles.find(c => c.id === id)?.label || id;
   const touching = links.filter(l => l.from === selected.id || l.to === selected.id);
   const linkRow = link => {
@@ -3761,10 +3924,10 @@ function openCirclesScreen(mechType = S.selectedMech) {
     </div>`;
     let ponte = "", bridgeSlots = "";
     if (link.type === "ponte") {
-      const state = bridgeState(link);
-      ponte = state.active
-        ? ` (ativa: 2 ${LINK_LABEL[state.type].replace("Link ", "")} nos slots)`
-        : ` (latente ${state.filled}/2 — ponha 2 links iguais nos slots)`;
+      const bridge = bridgeState(link);
+      ponte = bridge.active
+        ? ` (ativa: 2 ${LINK_LABEL[bridge.type].replace("Link ", "")} nos slots)`
+        : ` (latente ${bridge.filled}/2 — ponha 2 links iguais nos slots)`;
       bridgeSlots = `<div class="circle-bridge-slots">${[0, 1].map(i => {
         const slot = link.slots?.[i];
         return slot
@@ -3782,10 +3945,6 @@ function openCirclesScreen(mechType = S.selectedMech) {
       ${bridgeSlots}
     </div>`;
   };
-  // Ações do tipo escolhido no seletor, pros alvos válidos dele:
-  // adjacentes pros comuns, não-adjacentes pra ponte (que fica
-  // latente até ter 2 links iguais nos slots), só habilidades
-  // pro eco.
   const adjacent = adjacentCircleIds(mech, selected.id);
   const targets = circlesLinkType === "ponte"
     ? circles.map(c => c.id).filter(id => id !== selected.id
@@ -3805,7 +3964,6 @@ function openCirclesScreen(mechType = S.selectedMech) {
       case "alternador": {
         let html = placeBtn(selected.id, otherId, `⇄ Doar 1 slot pra ${escapeHtml(other)}`)
           + placeBtn(otherId, selected.id, `⇄ Receber 1 slot de ${escapeHtml(other)}`);
-        // Mover o slot de sinergia tudo bem: continua valendo lá.
         if (combo.open && !selected.extraMovedAway)
           html += placeBtn(selected.id, otherId, `⇄✦ Mover slot de sinergia de cristal pra ${escapeHtml(other)}`, "extra");
         if (glandOpen && !selected.glandExtraMovedAway)
@@ -3847,84 +4005,238 @@ function openCirclesScreen(mechType = S.selectedMech) {
           : "Sem alvo válido pra esse link aqui."}</span>`}
       </div>
     </div>`;
-  ov.innerHTML = `<div class="box wide circles-box">
-    <h2>◯ Círculos — ${escapeHtml(mech.name)} <small>nível ${level}/10 • foco ${mech.accepts === "cristais" ? "cristais" : mech.accepts === "glandulas" ? "glândulas" : "mix (metade/metade)"}</small></h2>
-    <div class="circles-main"><div class="circles-stage">
-      <div class="circles-sky"></div>
-      ${mech.sprites?.front ? `<img class="circles-mech-img" src="${escapeHtml(mech.sprites.front)}" alt="" draggable="false">` : ""}
-      <svg class="circle-link-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${linkLines}</svg>${ringHtml}
-      ${slotIds.map((slotId, i) => {
-        const info = slotStatus(vault, mech, selected, slotId, level);
-        const slot = slotId === "extra" ? { type: "crystal" }
-          : slotId === "mixExtra" ? { type: "any" }
-          : slotId === "glandExtra" ? { type: "gland" }
-          : selected.slots.find(item => item.id === slotId);
-        const hex = info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.hex
-          : info.gland ? "#f472b6" : "transparent";
-        const sp = circlePos(selected);
-        const ang = (35 + i * 38) * Math.PI / 180;
-        const rx = sp.d * .42, ry = sp.d * .42;
-        const x = sp.x + Math.cos(ang) * rx * .62, y = sp.y + Math.sin(ang) * ry;
-        const synergySlot = ["extra", "mixExtra", "glandExtra"].includes(slotId) || slot.synergySlot;
-        return `<button type="button" class="circle-ring-slot ${slot.type} ${info.status}${synergySlot ? " synergy-slot" : ""}"
-          data-circle-slot="${slotId}" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;--slot:${hex}"
-          title="${escapeHtml(info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.label : info.gland ? GLAND_TYPE_LABEL[info.gland.type] : "slot vazio")}"><span></span></button>`;
-      }).join("")}
-      <div class="circles-mech-name">${escapeHtml(mech.name)}</div>
+  // ---- Cena SVG do protótipo ----
+  const formOf = circle => circleForm(circle);
+  const colorOf = circle => {
+    const form = formOf(circle);
+    if (circle.parasitized) return ["#f8fafc", "#ffffff"];
+    if (circleLocked(mech, circle, level)) return ["#7d8aa5", "#cfd6e2"];
+    return [form.color, form.light];
+  };
+  const defs = `<defs>
+    <filter id="circle-blur-12" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="circle-blur-6" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="circle-blur-3" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3"/></filter>
+    <filter id="circle-blur-1" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.2"/></filter>
+    ${circles.map(circle => {
+      const [color] = colorOf(circle);
+      return `<radialGradient id="circle-fill-${circle.id}" cx=".5" cy=".42" r=".65">
+        <stop offset="0" stop-color="${color}" stop-opacity=".11"/>
+        <stop offset=".7" stop-color="${color}" stop-opacity=".035"/>
+        <stop offset="1" stop-color="${color}" stop-opacity="0"/>
+      </radialGradient>`;
+    }).join("")}
+  </defs>`;
+  // Ordem de desenho: básico primeiro, azuis por cima, armas,
+  // passiva por último; entrelaçamento do básico sobre os azuis.
+  const drawOrder = ["basic", "skill1", "skill3", "skill2", "weapons", "passive"];
+  const ordered = [...circles].sort((a, b) =>
+    (a.nestedIn ? 2.5 : drawOrder.indexOf(a.id))
+    - (b.nestedIn ? 2.5 : drawOrder.indexOf(b.id)));
+  const loopsHtml = ordered.map(circle => {
+    const [color, light] = colorOf(circle);
+    const form = formOf(circle);
+    const shrunk = circle.parasitized
+      ? { ...form, r: form.r * .42 } : form;
+    return circleLoopSvg(circle, shrunk, color, light,
+      circle.id === circlesSelected, circleLocked(mech, circle, level));
+  }).join("");
+  const interlaceHtml = circles
+    .filter(circle => circle.kind === "skill")
+    .map(circle => circleInterlaceSvg(formOf(circle))).join("");
+  const linkLines = links.map(link => {
+    const a = formOf(circles.find(c => c.id === link.from) || { id: link.from });
+    const b = formOf(circles.find(c => c.id === link.to) || { id: link.to });
+    const inert = link.type === "ponte" && !bridgeState(link).active;
+    return `<line x1="${a.cx}" y1="${a.cy}" x2="${b.cx}" y2="${b.cy}"
+      class="circle-link-line ${link.type}${inert ? " inert" : ""}"/>`;
+  }).join("");
+  const labelsHtml = circlesLabelMode === "nomes" ? circles.map(circle => {
+    const form = formOf(circle);
+    const [color] = colorOf(circle);
+    const locked = circleLocked(mech, circle, level);
+    const pos = circle.nestedIn
+      ? { x: 704, y: form.cy + 74, anchor: "end", angle: 0,
+          elbow: [form.cx + form.r + 27, form.cy + 30], end: [form.cx + form.r + 5, form.cy + 66] }
+      : CIRCLE_LABEL_POS[circle.id];
+    if (!pos) return "";
+    const [px, py] = circleFormPoint(form, pos.angle);
+    const titleSize = circle.nestedIn ? 15
+      : ["skill1", "weapons"].includes(circle.id) ? 17 : 19;
+    return `<g class="circle-label-g" data-circle="${circle.id}" style="--ring:${color}">
+      <polyline class="circle-label-line" points="${px.toFixed(1)},${py.toFixed(1)} ${pos.elbow[0]},${pos.elbow[1]} ${pos.end[0]},${pos.end[1]}"/>
+      <circle class="circle-label-halo" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5.5"/>
+      <circle class="circle-label-dot" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6"/>
+      <text class="circle-label-name" x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}"
+        font-size="${titleSize}">${escapeHtml(circleTitle(circle).toUpperCase())}</text>
+      <text class="circle-label-sub" x="${pos.x}" y="${pos.y + 16}" text-anchor="${pos.anchor}"
+        >${escapeHtml(circleSubtitle(mech, circle, locked))}</text>
+    </g>`;
+  }).join("") : circles.map(circle => {
+    const form = formOf(circle);
+    const [color] = colorOf(circle);
+    const icon = CIRCLE_ICON[circle.nestedIn ? "summon" : circle.id] || CIRCLE_ICON.basic;
+    return `<g class="circle-icon-g" data-circle="${circle.id}" style="--ring:${color}"
+      transform="translate(${form.cx},${form.cy - 16})">${icon}</g>`;
+  }).join("");
+  // Slots só do elo selecionado, sobre o anel (protótipo).
+  const selForm = formOf(selected);
+  const angles = CIRCLE_SLOT_ANGLES[selected.nestedIn ? "summon" : selected.id] || [];
+  const sceneSlotsHtml = slotIds.map((slotId, i) => {
+    const slot = slotDefOf(slotId);
+    const info = slotStatus(vault, mech, selected, slotId, level);
+    const synergySlot = isSynergySlot(slotId);
+    let x, y;
+    if (slotId === "extra" && selected.id === "basic") { x = selForm.cx; y = selForm.cy; }
+    else if (synergySlot && !slot.synergySlot) {
+      const deg = CIRCLE_EXTRA_ANGLE[selected.id] ?? (angles[i] ?? 0);
+      [x, y] = circleFormPoint(selForm, deg);
+    } else {
+      const deg = angles[selected.slots.findIndex(s => s.id === slotId)] ?? (i * 60);
+      [x, y] = circleFormPoint(selForm, deg);
+    }
+    const hex = info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.hex
+      : info.gland ? GLAND_BUBBLE_HEX[info.gland.type] || "#c86bff" : "transparent";
+    const inner = info.crystal
+      ? { aspero: 14, perfeito: 16, rutilado: 18 }[info.crystal.quality] || 16
+      : info.gland
+        ? { apatica: 11.5, mutagenica: 13.5, evoluida: 15, hologenica: 16 }[info.gland.quality] || 13.5
+        : 13;
+    const shape = slot.type === "gland"
+      ? `<circle class="cs-outer" r="22"/><circle class="cs-inner gland-bubble" r="${inner}"
+           fill="${hex}"/><circle class="cs-shine" cx="-4.5" cy="-4.5" r="4"/>`
+      : `<path class="cs-outer" d="M0,-23 L23,0 L0,23 L-23,0 Z"/>
+         <path class="cs-inner" d="M0,-${inner} L${inner},0 L0,${inner} L-${inner},0 Z"
+           fill="${hex}"/>`;
+    const seal = info.status === "latent" ? "NV 5"
+      : info.status === "inert" ? "INERTE"
+      : info.status === "blocked" ? "BLOQUEADO" : "";
+    return `<g class="circle-scene-slot ${slot.type} ${info.status}${synergySlot ? " synergy-slot" : ""}"
+        data-circle-slot="${slotId}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"
+        style="--slot:${hex};animation-delay:${i * 70}ms">
+      ${shape}
+      ${seal ? `<text class="cs-seal" y="38">${seal}</text>` : ""}
+      ${synergySlot ? `<text class="cs-synergy" y="-32">SINERGIA</text>` : ""}
+    </g>`;
+  }).join("");
+  const synergyBox = [
+    synergy ? `✦ sinergia ${escapeHtml(synergy)} — slot extra aberto` : "",
+    !synergy && combo.combination ? "✦ combinação — slot extra aberto; cristal que dá pra fazer com os presentes conta como 2 e libera slot no básico" : "",
+    mix ? "✦ sinergia mix 2+2 — slot extra cristal ou glândula" : "",
+    trio ? `✦ trio de glândulas — ${escapeHtml(glandMatrixRowText(trio))}; glândula do slot de sinergia vale 2` : "",
+    sameTrio ? `✦ 3 ${escapeHtml(GLAND_TYPE_LABEL[sameTrio])}s iguais — slot de sinergia aberto; outra igual nele vale por 2` : "",
+    glandUnconnected ? "✦ 3 glândulas sem conexão — a do extra conta 1 só, mas libera 2 slots de glândula no básico" : ""
+  ].filter(Boolean).map(text => `<div class="circle-synergy-box">${text}</div>`).join("");
+  const helpCards = [
+    ["Como ler os slots", `
+      <div><span class="help-gem crystal"></span> losango = cristal &nbsp; <span class="help-gem gland"></span> círculo = glândula</div>
+      <div><b class="st-active">Ativa</b> funciona agora • <b class="st-latent">latente</b> espera o nível 5 • <b class="st-inert">inerte</b> sem efeito neste elo • <b class="st-synergy">sinergia</b> slot extra dourado • <b class="st-blocked">bloqueado</b> elo ainda fechado</div>`],
+    ["Os elos", `
+      <div>O círculo <b>básico</b> verde é o mecha; os azuis são as <b>habilidades</b> (a 3 é um pouco maior, é a mais forte); o verde-limão dentro do básico é a <b>passiva</b>; o vermelho solto é <b>armas + exaltada</b> — cinza enquanto a exaltada não desbloqueia.</div>`],
+    ["O cristal é só a cor", `
+      <div>O cristal não tem função própria: quem manda é o <b>slot</b>. A mesma cor faz coisas diferentes em elos diferentes, e em alguns ela é inerte ou latente.</div>`],
+    ["Qualidade e escadinha", `
+      <div>Áspero, perfeito e rutilado mudam a força. Mesma cor empilhada no mesmo elo sobe em <b>escadinha</b>: ×1, ×2,5, ×4,5 — empilhar vale mais que espalhar.</div>`],
+    ["Sinergia", `
+      <div>3 cristais do mesmo grupo, ou 3 cores com pelo menos 2 combinando entre si (primárias, secundárias, quentes, frias), abrem slot extra. Se o cristal do extra é um que dá pra fazer com os cristais do elo (vermelho+azul faz roxo; 3 quentes fazem Obsidiana), ele <b>conta como 2</b> na escadinha e libera um slot de cristal no círculo básico. 2 cristais + 2 glândulas abrem o extra mix, que aceita os dois.</div>`],
+    ["Matriz de glândulas", `
+      <div>🧬 Cada tipo é uma função do corpo. Qualquer 3 glândulas abrem slot extra de glândula (maior): trio da matriz vale 2 e libera slot de glândula no básico; 3 iguais, outra igual vale por 2; 3 diferentes sem conexão, a do extra conta 1 só e libera 2 slots de glândula no básico:<br>${GLAND_MATRIX.map(row => escapeHtml(glandMatrixRowText(row))).join("<br>")}</div>`],
+    ["Links", `
+      <div>🔗 <b>Alternador</b> passa 1 slot pro adjacente: no destino dá pra interagir com ele, mas ele não conta pra sinergia de lá. Mover o próprio slot de sinergia tudo bem — ele continua valendo onde pousar. <b>Ativador</b>: entregar 7 carcaças ao mesmo tempo faz os slots dos dois valerem pros dois por 1 minuto. <b>Conversor</b> troca o tipo de um slot de cada lado. <b>Parasita</b> apaga um elo (pequenininho e branco) e dobra o outro. <b>Eco</b>: disparar uma habilidade ativa a outra grátis. <b>Ponte</b> liga não-adjacentes e fica latente: ponha 2 links iguais nos 2 slots dela pra ela ganhar a função deles.</div>
+      <div>🪞 <b>Espelho</b>: um elo copia 25% dos efeitos do vizinho, valendo pela tabela dele. Exemplo: amarelo perfeito na habilidade 1 da Opressor vale +15% de buff mais forte; com espelho na passiva, esse amarelo rende também pela tabela da passiva (+8% dano de habilidade) com 25% da força (Ygor) = <b>+4%</b> a mais.</div>`]
+  ].map(([title, body]) => `<section class="card circles-help-card"><h3>${title}</h3>${body}</section>`).join("");
+  ov.innerHTML = `
+    <div class="circles-bg" aria-hidden="true">
+      ${mech.sprites?.front ? `<img class="circles-hologram" src="${escapeHtml(mech.sprites.front)}" alt="" draggable="false">
+      <img class="circles-hologram scan" src="${escapeHtml(mech.sprites.front)}" alt="" draggable="false">` : ""}
+      <div class="circles-vignette"></div>
     </div>
-    <div class="circles-selected">
-      <b>${escapeHtml(selected.label)}</b>
-      ${synergy ? `<span class="circle-synergy-chip">✦ sinergia ${escapeHtml(synergy)} — slot extra aberto</span>` : ""}
-      ${!synergy && combo.combination ? `<span class="circle-synergy-chip">✦ combinação — slot extra aberto; cristal que dá pra fazer com os presentes conta como 2 e libera slot no básico</span>` : ""}
-      ${mix ? `<span class="circle-synergy-chip">✦ sinergia mix 2+2 — slot extra cristal ou glândula</span>` : ""}
-      ${trio ? `<span class="circle-synergy-chip">✦ trio de glândulas — ${escapeHtml(glandMatrixRowText(trio))}; glândula do slot de sinergia vale 2</span>` : ""}
-      ${sameTrio ? `<span class="circle-synergy-chip">✦ 3 ${escapeHtml(GLAND_TYPE_LABEL[sameTrio])}s iguais — slot de sinergia aberto; outra igual nele vale por 2</span>` : ""}
-      ${glandUnconnected ? `<span class="circle-synergy-chip">✦ 3 glândulas sem conexão — a do extra conta 1 só, mas libera 2 slots de glândula no básico</span>` : ""}
-      ${!combo.open && !mix && !glandOpen ? `<span class="circle-synergy-hint">3 cristais do mesmo grupo, ou 3 cores com 2 combinando (primárias, secundárias, quentes, frias), abrem slot extra; 2 cristais + 2 glândulas abrem o extra mix; qualquer 3 glândulas abrem slot extra de glândula (trio da matriz ou 3 iguais valem 2; diferentes sem conexão contam 1 e liberam 2 slots no básico)</span>` : ""}
-      <div class="circle-slots">${slotsHtml}</div>
-      ${previewHtml}
-      ${linksHtml}
+    <div class="box wide circles-box">
+    <div class="circles-topbar">
+      <h2>◯ Círculos — ${escapeHtml(mech.name)} <small>nível ${level}/10 • foco ${mech.accepts === "cristais" ? "cristais" : mech.accepts === "glandulas" ? "glândulas" : "mix (metade/metade)"}</small></h2>
+      <div class="circles-toggles">
+        <span>Identificação</span>
+        <button type="button" data-circles-labels="nomes" class="${circlesLabelMode === "nomes" ? "sel" : ""}">Nomes com tracinho</button>
+        <button type="button" data-circles-labels="icones" class="${circlesLabelMode === "icones" ? "sel" : ""}">Só ícones</button>
+        <button type="button" data-circles-sound>${isMuted() ? "🔇 Som desligado" : "🔊 Som ligado"}</button>
+      </div>
     </div>
-    </div><div class="circles-bottom">
-      <section class="card circles-build">
-        <h3>Build atual</h3>
-        ${fx.summary.length ? `<div class="circles-build-cols">${[["active", "ATIVOS"], ["latent", "LATENTES"], ["inert", "INERTES"]].map(([st, label]) => {
-            const rows = fx.summary.filter(item => item.status === st
-              || (st === "inert" && item.status === "blocked"));
-            return `<div class="circles-build-col ${st}"><b>${label} · ${rows.length}</b>${rows.map(item =>
-              `<div class="circles-build-row ${item.status}"><b>${escapeHtml(item.circle)}</b> `
-              + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}</div>`).join("")}</div>`;
-          }).join("")}</div>`
-          : "<div>Nenhum slot preenchido ainda. Toque num elo, depois num slot.</div>"}
-      </section>
-      <section class="card circles-help">
-        <h3>Como ler os slots</h3>
-        <div>◆ losango = cristal &nbsp; ● círculo = glândula</div>
-        <div><b>Ativa</b> funciona agora • <b>latente</b> espera o nível 5 • <b>inerte</b> sem efeito neste elo</div>
-        <div>Mesma cor empilhada sobe em escadinha: ×1, ×2,5, ×4,5. Três do mesmo grupo, ou 3 cores com pelo menos 2 combinando entre si (primárias, secundárias, quentes, frias), abrem slot extra. Se o cristal do extra é um que dá pra fazer com os cristais do elo (vermelho+azul faz roxo; 3 quentes fazem Obsidiana), ele <b>conta como 2</b> na escadinha e libera um slot de cristal no círculo básico. 2 cristais + 2 glândulas abrem o extra mix, que aceita os dois.</div>
-        <div>🧬 <b>Matriz de glândulas</b> — cada tipo é uma função do corpo. Qualquer 3 glândulas abrem slot extra de glândula (maior): trio da matriz vale 2 e libera slot de glândula no básico; 3 iguais, outra igual vale por 2; 3 diferentes sem conexão, a do extra conta 1 só e libera 2 slots de glândula no básico:<br>${GLAND_MATRIX.map(row => escapeHtml(glandMatrixRowText(row))).join("<br>")}</div>
-        <div>🔗 <b>Alternador</b> passa 1 slot pro adjacente: no destino dá pra interagir com ele, mas ele não conta pra sinergia de lá. Mover o próprio slot de sinergia tudo bem — ele continua valendo onde pousar.</div>
-        <div>🔗 <b>Alternador</b> passa 1 slot pro adjacente. <b>Ativador</b>: entregar 7 carcaças ao mesmo tempo faz os slots dos dois valerem pros dois por 1 minuto. <b>Conversor</b> troca o tipo de um slot de cada lado. <b>Parasita</b> apaga um elo (pequenininho e branco) e dobra o outro. <b>Eco</b>: disparar uma habilidade ativa a outra grátis. <b>Ponte</b> liga não-adjacentes e fica latente: ponha 2 links iguais nos 2 slots dela pra ela ganhar a função deles.</div>
-        <div>🪞 <b>Espelho</b>: um elo copia 25% dos efeitos do vizinho, valendo pela tabela dele. Exemplo: amarelo perfeito na habilidade 1 da Opressor vale +15% de buff mais forte; com espelho na passiva, esse amarelo rende também pela tabela da passiva (+8% dano de habilidade) com 25% da força (Ygor) = <b>+4%</b> a mais.</div>
-      </section>
+    <div class="circles-main">
+      <div class="circles-stage">
+        <svg class="circles-scene" viewBox="0 0 720 640" role="img"
+          aria-label="Círculos do ${escapeHtml(mech.name)}">
+          ${defs}
+          <g class="circle-link-layer">${linkLines}</g>
+          ${loopsHtml}
+          ${interlaceHtml}
+          ${labelsHtml}
+          <g class="circle-scene-slots">${sceneSlotsHtml}</g>
+          <g class="circle-sparkle-layer"></g>
+        </svg>
+      </div>
+      <div class="circles-selected" style="--ring:${colorOf(selected)[0]}">
+        <h3 class="circles-selected-title">${escapeHtml(circleTitle(selected))}${circleLocked(mech, selected, level)
+          ? ` <small>· ${selected.kind === "weapons" ? "sem arma exaltada" : `desbloqueia no nível ${selected.unlockLevel}`}</small>` : ""}</h3>
+        <div class="circles-selected-desc">${escapeHtml(circleSubtitle(mech, selected, circleLocked(mech, selected, level)).toLowerCase())}</div>
+        ${synergyBox}
+        ${!combo.open && !mix && !glandOpen ? `<span class="circle-synergy-hint">3 cristais do mesmo grupo, ou 3 cores com 2 combinando (primárias, secundárias, quentes, frias), abrem slot extra; 2 cristais + 2 glândulas abrem o extra mix; qualquer 3 glândulas abrem slot extra de glândula (trio da matriz ou 3 iguais valem 2; diferentes sem conexão contam 1 e liberam 2 slots no básico)</span>` : ""}
+        <div class="circle-slots-title">Slots de melhoria · ${slotIds.length}</div>
+        <div class="circle-slots">${slotsHtml}</div>
+        ${previewHtml}
+        ${linksHtml}
+        <div class="circles-panel-foot">Toque num slot — no elo ou na lista — e as opções abrem na frente da cena.</div>
+      </div>
     </div>
+    <section class="card circles-build">
+      <h3>Build atual</h3>
+      ${fx.summary.length ? `<div class="circles-build-cols">${[["active", "ATIVOS"], ["latent", "LATENTES"], ["inert", "INERTES"]].map(([st, label]) => {
+          const rows = fx.summary.filter(item => item.status === st
+            || (st === "inert" && item.status === "blocked"));
+          return `<div class="circles-build-col ${st}"><b>${label} · ${rows.length}</b>${rows.map(item =>
+            `<div class="circles-build-row ${item.status}"><b>${escapeHtml(item.circle)}</b> `
+            + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}</div>`).join("")}</div>`;
+        }).join("")}</div>`
+        : "<div>Nenhum slot preenchido ainda. Toque num elo, depois num slot.</div>"}
+    </section>
+    <div class="circles-help-grid">${helpCards}</div>
     <div class="menu-foot"><button type="button" data-circles-close class="menu-foot-close">Fechar</button></div>
   </div>`;
   ov.addEventListener("click", event => {
     if (event.target === ov || event.target.closest("[data-circles-close]")) {
+      if (circlesAmbientTimer) { clearInterval(circlesAmbientTimer); circlesAmbientTimer = null; }
       ov.remove();
       refreshLobbyMechs();
+      return;
+    }
+    const labelBtn = event.target.closest("[data-circles-labels]");
+    if (labelBtn) {
+      circlesLabelMode = labelBtn.dataset.circlesLabels;
+      playCircleSlotOpen();
+      openCirclesScreen(mech.id);
+      return;
+    }
+    if (event.target.closest("[data-circles-sound]")) {
+      toggleMute();
+      openCirclesScreen(mech.id);
+      return;
+    }
+    const slotBtn = event.target.closest("[data-circle-slot]");
+    if (slotBtn) {
+      playCircleSlotOpen();
+      openCircleSlotPicker(mech, selected, slotBtn.dataset.circleSlot, event);
       return;
     }
     const ring = event.target.closest("[data-circle]");
     if (ring) {
       circlesSelected = ring.dataset.circle;
-      playCrystalTap(null, circles.findIndex(c => c.id === circlesSelected));
+      const picked = circles.find(c => c.id === circlesSelected);
+      playCircleRing(circlesSelected);
+      const form = circleForm(picked);
+      circlesPendingFx = { x: form.cx, y: form.cy,
+        colors: [form.color, "#ffffff"], count: 16, reach: form.r * .75 };
       openCirclesScreen(mech.id);
       return;
     }
-    const slotBtn = event.target.closest("[data-circle-slot]");
-    if (slotBtn) { openCircleSlotPicker(mech, selected, slotBtn.dataset.circleSlot, event); return; }
     const typeBtn = event.target.closest("[data-link-type]");
     if (typeBtn) {
       circlesLinkType = typeBtn.dataset.linkType;
@@ -3993,6 +4305,45 @@ function openCirclesScreen(mechType = S.selectedMech) {
     }
   });
   document.body.appendChild(ov);
+  // Parallax/tilt leve do protótipo (só ponteiro fino) e poeira
+  // ambiente de brilhinhos; efeito pendente (seleção/encaixe)
+  // dispara na cena nova.
+  const stage = ov.querySelector(".circles-stage");
+  const scene = ov.querySelector(".circles-scene");
+  const sparkleLayer = ov.querySelector(".circle-sparkle-layer");
+  if (stage && scene && matchMedia("(pointer: fine)").matches
+      && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    stage.addEventListener("pointermove", event => {
+      const rect = stage.getBoundingClientRect();
+      const dx = (event.clientX - rect.left) / rect.width - .5;
+      const dy = (event.clientY - rect.top) / rect.height - .5;
+      scene.style.transform = `rotateY(${(dx * 7).toFixed(2)}deg) rotateX(${(-dy * 5).toFixed(2)}deg)`;
+      ov.style.setProperty("--bgx", `${(-dx * 18).toFixed(1)}px`);
+      ov.style.setProperty("--bgy", `${(-dy * 12).toFixed(1)}px`);
+    });
+    stage.addEventListener("pointerleave", () => {
+      scene.style.transform = "";
+      ov.style.setProperty("--bgx", "0px");
+      ov.style.setProperty("--bgy", "0px");
+    });
+  }
+  if (sparkleLayer && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    circlesAmbientTimer = setInterval(() => {
+      if (!document.body.contains(ov)) {
+        clearInterval(circlesAmbientTimer); circlesAmbientTimer = null; return;
+      }
+      circleSparkles(sparkleLayer, 60 + Math.random() * 600,
+        60 + Math.random() * 520,
+        ["#ffffff", "#b6f34a", "#3fa9ff", "#ffd98a"], 2, 26);
+    }, 850);
+  }
+  if (circlesPendingFx && sparkleLayer) {
+    const fx = circlesPendingFx;
+    circlesPendingFx = null;
+    circleSparkles(sparkleLayer, fx.x, fx.y, fx.colors, fx.count, fx.reach);
+    if (fx.text) circleFloatText(sparkleLayer, fx.x, fx.y - 30, fx.text, fx.colors[0]);
+    if (fx.fanfare) playCircleFanfare();
+  }
 }
 // Opções do slot na frente, tela temporária: primeiro a cor
 // (ou tipo da glândula), depois a qualidade que o jogador tem,
@@ -4011,24 +4362,41 @@ function openCircleSlotPicker(mech, circle, slotId, event = null) {
     ? `${CRYSTAL_COLORS[info.crystal.color]?.label} ${CRYSTAL_QUALITY_LABEL[info.crystal.quality]}`
     : info.gland ? `${GLAND_TYPE_LABEL[info.gland.type]} ${GLAND_QUALITY_LABEL[info.gland.quality]}`
     : null;
-  win.innerHTML = `<div class="box wide circle-picker-box">
-    <h2>${slotType === "crystal" ? "◆ Cristal" : slotType === "any" ? "◆● Cristal ou glândula" : "● Glândula"} — ${escapeHtml(circle.label)}${slotId === "extra" ? " (extra da sinergia)" : slotId === "glandExtra" ? " (sinergia de glândula)" : slotId === "mixExtra" ? " (extra mix 2+2)" : /^(?:g?bonus)\d+$/.test(slotId) ? " (slot liberado no básico)" : ""}</h2>
-    ${currentName ? `<div>Equipado: <b>${escapeHtml(currentName)}</b> — ${escapeHtml(info.effect?.label || info.reason || "")}
-      <button type="button" data-circle-unequip>Tirar (volta ao estoque)</button></div>` : ""}
+  const form = circleForm(circle);
+  win.innerHTML = `<div class="box wide circle-picker-box" style="--ring:${form.color}">
+    <div class="circle-picker-head">
+      <div><h2>${escapeHtml(circleTitle(circle))}</h2>
+      <div class="circle-picker-sub">${slotType === "crystal" ? "Slot de cristal" : slotType === "any" ? "Slot mix: cristal ou glândula" : "Slot de glândula"}${slotId === "extra" ? " (extra da sinergia)" : slotId === "glandExtra" ? " (sinergia de glândula)" : slotId === "mixExtra" ? " (extra mix 2+2)" : /^(?:g?bonus)\d+$/.test(slotId) ? " (slot liberado no básico)" : ""} · ${currentName ? `agora com ${escapeHtml(currentName)}` : "vazio"}</div></div>
+      <button type="button" data-circle-picker-close class="circle-picker-x" aria-label="Fechar">×</button>
+    </div>
+    ${currentName ? `<div class="circle-picker-current">Equipado: <b>${escapeHtml(currentName)}</b> — ${escapeHtml(info.effect?.label || info.reason || "")}</div>` : ""}
     <div data-circle-picker-body></div>
-    <div class="menu-foot"><button type="button" data-circle-picker-close class="menu-foot-close">Fechar</button></div>
+    ${currentName ? `<button type="button" data-circle-unequip class="circle-picker-remove">Remover do slot (volta ao estoque)</button>` : ""}
   </div>`;
   const body = win.querySelector("[data-circle-picker-body]");
-  const done = (message, color = null, quality = null) => {
+  const done = (message, color = null, quality = null, kind = null) => {
     saveVault();
-    playCrystalTap(null, 0, color, quality);
-    if (event) hangarSparks(event.clientX, event.clientY);
+    const after = slotStatus(vault, mech, circle, slotId, level);
+    const status = kind ? after.status : "removed";
+    playCircleEquip(kind, status, color, quality);
+    const synergyOpened = /Sinergia!|conta como 2|vale 2/.test(message || "");
+    circlesPendingFx = { x: form.cx, y: form.cy,
+      colors: [color ? CRYSTAL_COLORS[color]?.hex : kind === "gland" ? "#c86bff" : "#94a3b8",
+        "#ffffff", form.color],
+      count: status === "active" ? 24 : status === "latent" ? 10 : 7,
+      reach: status === "active" ? 78 : 40,
+      text: synergyOpened ? "SINERGIA" : status === "active" ? "ATIVO"
+        : status === "latent" ? "LATENTE" : status === "inert" ? "INERTE" : null,
+      fanfare: synergyOpened };
     win.remove();
     openCirclesScreen(mech.id);
     if (S.online && !S.isHost) sendMechChoice();
     if (message) showToast(message);
   };
-  win.querySelector("[data-circle-picker-close]").onclick = () => win.remove();
+  const closePicker = () => { playCircleSlotClose(); win.remove(); };
+  win.querySelector("[data-circle-picker-close]").onclick = closePicker;
+  win.addEventListener("click", e => { if (e.target === win) closePicker(); });
+  win.addEventListener("keydown", e => { if (e.key === "Escape") closePicker(); });
   win.querySelector("[data-circle-unequip]")?.addEventListener("click", () => {
     const result = unequipFromCircle(vault, mech, circle.id, slotId);
     done(result.extraClosed
@@ -4089,7 +4457,7 @@ function openCircleSlotPicker(mech, circle, slotId, event = null) {
                         ? "✦ Sinergia! Slot extra aberto neste elo."
                         : result.bonusClosed?.length
                           ? "Cristal equipado. O slot liberado no básico fechou e o cristal dele voltou ao estoque."
-                          : "Cristal equipado no elo.", color, quality);
+                          : "Cristal equipado no elo.", color, quality, "crystal");
                   };
                 });
               };
@@ -4153,7 +4521,7 @@ function openCircleSlotPicker(mech, circle, slotId, event = null) {
                       : "✦ Glândula no extra conta 1 só (sem conexão que valha 2)."
                       : result.glandSynergy || result.glandSameTypeSynergy
                       ? "✦ Sinergia de glândulas formada! Slot de sinergia aberto."
-                      : "Glândula equipada no elo.");
+                      : "Glândula equipada no elo.", null, quality, "gland");
                 };
               });
             };

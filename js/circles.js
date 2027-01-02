@@ -261,7 +261,11 @@ export function glandSameTypeFromTypes(types) {
 }
 
 // Habilidades de invocação ganham elo menor aninhado (2 slots).
-const SUMMON_SKILLS = { Teacher: [1], Stinger: [1, 2], Opressor: [3] };
+// Só onde a skill realmente invoca. Opressor NÃO invoca (correção
+// do Ygor, 2027-01-02): os círculos dele são básico, skills 1/2/3,
+// passiva e armas — peça que estava no elo aninhado dele volta
+// livre ao estoque na normalização, sem perda.
+const SUMMON_SKILLS = { Teacher: [1], Stinger: [1, 2] };
 
 // Foco do mecha (Ygor 2027-01-02): "cristais" | "glandulas" |
 // "mix". Focado NÃO é puro: elo de 4 = 3 do foco + 1 do outro,

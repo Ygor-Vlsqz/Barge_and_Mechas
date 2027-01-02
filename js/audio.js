@@ -255,3 +255,73 @@ export function playDryClick() {
   noise({ dur: 0.05, vol: 0.3, type: "highpass", f0: 2500 });
   tone({ type: "square", f0: 1800, f1: 900, dur: 0.04, vol: 0.12 });
 }
+
+// ===== Sons da tela de círculos (protótipo aprovado 2027-01-02) =====
+// Nota pentatônica por cor do cristal; encaixe ativo em sequência
+// sobe um semitom por vez (até 8). Glândula é plop gelatinoso,
+// inerte/bloqueado é baque seco, cada elo tem sua base.
+const CIRCLE_COLOR_NOTES = {
+  vermelho: 523.25, amarelo: 587.33, azul: 659.25, verde: 783.99,
+  roxo: 880, laranja: 1046.5, agata: 1174.66, opala: 1318.51,
+  obsidiana: 392, opaco: 1567.98
+};
+const CIRCLE_RING_NOTES = {
+  basic: 196, skill1: 261.63, skill2: 293.66, skill3: 329.63,
+  weapons: 220, passive: 392
+};
+let circleEquipStreak = 0;
+let circleEquipStreakAt = 0;
+export function playCircleRing(circleId) {
+  const base = CIRCLE_RING_NOTES[circleId] || 440;
+  tone({ type: "triangle", f0: base, dur: 0.5, vol: 0.16 });
+  tone({ type: "sine", f0: base * 1.5, dur: 0.45, vol: 0.1, delay: 0.06 });
+  tone({ type: "sine", f0: base * 2, dur: 0.4, vol: 0.07, delay: 0.12 });
+  noise({ dur: 0.25, vol: 0.03, type: "bandpass", f0: 2400 });
+}
+export function playCircleSlotOpen() {
+  tone({ type: "sine", f0: 987.77, dur: 0.18, vol: 0.1 });
+  tone({ type: "sine", f0: 1318.51, dur: 0.22, vol: 0.09, delay: 0.05 });
+}
+export function playCircleSlotClose() {
+  tone({ type: "sine", f0: 659.25, dur: 0.16, vol: 0.09 });
+  tone({ type: "sine", f0: 523.25, dur: 0.2, vol: 0.08, delay: 0.05 });
+}
+export function playCircleEquip(kind, status, color = null, quality = null) {
+  if (!kind) { // remover
+    tone({ type: "sine", f0: 660, f1: 330, dur: 0.25, vol: 0.12 });
+    return;
+  }
+  if (kind === "gland") {
+    tone({ type: "sine", f0: 320, f1: 140, dur: 0.16, vol: 0.2 });
+    tone({ type: "sine", f0: 180, f1: 420, dur: 0.2, vol: 0.14, delay: 0.1 });
+    noise({ dur: 0.15, vol: 0.05, type: "lowpass", f0: 700 });
+    return;
+  }
+  const base = CIRCLE_COLOR_NOTES[color] || 659.25;
+  if (status === "latent") {
+    tone({ type: "sine", f0: base / 2, dur: 0.5, vol: 0.13 });
+    tone({ type: "sine", f0: base / 2 * 1.189, dur: 0.5, vol: 0.1, delay: 0.14 });
+    return;
+  }
+  if (status === "inert" || status === "blocked") {
+    tone({ type: "triangle", f0: 110, f1: 82, dur: 0.22, vol: 0.2 });
+    noise({ dur: 0.12, vol: 0.08, type: "lowpass", f0: 320 });
+    return;
+  }
+  const now = performance.now();
+  circleEquipStreak = now - circleEquipStreakAt < 4000
+    ? Math.min(8, circleEquipStreak + 1) : 0;
+  circleEquipStreakAt = now;
+  const f = base * Math.pow(2, circleEquipStreak / 12);
+  tone({ type: "sine", f0: f, dur: 0.5, vol: 0.22 });
+  tone({ type: "sine", f0: f * 2, dur: 0.35, vol: 0.08 });
+  tone({ type: "triangle", f0: f * 1.5, dur: 0.4, vol: 0.1, delay: 0.08 });
+  noise({ dur: 0.12, vol: 0.04, type: "highpass", f0: 5200 });
+}
+export function playCircleFanfare() {
+  [523.25, 659.25, 783.99, 1046.5, 1318.51].forEach((f, i) => {
+    tone({ type: "sine", f0: f, dur: 0.55, vol: 0.16, delay: i * 0.09 });
+    tone({ type: "sine", f0: f * 2, dur: 0.3, vol: 0.05, delay: i * 0.09 });
+  });
+  noise({ dur: 0.4, vol: 0.04, type: "highpass", f0: 5200, delay: 0.3 });
+}
