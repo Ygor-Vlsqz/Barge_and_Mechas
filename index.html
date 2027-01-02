@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Mecha Barge</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
 * {
   box-sizing: border-box;
@@ -1258,6 +1260,189 @@ button.crystal-row { cursor: pointer; }
   border-color: #fff; transform: translateY(-2px); }
 .circle-picker-grid button:disabled { opacity: .42; cursor: default; }
 .copy-circle-link button { min-height: 36px; border-radius: 10px; }
+
+/* ===== Glow up dos menus (Ygor 2027-01-02, mockup aprovado) =====
+   Mesma identidade da tela de círculos: vidro azul translúcido,
+   canto cortado, filete dourado, brilho etéreo, Rajdhani nos
+   títulos. Só pele visual: layout e regras intactos. Cada
+   informação num lugar só por tela (pedido dele no mesmo dia). */
+:root { --glass: linear-gradient(165deg, rgba(16,30,58,.82), rgba(6,12,26,.78));
+  --glass-edge: rgba(125,190,255,.45); --gold: #f5b921; }
+#lobby, #vault, #craft, #lapidation, #biolab, #agroarea,
+#mode-select, #world-select, #about, #term, #pause, #end, #vote {
+  font-family: Rajdhani, system-ui, sans-serif; }
+#vault, #craft, #lapidation, #biolab, #agroarea, #mode-select,
+#world-select, #about {
+  background:
+    radial-gradient(circle 1.5px at 12% 22%, #e0f2fe99 50%, transparent 51%),
+    radial-gradient(circle 1px at 82% 14%, #bae6fd80 50%, transparent 51%),
+    radial-gradient(circle 1.5px at 64% 88%, #e0f2fe66 50%, transparent 51%),
+    radial-gradient(ellipse 90% 34% at 50% 114%, #14532d55 0%, transparent 72%),
+    rgba(2,5,12,.86); }
+#game-title { font-family: Rajdhani, system-ui, sans-serif; text-transform: uppercase; }
+#game-title::after { content: "BARCAÇA · HANGAR"; display: block;
+  font-size: clamp(11px, 1.4vw, 16px); font-weight: 600; letter-spacing: .42em;
+  color: #7dd3fc; text-shadow: 0 0 12px #38bdf888; margin-top: 2px; }
+/* Lobby sem caixa: o fundo espacial aparece, mecha solto no centro. */
+#lobby > .box.hangar-box { background: transparent; border: none;
+  box-shadow: none; }
+#hangar-top { justify-content: flex-end; }
+#in-name { background: var(--glass); border: 1px solid var(--glass-edge);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  font-family: inherit; font-weight: 600; }
+.res-chip { background: var(--glass); border: 1px solid var(--glass-edge);
+  border-radius: 0; padding: 5px 14px 5px 10px; font-weight: 600;
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  box-shadow: inset -14px -14px 0 -12px var(--gold); }
+.res-chip b { color: #fff; }
+.hangar-rail button { position: relative; text-transform: uppercase;
+  letter-spacing: .06em; font-family: inherit;
+  background:
+    linear-gradient(160deg, rgba(56,120,200,.34), rgba(10,20,42,.88) 62%),
+    var(--glass);
+  filter: drop-shadow(0 0 7px rgba(96,180,255,.45)); }
+.hangar-rail button:hover, .hangar-rail button:focus-visible {
+  background: linear-gradient(160deg, rgba(90,160,240,.5), rgba(14,28,56,.92) 62%);
+  filter: drop-shadow(0 0 14px rgba(125,211,252,.8)); color: #fff; }
+.hangar-rail .cat-ico { filter: drop-shadow(0 0 7px rgba(186,230,253,.9)); }
+.menu-new-badge { background: var(--gold); color: #231600; z-index: 2;
+  box-shadow: 0 0 12px #f5b921aa; }
+/* Mecha holograma azul com scanlines, igual aos círculos; na
+   Aparência volta a cor real pra pintar vendo a verdade. */
+#hangar-stage-slot { position: relative; }
+#hangar-stage-slot::before { content: ""; position: absolute; left: 50%;
+  bottom: 2%; width: min(430px, 88%); height: 64px; transform: translateX(-50%);
+  border-radius: 50%; pointer-events: none;
+  background: repeating-radial-gradient(ellipse at center,
+    transparent 0 26px, rgba(56,189,248,.5) 27px 28px, transparent 29px 44px);
+  filter: drop-shadow(0 0 10px rgba(56,189,248,.6)); }
+#hangar-stage #mech-paint-preview canvas {
+  filter: brightness(1.45) saturate(.35) hue-rotate(155deg)
+    drop-shadow(0 0 26px rgba(56,189,248,.75)); }
+#lobby:has(#hangar-looks:not(.hide)) #hangar-stage #mech-paint-preview canvas { filter: none; }
+#hangar-hint { color: #93c5fdbb; font-weight: 600; letter-spacing: .04em; }
+.hangar-arrow { background: var(--glass); border: 1px solid var(--glass-edge);
+  color: #bae6fd; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  border-radius: 0; }
+.hangar-arrow:hover { color: #fff; }
+/* Plaquinha única do mecha: nome, nível e dados num lugar só. */
+#mech-info { display: inline-block; min-width: min(430px, 92%);
+  background: var(--glass); border: 1px solid var(--glass-edge);
+  padding: 6px 22px 8px; margin: 2px auto 8px;
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  box-shadow: inset -18px -18px 0 -15px var(--gold); }
+#mech-info .mech-plate-name { display: block; font-size: clamp(24px, 3.4vw, 36px);
+  font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #fff;
+  line-height: 1.05; text-shadow: 0 0 18px rgba(125,211,252,.65); }
+#mech-info .mech-plate-sub { display: block; color: #93c5fd; font-weight: 600;
+  letter-spacing: .08em; text-transform: uppercase; font-size: 14px; }
+.hangar-mech-label { position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip: rect(0 0 0 0); }
+#sel-mech { background: var(--glass); border: 1px solid var(--glass-edge);
+  font-family: inherit; font-weight: 700; letter-spacing: .05em;
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+#hangar-play #b-solo { border-radius: 0; text-transform: uppercase;
+  letter-spacing: .1em; font-family: inherit; color: #231600;
+  background: linear-gradient(180deg, #ffc93c, #d98a06);
+  clip-path: polygon(22px 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%, 0 22px);
+  box-shadow: 0 10px 34px rgba(245,185,33,.35); }
+#hangar-play #b-host { border-radius: 0; text-transform: uppercase;
+  letter-spacing: .08em; font-family: inherit; background: var(--glass);
+  border: 1px solid var(--glass-edge); color: #e0f2fe;
+  clip-path: polygon(22px 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%, 0 22px);
+  box-shadow: inset -18px -18px 0 -15px var(--gold); }
+#hangar-join input, #hangar-join button, #b-start {
+  background: var(--glass); border: 1px solid var(--glass-edge);
+  font-family: inherit; font-weight: 700;
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+#b-about { position: fixed; right: 14px; bottom: 10px; z-index: 31;
+  font-family: Rajdhani, system-ui, sans-serif; font-weight: 600; }
+/* Áreas internas: painel de vidro 3/4, título com ícone, guias-ficha. */
+#vault .box.wide, #craft .box.wide, #lapidation .box.wide,
+#biolab .box.wide, #agroarea .box.wide, #mode-select .box,
+#world-select .box, #about .box {
+  background: var(--glass); border: 1px solid var(--glass-edge);
+  border-radius: 0; backdrop-filter: blur(12px);
+  clip-path: polygon(26px 0, 100% 0, 100% calc(100% - 26px), calc(100% - 26px) 100%, 0 100%, 0 26px);
+  box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 44px rgba(63,169,255,.18); }
+@media (min-width: 900px) { #lapidation .box.wide { width: 75vw; } }
+#vault h2, #craft h2, #lapidation h2, #biolab h2, #agroarea h2,
+#mode-select h2, #world-select h2, #about h2,
+#hangar-panel h2, #pilot-panel h2, #hangar-looks h2 {
+  font-family: Rajdhani, system-ui, sans-serif; text-transform: uppercase;
+  letter-spacing: .08em; color: #fff; margin: 0;
+  text-shadow: 0 0 16px rgba(125,211,252,.5); }
+#hangar-panel, #pilot-panel, #hangar-looks {
+  background: linear-gradient(200deg, rgba(16,30,58,.94), rgba(6,12,26,.96));
+  border-left: 1px solid var(--glass-edge); backdrop-filter: blur(12px);
+  font-family: Rajdhani, system-ui, sans-serif; }
+.hangar-panel-head { background: linear-gradient(180deg, rgba(10,20,42,.96) 82%, transparent); }
+#hangar-panel-close, #pilot-panel-close, #looks-panel-close {
+  border-radius: 0; background: var(--glass); font-family: inherit;
+  text-transform: uppercase; letter-spacing: .06em;
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }
+.lap-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.lap-tab { min-height: 46px; padding: 8px 16px; border-radius: 0;
+  background: var(--glass); border: 1px solid var(--glass-edge);
+  color: #dbeafe; font-family: inherit; font-weight: 700; letter-spacing: .04em;
+  cursor: pointer;
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }
+.lap-tab.sel { background: linear-gradient(180deg, #ffc93c, #d98a06);
+  color: #231600; border-color: var(--gold);
+  box-shadow: 0 6px 22px rgba(245,185,33,.35); }
+.card, .agro-card, .mode-card, .world-card, .crystal-row,
+.hangar-tray-item, .gland-grid-cell, .job-card {
+  background: linear-gradient(165deg, rgba(20,38,72,.72), rgba(8,16,34,.66));
+  border: 1px solid rgba(125,190,255,.28); border-radius: 0;
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
+.card.sel { outline: none; border-color: var(--gold);
+  background: linear-gradient(165deg, rgba(80,58,10,.55), rgba(20,30,58,.72));
+  box-shadow: inset 0 0 0 1px var(--gold), 0 0 20px rgba(245,185,33,.3); }
+.hangar-config.sel { border-color: var(--gold); }
+.hangar-slot { border-radius: 0; background: rgba(6,14,30,.8);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }
+.hangar-slot.full { border-color: var(--glass-edge); }
+.hangar-tray-tab, .filter-bar .filter-toggle, .filter-bar select,
+.filter-bar input[type="search"], .crystal-controls select,
+.crystal-controls input[type="search"], #vault .row select,
+#vault .row input { border-radius: 0; background: var(--glass);
+  border: 1px solid var(--glass-edge); font-family: inherit; font-weight: 600;
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+.hangar-tray-tab.sel, .filter-bar .filter-toggle.sel {
+  background: linear-gradient(180deg, #ffc93c, #d98a06); color: #231600;
+  border-color: var(--gold); }
+.hangar-big { border-radius: 0; text-transform: uppercase; letter-spacing: .07em;
+  font-family: inherit;
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px); }
+.hangar-big.circles-open { background: linear-gradient(180deg, #7c3aed, #4c1d95);
+  color: #f3e8ff; box-shadow: 0 8px 28px rgba(124,58,237,.45); }
+.hangar-big.vault-open { background: var(--glass); color: #e0f2fe;
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset -16px -16px 0 -13px var(--gold); }
+.menu-foot { background: linear-gradient(0deg, rgba(6,12,26,.94) 80%, transparent); }
+.menu-foot-close { border-radius: 0; background: var(--glass);
+  border: 1px solid var(--glass-edge); color: #fff; font-family: inherit;
+  text-transform: uppercase; letter-spacing: .12em;
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  box-shadow: inset -16px -16px 0 -13px var(--gold); }
+.menu-help-btn { border-radius: 50%; background: var(--glass);
+  border: 1px solid var(--glass-edge); color: #bae6fd; }
+.menu-help-card { background: var(--glass); border: 1px solid var(--glass-edge);
+  border-radius: 0; backdrop-filter: blur(12px); font-family: Rajdhani, system-ui, sans-serif;
+  clip-path: polygon(22px 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%, 0 22px); }
+button { font-family: inherit; }
+@media (max-width: 760px) {
+  #hangar-top { justify-content: center; }
+  .res-chip { padding: 3px 9px 3px 7px; font-size: 13px; }
+  #mech-info { min-width: 0; width: 100%; padding: 4px 10px 6px; }
+  #b-about { right: 8px; bottom: 6px; font-size: 12px; }
+}
+@media (orientation: landscape) and (max-height: 620px) {
+  #lobby { padding-top: 44px; }
+  #lobby > .box.hangar-box { max-height: calc(100dvh - 50px); }
+  .hangar-rail button { height: 64px; }
+  #hangar-play #b-solo, #hangar-play #b-host { padding: 12px 8px; }
+}
 </style>
 </head>
 <body>

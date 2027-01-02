@@ -2658,8 +2658,6 @@ function renderCraft() {
     + resChip(RESOURCE_ICONS.crystal, "cristais", crystalCount(vault))
     + resChip(RESOURCE_ICONS.gland, "glândulas", ingredientCount(vault.glands, GLAND_Q))
     + resChip(RESOURCE_ICONS.fragment, "fragmentos", fragmentsText(vault.diagFragments, vault.wildDiag))
-    + resChip("⏩", "acelerar", "1000 Mat = -1h")
-    + resChip(catIcon("cristal"), "áspero sem modificação", "-30min numa fila")
     + `</span>`;
   queue.replaceChildren();
   if (!vault.craftQueue.length) queue.innerHTML = `<p class="agro-hint">Nada em andamento agora — fabrique nas guias acima.</p>`;
@@ -2940,7 +2938,7 @@ function refreshLobbyMechs() {
     const owned = vault.ownedMechs.includes(opt.value);
     opt.disabled = !owned;
     opt.textContent = mech
-      ? `${mech.name} Nv.${progressionOf(opt.value).level}${owned ? "" : " 🔒"}${mechCrystalLockJob(vault, opt.value) ? " 🔒 travado" : ""}`
+      ? `${mech.name}${owned ? "" : " 🔒"}${mechCrystalLockJob(vault, opt.value) ? " 🔒 travado" : ""}`
       : opt.value;
   });
   if (MECHS[S.selectedMech] && vault.ownedMechs.includes(S.selectedMech))
@@ -2954,10 +2952,15 @@ function refreshLobbyMechs() {
   if (info) {
     const mech = MECHS[sel.value], prog = progressionOf(sel.value);
     const lockJob = mech ? mechCrystalLockJob(vault, sel.value) : null;
-    info.textContent = mech
-      ? `${mech.name}: dificuldade ${mech.difficulty} • energia ${mech.energy} • nível ${prog.level}/10`
+    // Plaquinha única do mecha (glow up 2027-01-02): nome, nível e
+    // dados aparecem só aqui no lobby, sem repetir no seletor.
+    info.innerHTML = mech
+      ? `<span class="mech-plate-name">${escapeHtml(mech.name)}</span>`
+        + `<span class="mech-plate-sub">Nível ${prog.level}/10 • ${escapeHtml(mech.difficulty)}`
+        + ` • energia ${mech.energy}`
         + ` • atributos ${prog.level >= 9 ? 100 : prog.level >= 6 ? 75 : prog.level >= 3 ? 50 : 25}%`
-        + (lockJob ? ` • ${hostLockText(lockJob, mech.name)}` : "")
+        + (lockJob ? ` • ${escapeHtml(hostLockText(lockJob, mech.name))}` : "")
+        + `</span>`
       : "";
   }
   const vmat = $("v-mat"); if (vmat) vmat.textContent = vault.mat;
@@ -3410,10 +3413,10 @@ function renderHangarPanel() {
   const loadouts = mechLoadouts(mechType);
   body.replaceChildren();
   const title = document.createElement("h2");
-  title.innerHTML = `${catIcon("montagem","22px")} Montagem — ${escapeHtml(mech.name)}`;
+  title.innerHTML = `${catIcon("montagem","22px")} Montagem`;
   const sub = document.createElement("p");
   sub.className = "hangar-panel-sub";
-  sub.textContent = `Nível ${prog.level}/10 • cristal e glândula equipam nos círculos`;
+  sub.textContent = "Cristal e glândula equipam nos círculos do mecha.";
   body.append(title, sub);
   mech.configs.forEach((config, index) => {
     const locked = prog.level < configUnlockLevel(config.letter);
@@ -3562,12 +3565,12 @@ function renderHangarPanel() {
     body.append(card);
   });
   const openCircles = document.createElement("button");
-  openCircles.type = "button"; openCircles.className = "hangar-big";
+  openCircles.type = "button"; openCircles.className = "hangar-big circles-open";
   openCircles.textContent = "◯ Círculos do mecha (cristais e glândulas)";
   openCircles.onclick = () => openCirclesScreen(mechType);
   body.append(openCircles);
   const openVault = document.createElement("button");
-  openVault.type = "button"; openVault.className = "hangar-big";
+  openVault.type = "button"; openVault.className = "hangar-big vault-open";
   openVault.innerHTML = `${catIcon("cofre","20px")} Abrir o Cofre`;
   openVault.onclick = () => $("b-vault")?.click();
   body.append(openVault);
@@ -4670,7 +4673,7 @@ function cycleHangarMech(step) {
   if (!$("hangar-panel")?.classList.contains("hide")) renderHangarPanel();
   const looksName = $("looks-mech-name");
   if (looksName && !$("hangar-looks")?.classList.contains("hide"))
-    looksName.textContent = `${MECHS[next].name} nível ${progressionOf(next).level}/10 • pintura do mecha e aparência do piloto`;
+    looksName.textContent = "Pintura do mecha e aparência do piloto.";
   if (S.online && !S.isHost) sendMechChoice();
 }
 
@@ -5473,7 +5476,7 @@ function renderLapidation() {
       ${[["ver", "💎 Ver cristais"], ["purificar", "✨ Purificar cristais"],
         ["perfurar", "⛏️ Perfurar cristais"], ["combinar", "🧬 Combinar cristais"],
         ["polir", "✨ Polir cristais"],
-        ["partes", `🧩 Partes removidas (${fragments.length})`]]
+        ["partes", "🧩 Partes removidas"]]
         .map(([tab, label]) => `<button type="button" role="tab" class="lap-tab${lapState.tab === tab ? " sel" : ""}" data-lap-tab="${tab}">${label}</button>`).join("")}
     </div>
     <div class="lap-warn">Cristal equipado aparece com o dono dele: `
@@ -6356,7 +6359,7 @@ function buildUI() {
   <div class="box hangar-box">
   <div id="hangar-top">
     <input id="in-name" placeholder="Seu nome" maxlength="12">
-    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Materiais">${catIcon("material")} <b id="v-mat"></b> Mat</span> <span class="res-chip" title="Diagramas">${catIcon("diagrama")} <b id="v-diag"></b> Diag</span> <span class="res-chip" title="Cristais">${catIcon("cristal")} <b id="v-crystals"></b> cristais</span> <span class="res-chip" title="Glândulas">${catIcon("glandula")} <b id="v-glands"></b> glândulas</span> <span class="res-chip" title="Frutos">${catIcon("fruta")} <b id="v-fruits"></b> frutos</span></div>
+    <div class="res-bar" id="hangar-res"><span class="res-chip" title="Materiais">${catIcon("material")} Materiais <b id="v-mat"></b></span> <span class="res-chip" title="Diagramas">${catIcon("diagrama")} Diagramas <b id="v-diag"></b></span> <span class="res-chip" title="Cristais">${catIcon("cristal")} Cristais <b id="v-crystals"></b></span> <span class="res-chip" title="Glândulas">${catIcon("glandula")} Glândulas <b id="v-glands"></b></span> <span class="res-chip" title="Frutos">${catIcon("fruta")} Frutos <b id="v-fruits"></b></span></div>
   </div>
   <div id="hangar-main">
     <nav id="hangar-rail" class="hangar-rail" aria-label="Áreas do hangar">
@@ -6419,12 +6422,12 @@ function buildUI() {
     <div class="menu-foot menu-foot--panel"><button type="button" id="b-looks-close" class="menu-foot-close">Fechar</button><button type="button" class="menu-help-btn" data-menu-help="aparencia" aria-label="Ajuda: Aparência">?</button></div>
   </aside>
   <div id="hangar-play">
-    <button id="b-solo">▶ JOGAR (Solo)</button>
-    <button id="b-host">👥 Criar Sala</button>
+    <button id="b-solo">Jogar Solo</button>
+    <button id="b-host">Hospedar / Entrar</button>
   </div>
   <div class="row" id="hangar-join">
     <input id="in-code" maxlength="6" placeholder="CÓDIGO">
-    <button id="b-join">Entrar em time</button>
+    <button id="b-join">Entrar com código</button>
   </div>
   <div id="room"></div>
   <button id="b-start" class="hide">🚀 Iniciar Expedição</button>
@@ -6548,9 +6551,9 @@ function buildUI() {
 </div></div>
 <div id="craft" class="ov hide"><div class="box wide">
   <h2>${catIcon("fabricacao","24px")} Área de Fabricação</h2>
+  <p id="craft-info"></p>
   <div id="craft-tabs"></div>
   <div id="craft-tab-ver">
-  <p id="craft-info"></p>
   <h3>Em andamento</h3>
   <div id="craft-queue"></div>
   </div>
@@ -6734,7 +6737,7 @@ function buildUI() {
   function updateLooksTitle() {
     const mech = MECHS[S.selectedMech];
     const el = $("looks-mech-name");
-    if (el && mech) el.textContent = `${mech.name} nível ${progressionOf(S.selectedMech).level}/10 • pintura do mecha e aparência do piloto`;
+    if (el && mech) el.textContent = "Pintura do mecha e aparência do piloto.";
   }
   function openLooks() {
     if (!$("hangar-panel")?.classList.contains("hide")) closeHangarPanel();
