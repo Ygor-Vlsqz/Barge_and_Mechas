@@ -3603,20 +3603,54 @@ function closeHangarPanel(fromPopState = false) {
 // sons e brilhinhos, Build atual e legenda nos cards de ajuda.
 let circlesSelected = "basic";
 let circlesLinkType = "alternador";
+// d = diâmetro em % da ALTURA do palco (cqh no CSS): em % da
+// largura os anéis estouravam na vertical e eram cortados.
+// Geometria do protótipo (720×640): básico r160, skills r82,
+// skill maior r95, passiva r44 dentro, armas r82 solta às 7h.
 const CIRCLE_POS = {
-  basic: { x: 50, y: 48, d: 52 },
-  skill1: { x: 34, y: 16, d: 30 },
-  skill3: { x: 68, y: 20, d: 35 },
-  skill2: { x: 70, y: 64, d: 30 },
-  passive: { x: 41, y: 60, d: 22 },
-  weapons: { x: 27, y: 76, d: 29 }
+  basic: { x: 50, y: 50, d: 52 },
+  skill1: { x: 35, y: 22, d: 27 },
+  skill3: { x: 72, y: 30, d: 31 },
+  skill2: { x: 73, y: 68, d: 27 },
+  passive: { x: 40, y: 56, d: 17 },
+  weapons: { x: 30, y: 82, d: 27 }
 };
 function circlePos(circle) {
   if (circle.nestedIn) {
     const parent = CIRCLE_POS[circle.nestedIn] || CIRCLE_POS.basic;
-    return { x: parent.x + 7, y: parent.y + 8, d: 17 };
+    return { x: parent.x + 5, y: parent.y + 6, d: 15 };
   }
   return CIRCLE_POS[circle.id] || CIRCLE_POS.basic;
+}
+// Anel orgânico do protótipo aprovado: laço torto de luz difusa,
+// não círculo geométrico certinho nem fita sólida. Traço SVG com
+// raio variando por ângulo (semente fixa por elo) + brilhinhos.
+function organicRingSvg(seedText) {
+  let seed = 0;
+  for (const ch of seedText) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
+  const rnd = () => { seed = (seed * 73 + 41) % 997; return seed / 997; };
+  const layers = [[40, 7, .16], [38.5, 3.4, .38], [37.5, 1.5, .9]];
+  const paths = layers.map(([base, width, opacity], li) => {
+    const pts = [];
+    const n = 14;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const r = base + Math.sin(a * 3 + li * 1.7 + seed) * 2.6
+        + Math.sin(a * 5 + li) * 1.4 + (rnd() - .5) * 1.6;
+      pts.push([50 + Math.cos(a) * r, 50 + Math.sin(a) * r]);
+    }
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], q = pts[(i + 1) % n];
+      d += ` Q ${p[0].toFixed(1)} ${p[1].toFixed(1)} ${((p[0] + q[0]) / 2).toFixed(1)} ${((p[1] + q[1]) / 2).toFixed(1)}`;
+    }
+    return `<path d="${d} Z" fill="none" stroke="var(--ring)" stroke-width="${width}" opacity="${opacity}" stroke-linecap="round"/>`;
+  }).join("");
+  const sparks = Array.from({ length: 9 }, () => {
+    const a = rnd() * Math.PI * 2, r = 34 + rnd() * 10;
+    return `<circle cx="${(50 + Math.cos(a) * r).toFixed(1)}" cy="${(50 + Math.sin(a) * r).toFixed(1)}" r="${(.7 + rnd() * 1.1).toFixed(1)}" fill="var(--ring)" opacity="${(.35 + rnd() * .55).toFixed(2)}"/>`;
+  }).join("");
+  return `<svg class="circle-ring-svg" viewBox="0 0 100 100" aria-hidden="true">${paths}${sparks}</svg>`;
 }
 function openCirclesScreen(mechType = S.selectedMech) {
   document.getElementById("circles-screen")?.remove();
@@ -3642,13 +3676,12 @@ function openCirclesScreen(mechType = S.selectedMech) {
     const labelSide = pos.x < 50 ? "left" : "right";
     return `<button type="button" class="circle-ring${circle.id === circlesSelected ? " sel" : ""}${locked ? " locked" : ""}${circle.parasitized ? " parasitized" : ""}${circle.doubled ? " doubled" : ""}"
       data-circle="${circle.id}" title="${escapeHtml(circle.label)}"
-      style="left:${pos.x}%;top:${pos.y}%;width:${pos.d}%;--ring:${color}">
-      <span class="circle-ring-halo"></span>
-      <span class="circle-ring-core"></span>
+      style="left:${pos.x}%;top:${pos.y}%;--d:${pos.d};--ring:${color}">
+      ${organicRingSvg(circle.id)}
       ${filled ? `<span class="circle-ring-count">${filled}</span>` : ""}
       ${synergy ? `<span class="circle-ring-synergy" title="Sinergia aberta">✦</span>` : ""}
     </button>
-    <span class="circle-label ${labelSide}" style="left:${pos.x}%;top:${pos.y}%">
+    <span class="circle-label ${labelSide}" style="left:${pos.x}%;top:${pos.y}%;--d:${pos.d}">
       <span class="circle-label-line"></span>${escapeHtml(circle.label)}${circle.parasitized
         ? " 🦠 apagado" : circle.doubled ? " 🦠 dobrado" : locked
         ? circle.kind === "weapons" ? " 🔒 sem exaltada" : ` 🔒 nv.${circle.unlockLevel}` : ""}
@@ -3816,7 +3849,27 @@ function openCirclesScreen(mechType = S.selectedMech) {
     </div>`;
   ov.innerHTML = `<div class="box wide circles-box">
     <h2>◯ Círculos — ${escapeHtml(mech.name)} <small>nível ${level}/10 • foco ${mech.accepts === "cristais" ? "cristais" : mech.accepts === "glandulas" ? "glândulas" : "mix (metade/metade)"}</small></h2>
-    <div class="circles-stage"><svg class="circle-link-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${linkLines}</svg>${ringHtml}
+    <div class="circles-main"><div class="circles-stage">
+      <div class="circles-sky"></div>
+      ${mech.sprites?.front ? `<img class="circles-mech-img" src="${escapeHtml(mech.sprites.front)}" alt="" draggable="false">` : ""}
+      <svg class="circle-link-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${linkLines}</svg>${ringHtml}
+      ${slotIds.map((slotId, i) => {
+        const info = slotStatus(vault, mech, selected, slotId, level);
+        const slot = slotId === "extra" ? { type: "crystal" }
+          : slotId === "mixExtra" ? { type: "any" }
+          : slotId === "glandExtra" ? { type: "gland" }
+          : selected.slots.find(item => item.id === slotId);
+        const hex = info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.hex
+          : info.gland ? "#f472b6" : "transparent";
+        const sp = circlePos(selected);
+        const ang = (35 + i * 38) * Math.PI / 180;
+        const rx = sp.d * .42, ry = sp.d * .42;
+        const x = sp.x + Math.cos(ang) * rx * .62, y = sp.y + Math.sin(ang) * ry;
+        const synergySlot = ["extra", "mixExtra", "glandExtra"].includes(slotId) || slot.synergySlot;
+        return `<button type="button" class="circle-ring-slot ${slot.type} ${info.status}${synergySlot ? " synergy-slot" : ""}"
+          data-circle-slot="${slotId}" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;--slot:${hex}"
+          title="${escapeHtml(info.crystal ? CRYSTAL_COLORS[info.crystal.color]?.label : info.gland ? GLAND_TYPE_LABEL[info.gland.type] : "slot vazio")}"><span></span></button>`;
+      }).join("")}
       <div class="circles-mech-name">${escapeHtml(mech.name)}</div>
     </div>
     <div class="circles-selected">
@@ -3832,12 +3885,16 @@ function openCirclesScreen(mechType = S.selectedMech) {
       ${previewHtml}
       ${linksHtml}
     </div>
-    <div class="circles-bottom">
+    </div><div class="circles-bottom">
       <section class="card circles-build">
         <h3>Build atual</h3>
-        ${fx.summary.length ? fx.summary.map(item =>
-          `<div class="circles-build-row ${item.status}"><b>${escapeHtml(item.circle)}</b> `
-          + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}</div>`).join("")
+        ${fx.summary.length ? `<div class="circles-build-cols">${[["active", "ATIVOS"], ["latent", "LATENTES"], ["inert", "INERTES"]].map(([st, label]) => {
+            const rows = fx.summary.filter(item => item.status === st
+              || (st === "inert" && item.status === "blocked"));
+            return `<div class="circles-build-col ${st}"><b>${label} · ${rows.length}</b>${rows.map(item =>
+              `<div class="circles-build-row ${item.status}"><b>${escapeHtml(item.circle)}</b> `
+              + `${escapeHtml(item.name)} — ${escapeHtml(item.effect || item.reason || item.status)}</div>`).join("")}</div>`;
+          }).join("")}</div>`
           : "<div>Nenhum slot preenchido ainda. Toque num elo, depois num slot.</div>"}
       </section>
       <section class="card circles-help">
